@@ -5,7 +5,7 @@ use crate::{
     domain::{Id, Metric, Quality, Quantity, SeriesKey},
     rights::{Credit, series_scope},
     sources::pilot::Pilot,
-    store::{Store, StoredObservation},
+    store::{Store, StoredDocumentedGap, StoredObservation},
 };
 use axum::{
     Json, Router,
@@ -203,6 +203,27 @@ fn quality(q: Quality) -> &'static str {
     }
 }
 #[derive(Serialize)]
+struct GapEvidence {
+    notice_id: &'static str,
+    evidence_url: &'static str,
+    reviewed_on: &'static str,
+    recorded_at: DateTime<Utc>,
+    description: &'static str,
+}
+impl From<StoredDocumentedGap> for GapEvidence {
+    fn from(gap: StoredDocumentedGap) -> Self {
+        let notice = gap.disposition.notice();
+        Self {
+            notice_id: notice.id(),
+            evidence_url: notice.evidence_url(),
+            reviewed_on: notice.reviewed_on(),
+            recorded_at: gap.recorded_at,
+            description: notice.description(),
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct Point {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -216,12 +237,14 @@ struct Point {
     adapter_version: Option<String>,
     rights_version: Option<String>,
     delivery_age_seconds: i64,
+    documented_gap: Option<GapEvidence>,
 }
 fn point(
     series: &PublishedSeries,
     start: DateTime<Utc>,
     known: DateTime<Utc>,
     row: Option<&StoredObservation>,
+    gap: Option<StoredDocumentedGap>,
 ) -> Point {
     let end = start + Duration::seconds(i64::from(series.key.resolution_seconds.get()));
     let age = (known - end).num_seconds().max(0);
@@ -244,13 +267,16 @@ fn point(
             adapter_version: Some(p.adapter_version.as_str().to_owned()),
             rights_version: Some(p.rights_version.as_str().to_owned()),
             delivery_age_seconds: age,
+            documented_gap: None,
         };
     }
     Point {
         start,
         end,
         value_milli: None,
-        status: if known < end + Duration::seconds(i64::from(series.expected_delay_seconds)) {
+        status: if gap.is_some() {
+            "documented_gap"
+        } else if known < end + Duration::seconds(i64::from(series.expected_delay_seconds)) {
             "not_yet_expected"
         } else {
             "unavailable"
@@ -262,6 +288,7 @@ fn point(
         adapter_version: None,
         rights_version: None,
         delivery_age_seconds: age,
+        documented_gap: gap.map(GapEvidence::from),
     }
 }
 #[derive(Deserialize)]
@@ -325,6 +352,16 @@ async fn series(
         Ok(None) => return unavailable(),
         Err(_) => return busy(),
     };
+    let gaps = match state
+        .store
+        .public_documented_gaps(&series.key, query.from, end, known)
+        .await
+    {
+        Ok(Some(gaps)) => gaps,
+        Ok(None) => return unavailable(),
+        Err(_) => return busy(),
+    };
+    let mut documented = gaps.into_iter().peekable();
     let mut values = rows.iter().peekable();
     let mut points = Vec::new();
     let mut at = query.from;
@@ -337,7 +374,15 @@ async fn series(
         } else {
             None
         };
-        points.push(point(series, at, known, row));
+        let gap = if documented
+            .peek()
+            .is_some_and(|g| g.disposition.interval().start() == at)
+        {
+            documented.next()
+        } else {
+            None
+        };
+        points.push(point(series, at, known, row, gap));
         at += Duration::seconds(resolution);
     }
     let Some(credit) = state.store.public_read_credit(&series.key) else {
@@ -416,7 +461,20 @@ async fn snapshot(
         let current = rows
             .last()
             .filter(|r| r.observation.interval.start() == target);
-        let reading = point(s, target, known, current);
+        let gap = if current.is_none() {
+            match state
+                .store
+                .public_documented_gaps(&s.key, target, end, known)
+                .await
+            {
+                Ok(Some(gaps)) => gaps.into_iter().next(),
+                Ok(None) => continue,
+                Err(_) => return busy(),
+            }
+        } else {
+            None
+        };
+        let reading = point(s, target, known, current, gap);
         let last_known = if reading.value_milli.is_none() {
             rows.iter()
                 .rev()
@@ -426,7 +484,7 @@ async fn snapshot(
                 .map(|r| {
                     let age = (at - r.observation.interval.end()).num_seconds().max(0);
                     LastKnown {
-                        reading: point(s, r.observation.interval.start(), known, Some(r)),
+                        reading: point(s, r.observation.interval.start(), known, Some(r), None),
                         age_at_requested_seconds: age,
                         stale: age > i64::from(s.expected_delay_seconds) + res,
                     }

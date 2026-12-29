@@ -41,6 +41,8 @@ energinet-dst-2026-10-25-utc-v1.
   skipped. The supervisor uses bounded retries and stops on a prolonged stalled
   cursor; broader historical gap-resolution tooling remains distinct.
 
-The first component is a pure, typed policy registry and exact-window tests.
-The durable disposition table, scheduled write transaction and read status must
-land together on top of the audited scheduled checkpoint boundary.
+The prototype implements the typed policy, v2 durable disposition table,
+atomic scheduled write boundary and distinct persisted history status. Existing
+measured coverage counts remain based on observations alone. The fixture tests
+use invented rows and do not fetch historical source data. Integration depends
+on the audited scheduled checkpoint and safe schema validation changes.
