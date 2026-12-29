@@ -91,6 +91,27 @@ mod tests {
     use crate::rights::{Operation, Viewer};
 
     #[test]
+    fn catalog_matches_independently_reviewed_rights() {
+        use crate::{rights::series_scope, sources::pilot::Pilot};
+        let pilot_keys: Vec<_> = Pilot::ALL.into_iter().map(Pilot::key).collect();
+        for grants in [&GRANTS, &VIEW_GRANTS] {
+            assert_eq!(grants.len(), pilot_keys.len());
+            for key in &pilot_keys {
+                let scope = series_scope(key);
+                let matching = RightsKey {
+                    provider: key.provider.as_str(),
+                    series: key.upstream_series.as_str(),
+                    scope: &scope,
+                };
+                assert_eq!(
+                    grants.iter().filter(|grant| grant.key == matching).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_exact_opt_in_flow_series_have_ingest_and_retention() {
         let r = physical_flow_ingest_registry();
         let viewer = Viewer::anonymous();

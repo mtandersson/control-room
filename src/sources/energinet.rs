@@ -2,20 +2,15 @@
 //! [Official field metadata](https://api.energidataservice.dk/meta/dataset/ElectricityProdex5MinRealtime)
 //! defines positive ExchangeSweden as imports to Denmark. DK2 already includes the
 //! Bornholm–SE4 exchange. Never add, subtract, or substitute the BornholmSE4 column.
-use super::flow::{FlowError, ReadContext, Source, page, reconcile_window};
-use crate::domain::{Observation, Quality};
+use super::{
+    flow::{FlowError, ReadContext, measurement, page, reconcile_window},
+    pilot_spec::Pilot,
+};
+use crate::domain::Observation;
 use serde::Deserialize;
-use std::num::NonZeroU32;
 
 pub const DATASET: &str = "ElectricityProdex5MinRealtime";
 pub const ENDPOINT: &str = "https://api.energidataservice.dk/dataset/ElectricityProdex5MinRealtime";
-const SOURCE: Source = Source {
-    provider: "energinet",
-    series: "electricity-prodex-5-min-realtime-exchange-sweden",
-    step: NonZeroU32::new(300).unwrap(),
-    quality: Quality::Preliminary,
-};
-
 #[derive(Deserialize)]
 struct Envelope {
     dataset: String,
@@ -55,7 +50,13 @@ pub(super) fn parse_dk2_page_limited(
             if r.area != "DK2" {
                 return Err(FlowError::InvalidZone);
             }
-            SOURCE.measurement(ctx, &r.utc, "SE4", "DK2", r.exchange_sweden)
+            measurement(
+                Pilot::EnerginetDk2Se4,
+                ctx,
+                &r.utc,
+                "SE4",
+                r.exchange_sweden,
+            )
         })
         .collect::<Result<Vec<_>, FlowError>>()
         .and_then(reconcile_window)
@@ -64,7 +65,7 @@ pub(super) fn parse_dk2_page_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Id, Origin, Quantity};
+    use crate::domain::{Id, Origin, Quality, Quantity};
     use chrono::DateTime;
     use serde_json::{Value, json};
 

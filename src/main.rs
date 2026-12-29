@@ -51,16 +51,12 @@ async fn import_once(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::err
     if cmd != "import-flow" {
         return Err(USAGE.into());
     }
-    let pilot = match source.to_str() {
-        Some("svk-se3-se4") => Pilot::SvkSe3Se4,
-        Some("svk-dk2-se4") => Pilot::SvkDk2Se4,
-        Some("energinet-dk2-se4") => Pilot::EnerginetDk2Se4,
-        _ => return Err(USAGE.into()),
-    };
+    let pilot = source.to_str().and_then(Pilot::from_id).ok_or(USAGE)?;
     let interval = Interval::new(
         start.to_str().ok_or(USAGE)?.parse()?,
         end.to_str().ok_or(USAGE)?.parse()?,
     )?;
+    pilot.validate_window(interval)?;
     let store =
         Store::open_with_registry(std::path::Path::new(path), physical_flow_ingest_registry())
             .await
@@ -71,4 +67,33 @@ async fn import_once(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::err
     store.close().await;
     println!("Flow import complete: {changed} new or revised observations.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[tokio::test]
+    async fn invalid_import_windows_do_not_create_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("must-not-be-created.sqlite");
+        for (start, end) in [
+            ("2025-01-03T11:01:00Z", "2025-01-03T11:15:00Z"), // misaligned start
+            ("2025-01-03T11:00:00Z", "2025-01-03T11:16:00Z"), // misaligned end
+            ("2025-01-03T11:00:00Z", "2025-01-04T11:15:00Z"), // >24h
+            ("2300-01-03T11:00:00Z", "2300-01-03T11:15:00Z"), // future
+        ] {
+            let args = [
+                OsString::from("import-flow"),
+                OsString::from("svk-se3-se4"),
+                OsString::from(start),
+                OsString::from(end),
+                path.as_os_str().to_owned(),
+            ];
+            assert!(import_once(&args).await.is_err());
+            assert!(!path.exists());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 }
