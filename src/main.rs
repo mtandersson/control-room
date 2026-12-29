@@ -2,14 +2,20 @@ use control_room::{
     basemap::Basemap,
     domain::Interval,
     ingest::pilot::{ProviderBudget, ScheduledFlow},
-    rights::{Registry, physical_flow_ingest_registry, physical_flow_public_registry},
+    rights::{
+        Registry, neso_named_link_ingest_registry, physical_flow_ingest_registry,
+        physical_flow_public_registry,
+    },
     runtime::{Application, ReadMode, StartupError},
-    sources::pilot::{Pilot, PilotClient, Purpose},
+    sources::{
+        neso_pilot::{NesoPilot, import_live_day, validate_import_date},
+        pilot::{Pilot, PilotClient, Purpose},
+    },
     store::Store,
 };
 use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
 
-const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4";
+const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | import-neso NESO_SOURCE YYYY-MM-DD DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4; NESO_SOURCE = neso-{archive2026|daily}-{nemo-link|britned|north-sea-link|viking-link}";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             serve(application, Vec::new(), None).await
         }
         Some("import-flow") => import_once(&args).await,
+        Some("import-neso") => import_neso_once(&args).await,
         Some("scheduled-flow") => scheduled(&args).await,
         _ => Err(USAGE.into()),
     }
@@ -138,6 +145,27 @@ async fn import_once(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+/// Explicit operator command. Only one reviewed link/product and one elapsed
+/// local settlement day, no automatic mode or aggregate. Print counts only.
+async fn import_neso_once(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let [_, source, date_str, path] = args else {
+        return Err(USAGE.into());
+    };
+    let pilot = source.to_str().and_then(NesoPilot::from_id).ok_or(USAGE)?;
+    let raw = date_str.to_str().ok_or(USAGE)?;
+    let date: chrono::NaiveDate = raw.parse().map_err(|_| USAGE)?;
+    if raw != date.format("%Y-%m-%d").to_string() {
+        return Err(USAGE.into());
+    }
+    validate_import_date(pilot, date)?;
+    let store = open_store(Path::new(path), neso_named_link_ingest_registry()).await?;
+    let result = import_live_day(&store, pilot, date).await;
+    store.close().await;
+    let changed = result?;
+    println!("NESO import complete: {changed} new or revised observations.");
+    Ok(())
+}
+
 /// The writer and opt-in reader must refer to the exact same configured path.
 /// Reject ambiguity before opening or creating any database.
 fn scheduled_registry(mode: &ReadMode, path: &Path) -> Result<Registry<'static>, StartupError> {
@@ -247,6 +275,48 @@ mod tests {
             assert!(!path.exists());
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    #[tokio::test]
+    async fn invalid_neso_commands_do_not_create_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("must-not-be-created.sqlite");
+        for (source, date) in [
+            ("anything", "2026-02-01"),
+            ("neso-archive2026-all-links", "2026-02-01"),
+            ("neso-archive2026-nemo-link", "2026-2-1"),
+            ("neso-archive2026-nemo-link", "2025-02-01"),
+            ("neso-archive2026-nemo-link", "2026-02-30"),
+            ("neso-daily-nemo-link", "2026-10-04"),
+            ("neso-daily-nemo-link", "2100-01-01"),
+        ] {
+            let args = [
+                OsString::from("import-neso"),
+                OsString::from(source),
+                OsString::from(date),
+                path.as_os_str().to_owned(),
+            ];
+            assert!(import_neso_once(&args).await.is_err());
+            assert!(!path.exists());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        for pilot in NesoPilot::ALL {
+            assert_eq!(NesoPilot::from_id(&pilot.catalog_id()), Some(pilot));
+        }
+    }
+    #[tokio::test]
+    async fn neso_command_refuses_unrelated_database_without_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unrelated.sqlite");
+        std::fs::write(&path, b"unrelated sentinel").unwrap();
+        let args = [
+            OsString::from("import-neso"),
+            OsString::from("neso-archive2026-nemo-link"),
+            OsString::from("2026-02-01"),
+            path.as_os_str().to_owned(),
+        ];
+        assert!(import_neso_once(&args).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"unrelated sentinel");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
     #[tokio::test]
     async fn invalid_scheduled_boundaries_do_not_create_database() {

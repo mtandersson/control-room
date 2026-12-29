@@ -1,22 +1,26 @@
-//! Disconnected NESO reported interconnector outturn candidate (#57).
+//! NESO reported interconnector outturn parser and fixed request contract (#57).
 //! Keep individual named links: a measurement on IFA is not the GB–FR border
-//! total. No grants, live transport, persistence, aggregation or HTTP routes.
+//! total. Provisional candidate keys remain denied. The separate exact typed
+//! pilot uses the private one-off transport under Store rights; no scheduler,
+//! aggregation or HTTP routes here.
 use crate::{
     domain::{Interval, Quality, Quantity},
     rights::{Operation, Registry, RightsKey, Viewer},
 };
 use chrono::{DateTime, Datelike, NaiveDate, TimeDelta, TimeZone, Utc};
 use chrono_tz::Europe::London;
-use reqwest::Url;
+use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt,
     future::Future,
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, SystemTime},
 };
 use thiserror::Error;
+use tokio::time::{Instant, sleep_until};
 
 const API: &str = "https://api.neso.energy/api/3/action/";
 const LICENSE: &str = "NESO Open Data Licence";
@@ -250,9 +254,136 @@ fn plan(source: Source, date: NaiveDate) -> Result<[Request; 3], NesoError> {
 }
 /// Transport must enforce no redirects, fixed HTTPS, byte cap while streaming,
 /// bounded deadlines/rate budget, and no response bodies/URLs in errors/logs.
-/// No implementation is shipped here.
+/// `ready` may await a rate budget. The acquisition gate is rechecked after
+/// that wait and immediately before every actual request.
 pub trait NesoTransport {
+    fn ready(&self) -> impl Future<Output = Result<(), NesoError>> + Send {
+        async { Ok(()) }
+    }
     fn get(&self, request: &Request) -> impl Future<Output = Result<Vec<u8>, NesoError>> + Send;
+}
+
+const MIN_REQUEST_SPACING: Duration = Duration::from_secs(5);
+
+/// Private, one-day, one-link transport. Exactly three precomputed requests;
+/// no caller-supplied URLs, redirect, proxy, credentials, retry or pagination.
+/// Each instance is consumed by one explicit manual import. It is not a
+/// periodic job or cross-process rate limiter.
+pub(super) struct FixedClient {
+    http: Client,
+    requests: [Request; 3],
+    budget: Mutex<RequestBudget>,
+}
+#[derive(Default)]
+struct RequestBudget {
+    next: usize,
+    last: Option<Instant>,
+}
+impl RequestBudget {
+    fn start(
+        &mut self,
+        requests: &[Request; 3],
+        request: &Request,
+        now: Instant,
+    ) -> Result<(), NesoError> {
+        let expected = requests.get(self.next).ok_or(NesoError::Rejected)?;
+        if expected.phase != request.phase || expected.url != request.url {
+            return Err(NesoError::Rejected);
+        }
+        if self
+            .last
+            .is_some_and(|last| now < last + MIN_REQUEST_SPACING)
+        {
+            return Err(NesoError::Rejected);
+        }
+        self.next += 1;
+        self.last = Some(now);
+        Ok(())
+    }
+}
+impl FixedClient {
+    pub(super) fn new(source: Source, date: NaiveDate) -> Result<Self, NesoError> {
+        let requests = plan(source, date)?;
+        let http = Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|_| NesoError::Rejected)?;
+        Ok(Self {
+            http,
+            requests,
+            budget: Mutex::new(RequestBudget::default()),
+        })
+    }
+}
+fn retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<Duration> {
+    let raw = value?.to_str().ok()?;
+    raw.parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+        .or_else(|| {
+            httpdate::parse_http_date(raw)
+                .ok()
+                .map(|t| t.duration_since(SystemTime::now()).unwrap_or_default())
+        })
+}
+impl NesoTransport for FixedClient {
+    async fn ready(&self) -> Result<(), NesoError> {
+        let deadline = self
+            .budget
+            .lock()
+            .map_err(|_| NesoError::Rejected)?
+            .last
+            .map(|start| start + MIN_REQUEST_SPACING);
+        if let Some(deadline) = deadline {
+            sleep_until(deadline).await;
+        }
+        Ok(())
+    }
+    async fn get(&self, request: &Request) -> Result<Vec<u8>, NesoError> {
+        self.budget.lock().map_err(|_| NesoError::Rejected)?.start(
+            &self.requests,
+            request,
+            Instant::now(),
+        )?;
+        let temporary = |_| NesoError::Temporary { retry_after: None };
+        let mut response = self
+            .http
+            .get(request.url.clone())
+            .send()
+            .await
+            .map_err(temporary)?;
+        let status = response.status();
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::REQUEST_TIMEOUT
+            || status.is_server_error()
+        {
+            return Err(NesoError::Temporary {
+                retry_after: retry_after(response.headers().get(reqwest::header::RETRY_AFTER)),
+            });
+        }
+        if status != StatusCode::OK {
+            return Err(NesoError::Rejected);
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(NesoError::Limit);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(temporary)? {
+            if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
+                return Err(NesoError::Limit);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
 }
 
 #[derive(Deserialize)]
@@ -602,7 +733,11 @@ pub(super) async fn fetch_day_with_gate(
         return Err(NesoError::Time);
     }
     let [package, schema, records] = plan(source, date)?;
+    transport.ready().await?;
+    check()?;
     validate_package(source, &transport.get(&package).await?)?;
+    check()?;
+    transport.ready().await?;
     check()?;
     if !validate_page(source, &transport.get(&schema).await?)?
         .records
@@ -610,6 +745,8 @@ pub(super) async fn fetch_day_with_gate(
     {
         return Err(NesoError::Response);
     }
+    check()?;
+    transport.ready().await?;
     check()?;
     let bytes = transport.get(&records).await?;
     let receipt =
@@ -847,6 +984,84 @@ pub(in crate::sources) mod tests {
             json!({"SETTLEMENT_DATE":"2026-10-25","FORECAST_ACTUAL_INDICATOR":"A"})
         );
         assert!(!r[2].url().path().contains("sql"));
+    }
+    #[test]
+    fn real_request_budget_binds_exact_plan_order_spacing_and_cap() {
+        let source = source(Dataset::Archive2026, Link::Nemo);
+        let day = date("2026-02-01");
+        let exact = plan(source, day).unwrap();
+        let other = plan(source, date("2026-02-02")).unwrap();
+        let mut budget = RequestBudget::default();
+        let start = Instant::now();
+        assert_eq!(
+            budget.start(&exact, &exact[2], start),
+            Err(NesoError::Rejected)
+        );
+        assert_eq!(budget.start(&exact, &exact[0], start), Ok(()));
+        assert_eq!(
+            budget.start(&exact, &exact[1], start),
+            Err(NesoError::Rejected)
+        );
+        assert_eq!(
+            budget.start(&exact, &exact[1], start + MIN_REQUEST_SPACING),
+            Ok(())
+        );
+        assert_eq!(
+            budget.start(&exact, &other[2], start + 2 * MIN_REQUEST_SPACING),
+            Err(NesoError::Rejected)
+        );
+        assert_eq!(
+            budget.start(&exact, &exact[2], start + 2 * MIN_REQUEST_SPACING),
+            Ok(())
+        );
+        assert_eq!(
+            budget.start(&exact, &exact[2], start + 3 * MIN_REQUEST_SPACING),
+            Err(NesoError::Rejected)
+        );
+        // Retry-After is only surfaced as an opaque duration; never retried.
+        assert_eq!(
+            retry_after(Some(&reqwest::header::HeaderValue::from_static("120"))),
+            Some(Duration::from_secs(120))
+        );
+    }
+    #[tokio::test]
+    async fn revoked_during_rate_wait_never_starts_next_request() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct WaitMock {
+            revoked: AtomicBool,
+            calls: Mutex<Vec<Phase>>,
+            package: Vec<u8>,
+        }
+        impl NesoTransport for WaitMock {
+            async fn ready(&self) -> Result<(), NesoError> {
+                if !self.calls.lock().unwrap().is_empty() {
+                    self.revoked.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+            async fn get(&self, req: &Request) -> Result<Vec<u8>, NesoError> {
+                self.calls.lock().unwrap().push(req.phase());
+                Ok(self.package.clone())
+            }
+        }
+        let s = source(Dataset::Archive2026, Link::Nemo);
+        let mock = WaitMock {
+            revoked: AtomicBool::new(false),
+            calls: Mutex::new(vec![]),
+            package: bytes(package(s)),
+        };
+        let gate = || {
+            if mock.revoked.load(Ordering::SeqCst) {
+                Err(NesoError::Unavailable)
+            } else {
+                Ok(())
+            }
+        };
+        let err = fetch_day_with_gate(&mock, s, date("2026-02-01"), gate)
+            .await
+            .unwrap_err();
+        assert_eq!(err, NesoError::Unavailable);
+        assert_eq!(*mock.calls.lock().unwrap(), [Phase::Package]);
     }
     struct Mock {
         calls: Mutex<Vec<Phase>>,
