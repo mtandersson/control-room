@@ -8,8 +8,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Query, State},
-    http::{StatusCode, header},
+    extract::{Query, Request, State, rejection::QueryRejection},
+    http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -134,9 +135,17 @@ pub fn router(store: Store, catalog: Vec<PublishedSeries>) -> Result<Router, Cat
     Ok(Router::new()
         .route("/api/v1/persisted/snapshot", get(snapshot))
         .route("/api/v1/persisted/series", get(series))
+        .layer(middleware::from_fn(no_store))
         .with_state(state))
 }
 
+async fn no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
 fn json_response(status: StatusCode, body: impl Serialize) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
@@ -310,7 +319,13 @@ struct HistoryPage {
     next_from: Option<DateTime<Utc>>,
     points: Vec<Point>,
 }
-async fn series(State(state): State<ReadState>, Query(query): Query<HistoryQuery>) -> Response {
+async fn series(
+    State(state): State<ReadState>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return invalid();
+    };
     let Some(series) = state.catalog.get(&query.series_id) else {
         return unavailable();
     };
@@ -402,7 +417,13 @@ struct Snapshot {
     as_of: DateTime<Utc>,
     readings: Vec<SnapshotReading>,
 }
-async fn snapshot(State(state): State<ReadState>, Query(query): Query<SnapshotQuery>) -> Response {
+async fn snapshot(
+    State(state): State<ReadState>,
+    query: Result<Query<SnapshotQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return invalid();
+    };
     let now = Utc::now();
     let at = query.at.unwrap_or(now);
     let Some(known) = effective_as_of(query.as_of, now) else {
