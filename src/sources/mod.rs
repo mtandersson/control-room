@@ -3,6 +3,7 @@ pub mod energinet;
 pub mod entsoe;
 pub mod entsoe_transport;
 pub mod flow;
+pub mod neso;
 pub mod omie;
 pub mod pilot;
 mod pilot_spec;
