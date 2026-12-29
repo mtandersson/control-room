@@ -8,3 +8,5 @@ pub mod rights;
 pub mod store;
 
 pub mod sources;
+
+pub mod ingest;
