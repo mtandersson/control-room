@@ -162,7 +162,10 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, NesoError> 
 
 /// Start at local London midnight, then advance elapsed time (not wall clock)
 /// through 46, 48 or 50 half-hours, including the repeated autumn hour.
-fn settlement_day(source: Source, date: NaiveDate) -> Result<(Interval, usize), NesoError> {
+pub(super) fn settlement_day(
+    source: Source,
+    date: NaiveDate,
+) -> Result<(Interval, usize), NesoError> {
     source.validate()?;
     if (source.dataset == Dataset::Archive2026 && date.year() != 2026)
         || !(2026..=2100).contains(&date.year())
@@ -571,40 +574,53 @@ fn authorize(registry: &Registry<'_>, source: Source) -> Result<(), NesoError> {
     }
     Ok(())
 }
-/// All shipped registries deny these exact link identities. A future transport
-/// may use this typed boundary only with independently reviewed source rights;
-/// a future storage layer needs explicit named-link identity and read gates.
+/// Disconnected contract boundary for candidate-specific mock transports.
+/// Its provisional named-link key is not the canonical Store entitlement.
+/// The trusted pilot integration below uses only the Store's typed authority.
 pub async fn fetch_day(
     transport: &impl NesoTransport,
     registry: &Registry<'_>,
     source: Source,
     date: NaiveDate,
 ) -> Result<DayReadings, NesoError> {
-    authorize(registry, source)?;
+    fetch_day_with_gate(transport, source, date, || authorize(registry, source)).await
+}
+
+/// Shared internal retrieval path. The caller must enforce exact current
+/// rights using its own authority before every request and after receipt.
+/// The NESO pilot supplies the Store's canonical typed key, not the
+/// provisional candidate scope; no second registry participates in its gate.
+pub(super) async fn fetch_day_with_gate(
+    transport: &impl NesoTransport,
+    source: Source,
+    date: NaiveDate,
+    check: impl Fn() -> Result<(), NesoError>,
+) -> Result<DayReadings, NesoError> {
+    check()?;
     let (day, _) = settlement_day(source, date)?;
     if day.start() >= Utc::now() {
         return Err(NesoError::Time);
     }
     let [package, schema, records] = plan(source, date)?;
     validate_package(source, &transport.get(&package).await?)?;
-    authorize(registry, source)?;
+    check()?;
     if !validate_page(source, &transport.get(&schema).await?)?
         .records
         .is_empty()
     {
         return Err(NesoError::Response);
     }
-    authorize(registry, source)?;
+    check()?;
     let bytes = transport.get(&records).await?;
     let receipt =
         DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).ok_or(NesoError::Time)?;
     let parsed = readings(source, date, receipt, validate_page(source, &bytes)?)?;
-    authorize(registry, source)?;
+    check()?;
     Ok(parsed)
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::sources) mod tests {
     use super::*;
     use crate::rights::{
         AudiencePolicy, Credit, Permissions, ReviewedGrant, physical_flow_ingest_registry,
@@ -621,15 +637,15 @@ mod tests {
         "2027-01-03T00:00:00Z".parse().unwrap()
     }
     // Machine metadata structure and invented measurements, never market captures.
-    fn package(s: Source) -> Value {
+    pub(in crate::sources) fn package(s: Source) -> Value {
         json!({"success":true,"result":{"id":s.dataset.package(),"name":s.dataset.slug(),"license_id":"ESO","license_title":LICENSE,"license_url":LICENSE_URL,"author":AUTHOR,"resources":[{"id":s.dataset.resource(),"name":s.dataset.name(),"format":"CSV","datastore_active":true}]}})
     }
-    fn record(s: Source, d: NaiveDate, p: usize, mw: Value) -> Value {
+    pub(in crate::sources) fn record(s: Source, d: NaiveDate, p: usize, mw: Value) -> Value {
         let mut r = json!({"_id":p,"SETTLEMENT_DATE":d.to_string(),"SETTLEMENT_PERIOD":p,"FORECAST_ACTUAL_INDICATOR":"A"});
         r[s.link.field()] = mw;
         r
     }
-    fn page(s: Source, records: Vec<Value>) -> Value {
+    pub(in crate::sources) fn page(s: Source, records: Vec<Value>) -> Value {
         json!({"success":true,"result":{"resource_id":s.dataset.resource(),"fields":[
         {"id":"_id","type":"int"},{"id":"SETTLEMENT_DATE","type":"date","info":{"description":match s.dataset {Dataset::Archive2026 => "The date the historic outturn occurred.",Dataset::Daily => "The period from 00:00 hours to 24:00 hours on each day."},"comment":if s.dataset==Dataset::Archive2026 {"This follows clock change."}else{""}}},
         {"id":"SETTLEMENT_PERIOD","type":"int4","info":{"description":match s.dataset {Dataset::Archive2026 => "The half hourly period for the historic outturn occurred. Settlement period 1 runs from 00:00-00:30.",Dataset::Daily => "The half hourly period at which outurns occurred. Settlement period 1 runs from 00:00-00:30."}}},
@@ -637,7 +653,7 @@ mod tests {
         {"id":s.link.field(),"type":"int4","info":{"unit":"MW","description":format!("The flow on the respective interconnector. {SIGN}")}}
     ],"total":records.len(),"records":records}})
     }
-    fn bytes(v: Value) -> Vec<u8> {
+    pub(in crate::sources) fn bytes(v: Value) -> Vec<u8> {
         serde_json::to_vec(&v).unwrap()
     }
     fn parse(s: Source, d: NaiveDate, r: Value) -> Result<DayReadings, NesoError> {
