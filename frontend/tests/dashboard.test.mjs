@@ -169,6 +169,7 @@ test('offline places accept only zoom-appropriate geographic labels, deduplicate
 test('offline context label avoids horizontal/vertical/diagonal physical lines and point markers',()=>{
  const box={id:'place',x:100,y:100,width:50,height:16,priority:1};
  assert.ok(labelCrossesFlow(box,{ax:0,ay:100,bx:200,by:100}));
+ assert.ok(labelCrossesFlow(box,{ax:0,ay:83,bx:200,by:83}),'line/arrow padding also reserves 9 pixels outside text');
  assert.ok(labelCrossesFlow(box,{ax:100,ay:10,bx:100,by:200}));
  assert.ok(labelCrossesFlow(box,{ax:0,ay:0,bx:200,by:200}));
  assert.ok(labelCrossesFlow(box,{ax:100,ay:100,bx:100,by:100}));
