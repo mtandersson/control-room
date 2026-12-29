@@ -241,7 +241,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
    const entry=typedCoverage.series.find(item=>item.series.id===id);
    assert.ok(entry&&entry.earliest_start===null&&entry.latest_end===null,'authorized empty named product remains visible as no observations');
  }
- assert.ok(await evaluate(`document.querySelector('.metrics').textContent.includes('1 / 3')`),'first partial import is one measured individual link, not all links');
+ assert.ok(await evaluate(`[...document.querySelectorAll('.metrics article strong')].some(el=>el.textContent.replace(/\\s+/g,'')==='1/3')`),'first partial import is one measured individual link, not all links');
  const dailyRequests=requests.slice(dailyStart).map(u=>new URL(u)).filter(u=>u.pathname==='/api/v1/persisted/series');
  assert.equal(dailyRequests.length,1);assert.equal(dailyRequests[0].searchParams.get('series_id'),'neso-daily-fixture-one');
  await evaluate(`document.querySelector('.maplibregl-ctrl-zoom-in').click()`);await new Promise(r=>setTimeout(r,500));
