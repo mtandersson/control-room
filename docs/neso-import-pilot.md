@@ -1,11 +1,12 @@
 # NESO named-link one-off import pilot (#70)
 
-**Not wired to the executable.** This stage provides an exact typed, one-day
-import boundary and separate explicit policy registries. It does not activate
-any source at startup, implement a live HTTP client, create a CLI importer,
-broaden the default historical catalog, start a scheduler, or expose a public
-named-link endpoint. Transport tests use invented fixture responses only. A
-future actual private smoke and any read-catalog mount require their own review.
+**Explicit manual import only.** This stage provides an exact typed, one-day
+import boundary, separate explicit policy registries and a fixed HTTPS transport
+selected only by the `import-neso` CLI command. It does not activate a source
+at startup, broaden the default historical catalog, start a scheduler, or
+expose a public named-link endpoint. Transport tests use invented fixture
+responses only. An actual private smoke and any read-catalog mount require
+their own review. No actual provider requests were made by this integration.
 
 ## Exact checked product and named-link scope
 
@@ -61,9 +62,21 @@ registries; the typed pilot uses the Store's canonical `series_scope` instead.
 
 ## Manual import contract
 
-The operator-facing future capability should be confined to a manually
-selected `NesoPilot`, exact local date, and one existing approved/initialized
-or safely created local SQLite file. The library function
+The explicit operator command is confined to a manually selected `NesoPilot`,
+exact local date, and one existing approved/initialized or safely created
+local SQLite file:
+
+```text
+control-room import-neso NESO_SOURCE YYYY-MM-DD DATABASE
+```
+
+`NESO_SOURCE` must be one stable catalog ID (`neso-archive2026-` or
+`neso-daily-` followed by one of the four link IDs above). Product identifiers
+are `neso-archive2026` and `neso-daily`. The command validates date and source
+syntax/scope before opening any database, then checks the exact current writer
+and policy before any network. It closes the store on success or failure and
+prints only new/revised observation counts on success. Never run this command
+as part of ordinary tests, builds, startup, or unreviewed deployment. The library function
 `neso_pilot::import_day(&transport, &store, pilot, date)` calls the actual
 Store's `authorize_import` (including writer availability and exact current
 scope) before any request; the same check occurs between fixed package, schema
@@ -96,13 +109,24 @@ No scheduled cursor is read or advanced. This intentionally rejects incomplete
 rolling current days and unknown holes, rather than fabricating completeness;
 future backfill/coverage disposition should be separately designed and verified.
 
-For eventual live verification, independently review exact source/terms and
-transport implementation (fixed HTTPS/no redirects or arbitrary query, no
-implicit retries, modest shared request budget, streaming and decoded byte cap,
-bounded deadlines and opaque errors). With authorization, choose one exact
-named link and one recent complete local day in the corresponding resource,
-issue no more than the fixed metadata/schema/records requests, verify count,
-native times/sign and atomic retention without exposing individual values.
+The private real client is bound to the exact precomputed requests (package,
+schema, records); one invocation uses at most three HTTPS GET starts, spaced
+at least five seconds apart. No redirects, proxies, arbitrary query, credentials,
+implicit retries or pagination. Connect timeout 5s, request deadline 20s,
+response byte cap checked against advertised length and streamed chunks. Any
+non-OK status stops the sequence; temporary conditions are classified without
+upstream body/URL or headers in errors, with parsed Retry-After duration only.
+This per-command limiter does not coordinate multiple processes: operators must
+not parallelize or immediately retry commands. The acquisition gate executes
+after each wait immediately before the request. Package ownership, exact
+licence ID/title/link and resource field unit/sign all must match before the
+records call; review expiry and date scope are rechecked prior to commit.
+
+For eventual live verification, independently review current exact source
+terms and the transport. With explicit authorization, choose one exact named
+link and one recent complete local day in the corresponding resource, issue
+no more than the fixed metadata/schema/records requests, verify count, native
+times/sign and atomic retention without exposing individual values.
 Do not enable scheduling, recurring requests, anonymous endpoints, derived
 aggregation or deployment from that smoke alone. No actual provider requests
 were made by this integration; all unit tests use invented source metadata and

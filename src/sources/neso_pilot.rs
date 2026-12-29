@@ -1,5 +1,5 @@
-//! Explicit one-off NESO named-link pilot (#70). No live transport, CLI, job,
-//! runtime configuration or historical catalog is mounted here.
+//! Explicit one-off NESO named-link pilot (#70). No scheduled job, runtime
+//! read configuration or historical catalog is mounted here.
 use super::neso::{self, Dataset, Link, NesoError, NesoTransport, Source};
 use crate::{
     domain::{
@@ -33,7 +33,7 @@ impl PilotLink {
             Self::Viking => Link::Viking,
         }
     }
-    const fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Nemo => "nemo-link",
             Self::BritNed => "britned",
@@ -90,6 +90,18 @@ impl NesoPilot {
             link: PilotLink::Viking,
         },
     ];
+    pub const fn product_id(self) -> &'static str {
+        match self.dataset {
+            Dataset::Archive2026 => "neso-archive2026",
+            Dataset::Daily => "neso-daily",
+        }
+    }
+    pub fn catalog_id(self) -> String {
+        format!("{}-{}", self.product_id(), self.link.id())
+    }
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|pilot| pilot.catalog_id() == id)
+    }
     pub const fn source(self) -> Source {
         Source {
             dataset: self.dataset,
@@ -155,10 +167,34 @@ fn validated_day(
     Ok(day)
 }
 
+/// Validate the explicit CLI selection before any local file creation or
+/// network access. Current time is not a user-provided parameter.
+pub fn validate_import_date(pilot: NesoPilot, date: NaiveDate) -> Result<(), NesoImportError> {
+    validated_day(pilot, date, Utc::now()).map(|_| ())
+}
+
+/// Explicit manual network importer. Constructs a fresh private transport only
+/// after the actual SQLite writer and current typed ingest/retain policy check.
+/// The same authority and date policy are rechecked after each rate wait and
+/// before retention. No automatic request occurs at startup or in tests.
+pub async fn import_live_day(
+    store: &Store,
+    pilot: NesoPilot,
+    date: NaiveDate,
+) -> Result<usize, NesoImportError> {
+    let key = pilot.key();
+    store
+        .authorize_import(&key.provider, std::slice::from_ref(&key))
+        .map_err(|_| NesoImportError::Unavailable)?;
+    validate_import_date(pilot, date)?;
+    let transport = neso::FixedClient::new(pilot.source(), date)?;
+    import_day(&transport, store, pilot, date).await
+}
+
 /// One exact complete London settlement day. The Store's canonical typed
 /// rights and retention authority is the only acquisition gate: no registry
 /// argument or separate entitlement supplied by a caller. The transport is
-/// intentionally injectable for invented fixtures; no real client is added.
+/// injectable for invented fixtures. The manual real client above is separate.
 /// Nothing here activates a scheduler or exposes a public API.
 pub async fn import_day(
     transport: &impl NesoTransport,

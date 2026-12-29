@@ -1,8 +1,10 @@
 # NESO named interconnector outturn candidate (#57)
 
-**Disconnected.** The adapter exposes a typed parser and fixed CKAN request
-boundary with mock tests. It registers no live transport, grants, job, database
-writer or public endpoints. All shipped registries deny the provisional candidate named-link keys. The separate typed pilot uses a different, reviewed canonical Store scope.
+The original parser exposes a typed, fixed CKAN request boundary with mock
+tests. All shipped registries deny its provisional named-link keys. The
+[separate explicit manual typed pilot](neso-import-pilot.md) uses a reviewed
+canonical Store scope for only four named links per product. The parser alone
+registers no grants, job, writer or public endpoints.
 No observed provider values were retained or included in test fixtures.
 
 ## Source evidence checked 29 December 2026
@@ -107,12 +109,13 @@ source keys remain separate from any domain border observation.
 
 The fixed HTTPS endpoint is `https://api.neso.energy/api/3/action/` with
 `package_show`, then a schema-only `datastore_search`, then the bounded records
-request. A future client must enforce streaming byte limits, no redirects,
-rate limit (NESO reserves throttling; no numerical quota was established),
-timeouts, current rights preflight before each request and retention, and safe
-opaque diagnostics. Use documented machine access, not website scraping.
-Real tests must never run as required CI calls. All candidate transport tests
-are mock-only; no actual credentials or network client added.
+request. The separate manual pilot implements bounded streaming, fixed HTTPS
+without redirects/proxies or retries, five-second start spacing (NESO reserves
+throttling; no numerical quota was established), timeouts, current rights
+preflight before each request and retention, and safe opaque diagnostics. It
+uses documented machine access, not website scraping. Real requests must never
+run as required CI calls. All candidate transport tests are mock-only; the
+manual client has no credentials, and no live test has been performed.
 
 ## Related sources (not enabled)
 
