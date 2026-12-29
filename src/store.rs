@@ -7,7 +7,7 @@ use crate::rights::{Credit, Operation, Registry, RightsKey, Viewer, series_scope
 use chrono::{DateTime, Utc};
 use sqlx::{
     Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::{path::Path, time::Duration};
 use thiserror::Error;
@@ -153,6 +153,28 @@ fn bind_series<'a>(
         .bind(i64::from(key.resolution_seconds.get()))
 }
 
+async fn validate_planned_identities(
+    connection: &mut SqliteConnection,
+    planned: &[SeriesKey],
+    require_all: bool,
+) -> Result<()> {
+    for key in planned {
+        let sql = format!(
+            "SELECT CASE WHEN ({EXACT_SERIES} AND s.origin='provider') THEN 1 ELSE 0 END AS exact
+            FROM series k LEFT JOIN sources s ON s.id=k.provider WHERE k.id=?"
+        );
+        let row = bind_series(sqlx::query(&sql), key)
+            .bind(key.db_id())
+            .fetch_optional(&mut *connection)
+            .await?;
+        let exact = row.map(|r| r.try_get::<i64, _>("exact")).transpose()?;
+        if exact == Some(0) || (require_all && exact.is_none()) {
+            return Err(StoreError::Corrupt);
+        }
+    }
+    Ok(())
+}
+
 fn synthetic_provider(provider: &Id) -> bool {
     provider
         .as_str()
@@ -237,26 +259,71 @@ async fn schema_objects(
     .await?)
 }
 
+type SchemaSignature = Vec<(String, String, Option<String>)>;
+
+/// Derive the expected schema from the migration exclusively in memory.
+pub(crate) async fn expected_v1_schema() -> Result<SchemaSignature> {
+    let mut reference =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
+    sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
+    let expected = schema_objects(&mut reference).await?;
+    reference.close().await?;
+    Ok(expected)
+}
+
 /// Validate the app schema, not merely an easily-colliding SQLite user_version.
-/// Build the expected v1 signature from the same embedded migration in memory;
-/// never prepare migrations against the operator's existing file. Additional
-/// unknown schema objects (including triggers) are deliberately not accepted.
-pub(crate) async fn validate_v1(connection: &mut SqliteConnection) -> Result<()> {
+/// Additional unknown schema objects (including triggers) are not accepted.
+pub(crate) async fn validate_v1_against(
+    connection: &mut SqliteConnection,
+    expected: &SchemaSignature,
+) -> Result<()> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
         .await?;
     if version != 1 {
         return Err(StoreError::Schema(version));
     }
-    let mut reference =
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
-    sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
-    let expected = schema_objects(&mut reference).await?;
-    reference.close().await?;
-    if schema_objects(connection).await? != expected {
+    if schema_objects(&mut *connection).await? != *expected {
         return Err(StoreError::Corrupt);
     }
     Ok(())
+}
+
+fn writer_pool_options(schema: std::sync::Arc<SchemaSignature>) -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .after_connect(move |connection, _| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                validate_v1_against(connection, &schema)
+                    .await
+                    .map_err(|_| {
+                        sqlx::Error::Protocol("unrecognized Control Room schema".into())
+                    })?;
+                let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
+                    .fetch_one(connection)
+                    .await?;
+                if journal != "wal" {
+                    return Err(sqlx::Error::Protocol("WAL unavailable".into()));
+                }
+                Ok(())
+            })
+        })
+}
+
+pub(crate) fn reader_pool_options(schema: std::sync::Arc<SchemaSignature>) -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(5))
+        .after_connect(move |connection, _| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                validate_v1_against(connection, &schema)
+                    .await
+                    .map_err(|_| sqlx::Error::Protocol("unrecognized Control Room schema".into()))
+            })
+        })
 }
 
 impl Store {
@@ -291,6 +358,7 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(_) => return Err(StoreError::Database),
         };
+        let expected = std::sync::Arc::new(expected_v1_schema().await?);
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -300,7 +368,7 @@ impl Store {
         if !created {
             let ro = options.clone().read_only(true).pragma("query_only", "ON");
             let mut probe = SqliteConnection::connect_with(&ro).await?;
-            validate_v1(&mut probe).await?;
+            validate_v1_against(&mut probe, &expected).await?;
             probe.close().await?;
         }
         // Revalidate on the actual writer before changing journal mode as well,
@@ -320,22 +388,15 @@ impl Store {
                 .await?;
             migration.commit().await?;
         }
-        validate_v1(&mut connection).await?;
-        let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
-            .fetch_one(&mut connection)
-            .await?;
-        if journal != "wal" {
-            return Err(StoreError::Database);
-        }
+        validate_v1_against(&mut connection, &expected).await?;
         connection.close().await?;
-        let rw = options.clone().journal_mode(SqliteJournalMode::Wal);
-        let writer = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(rw)
+        // Connections can be replaced during the pool's life. Check each
+        // actual connection before requesting WAL, not only the startup probe.
+        let writer = writer_pool_options(expected.clone())
+            .connect_with(options.clone())
             .await?;
-        let readers = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(options.read_only(true))
+        let readers = reader_pool_options(expected)
+            .connect_with(options.read_only(true).pragma("query_only", "ON"))
             .await?;
         Ok(Self {
             writer,
@@ -519,6 +580,7 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(through) = through {
+                validate_planned_identities(&mut tx, keys, true).await?;
                 if keys
                     .iter()
                     .any(|key| through.rem_euclid(i64::from(key.resolution_seconds.get())) != 0)
@@ -569,22 +631,20 @@ impl Store {
         planned: &[SeriesKey],
     ) -> Result<Option<DateTime<Utc>>> {
         self.authorize_fetch(provider, planned)?;
-        // A stored checkpoint is not permission to trust a damaged series
-        // identity. Never report a cursor for a mismatched persisted key.
-        for key in planned {
-            let sql=format!("SELECT CASE WHEN ({EXACT_SERIES} AND s.origin='provider') THEN 1 ELSE 0 END AS exact
-                FROM series k LEFT JOIN sources s ON s.id=k.provider WHERE k.id=?");
-            let row = bind_series(sqlx::query(&sql), key)
-                .bind(key.db_id())
-                .fetch_optional(&self.readers)
-                .await?;
-            if row.map(|r| r.try_get::<i64, _>("exact")).transpose()? == Some(0) {
-                return Err(StoreError::Corrupt);
-            }
-        }
-        let result = sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='provider')")
-            .bind(provider.as_str()).bind(planned_stream(stream, purpose, planned)).fetch_optional(&self.readers).await?
+        // A cursor and its plan must be checked in one consistent read.
+        // An existing scheduled cursor without every exact planned series
+        // is corruption, not permission to skip ahead past missing data.
+        let mut tx = self.readers.begin().await?;
+        let result=sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='provider')")
+            .bind(provider.as_str()).bind(planned_stream(stream,purpose,planned)).fetch_optional(&mut *tx).await?
             .map(utc_s).transpose()?;
+        validate_planned_identities(
+            &mut tx,
+            planned,
+            purpose == ProviderPurpose::Scheduled && result.is_some(),
+        )
+        .await?;
+        tx.commit().await?;
         self.authorize_fetch(provider, planned)?;
         if result.is_some_and(|t| {
             planned.iter().any(|key| {
@@ -684,27 +744,26 @@ impl Store {
             return Err(DomainError::Interval.into());
         }
         let known_us = as_of.min(Utc::now()).timestamp_micros();
-        let sql = format!(
-            "SELECT o.*, s.origin FROM (
-                SELECT o.*, ROW_NUMBER() OVER (
+        let sql=format!(
+            "SELECT o.* FROM (
+                SELECT o.*, s.origin, ROW_NUMBER() OVER (
                     PARTITION BY start_s,end_s
                     ORDER BY source_revision DESC,published_us DESC,seen_us DESC,local_revision DESC
                 ) AS rank
-                FROM observations o
-                WHERE series_id=? AND start_s>? AND start_s<? AND end_s>?
+                FROM series k JOIN sources s ON s.id=k.provider JOIN observations o ON o.series_id=k.id
+                WHERE {EXACT_SERIES} AND s.origin='provider'
+                  AND start_s>? AND start_s<? AND end_s>?
                   AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
-             ) o JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
-             WHERE o.rank=1 AND s.origin='provider' AND {EXACT_SERIES}
-             ORDER BY o.start_s LIMIT 577"
+             ) o WHERE o.rank=1 ORDER BY o.start_s LIMIT 577"
         );
-        let query = sqlx::query(&sql)
-            .bind(key.db_id())
+        let rows = bind_series(sqlx::query(&sql), key)
             .bind(from.timestamp() - resolution)
             .bind(to.timestamp())
             .bind(from.timestamp())
             .bind(known_us)
-            .bind(known_us);
-        let rows = bind_series(query, key).fetch_all(&self.readers).await?;
+            .bind(known_us)
+            .fetch_all(&self.readers)
+            .await?;
         let Some(credit) = self.public_read_credit(key) else {
             return Ok(None);
         };
@@ -887,4 +946,58 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         .bind(&id).bind(start).bind(end).bind(qty).bind(qual).bind(published).bind(p.first_seen.timestamp_micros()).bind(rev)
         .bind(p.adapter_version.as_str()).bind(p.rights_version.as_str()).execute(&mut **tx).await?;
     Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod pool_audit_tests {
+    use super::*;
+    #[tokio::test]
+    async fn replaced_file_at_pool_reconnect_is_rejected_before_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let expected = std::sync::Arc::new(expected_v1_schema().await.unwrap());
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false);
+        // Simulate the real preflight/initialization and pool creation gap
+        // without leaving WAL sidecars from an old physical connection.
+        let mut valid = SqliteConnection::connect_with(&options.clone().create_if_missing(true))
+            .await
+            .unwrap();
+        sqlx::raw_sql(MIGRATION_V1)
+            .execute(&mut valid)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA user_version=1")
+            .execute(&mut valid)
+            .await
+            .unwrap();
+        validate_v1_against(&mut valid, &expected).await.unwrap();
+        valid.close().await.unwrap();
+        let writer = writer_pool_options(expected)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_lazy_with(options);
+        std::fs::rename(&path, dir.path().join("original.sqlite")).unwrap();
+        let mut unrelated = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE unrelated(secret TEXT)")
+            .execute(&mut unrelated)
+            .await
+            .unwrap();
+        sqlx::query("PRAGMA user_version=1")
+            .execute(&mut unrelated)
+            .await
+            .unwrap();
+        unrelated.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(writer.acquire().await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!dir.path().join("store.sqlite-wal").exists());
+        writer.close().await;
+    }
 }

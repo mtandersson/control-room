@@ -747,3 +747,81 @@ async fn corrupt_stored_series_identity_cannot_borrow_authorized_id_or_accept_wr
         c.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn orphaned_scheduled_cursor_cannot_skip_deleted_plan() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let d = tempdir().unwrap();
+    let path = d.path().join("store.sqlite");
+    let row = flow();
+    let key = row.series.clone();
+    let plan = std::slice::from_ref(&key);
+    let mut cp = checkpoint();
+    let db = Store::open_with_registry(&path, Registry::new(&ALLOWED))
+        .await
+        .unwrap();
+    db.ingest_provider_window(
+        &cp,
+        ProviderPurpose::Scheduled,
+        plan,
+        row.interval,
+        std::slice::from_ref(&row),
+    )
+    .await
+    .unwrap();
+    db.close().await;
+    let mut c = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM observations")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM series")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    c.close().await.unwrap();
+    let db = Store::open_with_registry(&path, Registry::new(&ALLOWED))
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, ProviderPurpose::Scheduled, plan)
+            .await,
+        Err(StoreError::Corrupt)
+    ));
+    let mut next = row.clone();
+    next.interval = Interval::new(time(1800), time(2700)).unwrap();
+    cp.through = time(2700);
+    assert!(matches!(
+        db.ingest_provider_window(
+            &cp,
+            ProviderPurpose::Scheduled,
+            plan,
+            next.interval,
+            &[next]
+        )
+        .await,
+        Err(StoreError::Corrupt)
+    ));
+    assert!(db.at(&key, time(1800), None).await.unwrap().is_none());
+    db.close().await;
+    let mut c = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let through: i64 = sqlx::query_scalar("SELECT through_s FROM ingest_state")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(through, 1800);
+    let series: i64 = sqlx::query_scalar("SELECT count(*) FROM series")
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
+    assert_eq!(series, 0);
+    c.close().await.unwrap();
+}
