@@ -19,6 +19,8 @@ Research checked 29 December 2026. Data access does not imply publication permis
 | [SMARD](https://www.smard.de/en/datennutzung) | German and neighbouring market data | Price-specific HEDWIG rights restrictions; not automatically covered by other open-data terms. |
 | [EU Power Forecast API](https://eupowerprices.com/api/) | Optional model-based multi-day price forecast candidate | Approved users, redistribution restricted per [terms](https://www.eupowerprices.com/terms/). Not first release default. |
 
+See the [physical coverage and rights follow-up](physical-coverage-rights-followup.md) for precise Iberian and French source limitations; no additional grants.
+
 ## Verified anonymous samples
 
 - Svk [CKAN JSON sample](https://data.svk.se/api/3/action/datastore_search?resource_id=4aa94b88-9f42-4f0a-a6a8-8e47aadc782a&limit=1) returned HTTP 200; an example physical-flow record was observed. Daily publication delay means historical read-only source, not a real-time feed.
