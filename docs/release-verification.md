@@ -71,6 +71,101 @@ not proportional set size (PSS), application backend memory, or a hardware-GPU
 benchmark. These observations are not latency/throughput guarantees, load
 tests of provider ingestion, or a current live-market capacity estimate.
 
+## Final combined V3 image verification
+
+A second exact build covered the integrated named-link history backend and UI:
+main commit `f02a9722b6c998823bce28c21056166363c539fb`, tree
+`610b2ac0c07ff7fd666e6d523dd66e62cc770e51`. The unmodified Dockerfile
+built local image
+`sha256:f61722baaf6c576767096768aaf2ce39a28377a22a0edcd0ac5f01431d3bf727`
+(99,160,430 bytes uncompressed image size), labelled with that exact revision.
+Its release compile took 68 seconds at the same build resource cap.
+The next main revision, `52bb05b60b2a99eea00c09ad327882f0f3ffcc1d`,
+changed only rights documentation; runtime, frontend, Docker, dependency,
+test and CI inputs were byte-identical. No image was pushed or deployed.
+
+- Context sentinel and repeated private empty-volume mount checks passed.
+  The network-disabled default remained one non-root app process (UID/GID
+  10001), no database or provider requests, embedded UI, and the same
+  53/50/100 synthetic demo after a graceful restart.
+- Invented V1/V2, restored V2 and WAL-directory read-only history tests
+  passed again, preserving main database hashes and distinguishing unavailable
+  from documented missing intervals. The V3 check added **only invented
+  observations** to a copy of the fixture, using the actual schema migration.
+  V3 integrity and foreign-key checks passed.
+- Separate network-disabled, read-only V3 mounts returned exactly 3 Nordic
+  series, 8 NESO named-link product series, or 11 combined series with the
+  respective explicit flags. All history responses were `no-store`;
+  disabled/ungranted products returned 404. Distinct archive/daily readings,
+  true zero, explicit reported-missing null, absent daily observations and
+  documented gaps were kept separate. The independent synthetic snapshot
+  was identical across all modes. File checksums were unchanged through
+  SIGTERM, combined-mode SIGKILL and read-only restart.
+- Invalid CLI source IDs, too-old new scheduler start, mismatching database
+  paths and scheduled named-link read flags were rejected without creating
+  a database. Unrelated database rejection remained generic and unmodified.
+  The outage/retry/scheduler tests used mocks, not a live schedule.
+- The actual Store-backed online-backup/abrupt-writer-recovery regression
+  (merged commit `c6348ff`, PR #80) passed independent review and CI:
+  observed a writer lock before and after the online snapshot, terminated
+  the test writer, verified integrity and atomic row/checkpoint recovery,
+  then resumed both original and restored stores. This is process-crash
+  coverage, not power-loss or storage-device failure certification.
+
+The tested commands for the reproducible build and basic local smoke are:
+
+~~~sh
+revision=$(git rev-parse HEAD)
+docker build --label "org.opencontainers.image.revision=$revision" \
+  -t control-room:verification .
+bash scripts/docker-context-smoke.sh "$revision"
+bash scripts/container-smoke.sh control-room:verification
+~~~
+
+Use a clean checkout and disposable fixtures only. These three commands cover
+the image, build-context and basic demo/volume probes, not the extended
+manual V1–V3 history and performance probes described above. The latter used
+no actual user data, and the browser probes used a disposable internal Docker
+network with a fixed localhost forwarder. The repository's automated
+history/browser and crash tests provide repeatable invented-only coverage.
+
+Three fresh default network-disabled containers and three fresh headless
+Chromium profiles (1440×1000, SwiftShader, only loopback browser HTTP, zero
+uncaught browser errors) produced:
+
+| Measure | Observed median |
+| --- | ---: |
+| Docker run to readiness | 273 ms |
+| App idle RSS | 4,836 KiB (~4.7 MiB) |
+| App idle CPU over each 10.1 s sample | no measurable tick (10 ms resolution) |
+| 100 full sequential snapshots including probe overhead | 0.156 s (~642 requests/s) |
+| App CPU time for those snapshots | 0.01 s |
+| App RSS after batch | 5,256 KiB (~5.1 MiB) |
+| Map, price chart and data ready | 751 ms |
+| First contentful paint | 388 ms |
+| One interval replay update | 178 ms |
+| JS heap after replay | 16.57 MiB |
+
+Browser group RSS remained about 1 GiB across 11 processes, with shared
+memory counted multiple times, not backend memory or PSS. Timing includes
+probe/polling and the local forwarder; host conditions were uncontrolled,
+so this is a smoke sample rather than a speed-up or scalability claim.
+
+Compared with the first verified image, both lockfiles and package manifests
+were byte-identical. All 91 installed Debian package/version/architecture
+entries and the readable copyright-file SHA-256 for each installed package
+were unchanged. The earlier lock-based package inventory therefore still
+applies; no dependency delta was found. This is not a legal certification,
+a byte-level attestation of everything distributed, or an own-project
+licence choice.
+
+The validated scope is the synthetic demo and explicitly configured,
+rights-gated retained history; source availability, live ingestion, market
+prices, forecasts, aggregation permissions, wider coverage, production
+deployment and operator backup/recovery remain separate. The project code
+licence and distribution/notice obligations below remain unresolved release
+gates tracked separately in [#85](https://github.com/mtandersson/control-room/issues/85).
+
 ## Locked dependency and licence inventory
 
 The **f8d467e** lock resolution and actual image were audited offline through
