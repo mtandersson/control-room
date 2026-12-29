@@ -27,14 +27,22 @@ async fn demo_is_deterministic_and_explicit() {
     assert_eq!(snapshot, json("/api/v1/snapshot").await);
     assert_eq!(snapshot["mode"], "demo");
     assert_eq!(snapshot["at"], "2026-01-15T12:00:00Z");
-    assert_eq!(snapshot["zones"].as_array().unwrap().len(), 3);
+    assert_eq!(snapshot["zones"].as_array().unwrap().len(), 53);
     for zone in snapshot["zones"].as_array().unwrap() {
-        assert_eq!(zone["price"]["quality"], "synthetic");
+        let has_price = zone["demo_price_available"].as_bool().unwrap();
+        assert_eq!(
+            zone["price"]["quality"],
+            if has_price { "synthetic" } else { "missing" }
+        );
+        assert_eq!(zone["price"]["value"].is_number(), has_price);
         assert_eq!(zone["price"]["source"], "synthetic");
     }
+    assert_eq!(snapshot["borders"].as_array().unwrap().len(), 100);
     for border in snapshot["borders"].as_array().unwrap() {
         assert!(border["a"].as_str().unwrap() < border["b"].as_str().unwrap());
         assert_eq!(border["flow"]["unit"], "MW");
+        assert_eq!(border["flow"]["quality"], "synthetic");
+        assert_eq!(border["flow"]["source"], "synthetic");
     }
     let missing = json("/api/v1/snapshot?at=2026-01-16T00:00:00Z").await;
     assert!(missing["zones"][0]["price"]["value"].is_null());
@@ -108,4 +116,78 @@ async fn request_validation_and_static_assets() {
         .find(|s| s.starts_with("/assets/") && s.ends_with(".js"))
         .unwrap();
     assert_eq!(get(asset).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_geometry_zone_and_documented_border_has_a_consistent_demo_series() {
+    use std::collections::BTreeSet;
+    let geometry: Value = serde_json::from_str(include_str!(
+        "../frontend/src/dashboard/assets/zones.geojson"
+    ))
+    .unwrap();
+    let expected: BTreeSet<_> = geometry["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(
+            |feature| match feature["properties"]["zone"].as_str().unwrap() {
+                "SE_3" => "SE3",
+                "SE_4" => "SE4",
+                "DK_2" => "DK2",
+                other => other,
+            },
+        )
+        .collect();
+    let snapshot = json("/api/v1/snapshot").await;
+    let zones = snapshot["zones"].as_array().unwrap();
+    let ids: BTreeSet<_> = zones.iter().map(|z| z["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(ids.len(), zones.len(), "no duplicate zone IDs");
+    let missing: BTreeSet<_> = zones
+        .iter()
+        .filter(|z| z["price"]["value"].is_null())
+        .map(|z| z["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(missing, ["CY", "IS", "MT"].into_iter().collect());
+    let catalog = json("/api/v1/zones").await;
+    assert_eq!(catalog.as_array().unwrap().len(), zones.len());
+    let sample = "&from=2026-01-15T12:00:00Z&to=2026-01-15T12:15:00Z";
+    for zone in zones {
+        let id = zone["id"].as_str().unwrap();
+        let series = json(&format!("/api/v1/series?series_id=price:{id}{sample}")).await;
+        assert_eq!(series["mode"], "demo");
+        assert_eq!(
+            series["points"].as_array().unwrap(),
+            &vec![zone["price"].clone()]
+        );
+        assert!(zone["longitude"].as_f64().unwrap().abs() <= 180.0);
+        assert!(zone["latitude"].as_f64().unwrap().abs() <= 90.0);
+    }
+    let borders = snapshot["borders"].as_array().unwrap();
+    let mut keys = BTreeSet::new();
+    for border in borders {
+        let a = border["a"].as_str().unwrap();
+        let b = border["b"].as_str().unwrap();
+        let id = border["id"].as_str().unwrap();
+        assert!(a < b && ids.contains(a) && ids.contains(b));
+        assert_eq!(id, format!("{a}-{b}"));
+        assert!(keys.insert(id));
+        let series = json(&format!("/api/v1/series?series_id=flow:{id}{sample}")).await;
+        assert_eq!(series["mode"], "demo");
+        assert_eq!(
+            series["points"].as_array().unwrap(),
+            &vec![border["flow"].clone()]
+        );
+    }
+    // Expanded history, same upper publication/flow cutoff and explicit gaps.
+    let old =
+        json("/api/v1/series?series_id=price:FR&from=2026-01-10T00:00:00Z&to=2026-01-10T01:00:00Z")
+            .await;
+    assert!(
+        old["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["value"].is_number() && p["quality"] == "synthetic")
+    );
 }
