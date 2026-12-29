@@ -10,7 +10,9 @@ export type Series = { mode: 'demo'; series_id: string; points: Reading[] };
 export const QUARTER = 15 * 60 * 1000;
 export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
 const nordicZone = 'Europe/Stockholm';
-const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 });
+// Persisted physical flow is stored in integer thousandths of MW. Never
+// round a nonzero native observation to the zero-flow label.
+const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 3 });
 const days = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, dateStyle:'medium'});
 const chartDays = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, day:'numeric', month:'short'});
 const times = new Intl.DateTimeFormat('en-GB', {

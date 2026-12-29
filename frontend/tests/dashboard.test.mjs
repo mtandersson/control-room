@@ -130,3 +130,15 @@ test('display periods have one clock per endpoint and preserve timezone, midnigh
  assert.equal(period({start:'2026-10-25T00:45Z',end:'2026-10-25T01:00Z'}),'25 Oct 2026 · 02:45 GMT+2 – 02:00 GMT+1');
  assert.equal(chartTick(Date.parse(start)), '15 Jan\n13:00 GMT+1');
 });
+
+test('native thousandths never display a nonzero flow as zero; map and table share precision',()=>{
+ for (const [milli,signed,directed] of [[1,'0.001','DK2 → SE4'],[-1,'-0.001','SE4 → DK2'],[4,'0.004','DK2 → SE4'],[-4,'-0.004','SE4 → DK2'],[0,'0','No net flow']]) {
+  const point=historyPoint(milli);
+  const snapshot={mode:'persisted',at:point.start,as_of:'2026-01-16T12:00Z',readings:[{series:historyDescriptor(),reading:point,last_known:null}]};
+  const border=historyMap(snapshot,'svk').borders[0];
+  assert.equal(direction(border),directed);
+  assert.equal(formatPoint(point),signed);
+  assert.equal(formatValue(Math.abs(border.flow.value)),signed.replace('-',''));
+ }
+ assert.equal(formatPoint(historyPoint(null,'unavailable')),'Unavailable');
+});

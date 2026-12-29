@@ -1,4 +1,4 @@
-import { iso } from './model.ts';
+import { formatValue, iso } from './model.ts';
 import type { Border, MapSnapshot, Reading } from './model.ts';
 
 export type Descriptor = { id:string; provider:string; upstream_series:string; scope:string; resolution_seconds:number; expected_delay_seconds:number; unit:string; currency:string|null; attribution:{name:string;licence:string;source_url:string} };
@@ -34,8 +34,7 @@ export function providerName(provider:string) { return provider==='svk'?'Svenska
 export function numberValue(point:Point): number|null {
   return point.status==='available' && typeof point.value_milli==='number' && Number.isSafeInteger(point.value_milli) ? point.value_milli / 1000 : null;
 }
-const exactNumbers = new Intl.NumberFormat('en-GB',{maximumFractionDigits:3});
-export function formatPoint(point:Point) { const value=numberValue(point); return value===null?'Unavailable':exactNumbers.format(value); }
+export function formatPoint(point:Point) { return formatValue(numberValue(point)); }
 export function pointReading(point:Point, descriptor:Descriptor):Reading {
   return {value:numberValue(point), unit:descriptor.unit, start:point.start, end:point.end, source:descriptor.provider, quality:point.quality??point.status};
 }
