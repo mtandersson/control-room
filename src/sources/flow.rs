@@ -90,7 +90,10 @@ impl Source {
         let id = |s: &str| Id::new(s).map_err(|_| FlowError::InvalidObservation);
         let observation = Observation {
             series: SeriesKey {
-                provider: id(self.provider)?,
+                provider: match ctx.origin {
+                    Origin::Provider => id(self.provider)?,
+                    Origin::Synthetic => id(&format!("synthetic:{}", self.provider))?,
+                },
                 upstream_series: id(self.series)?,
                 metric: Metric::ActualPhysicalFlow(border),
                 resolution_seconds: self.step,
