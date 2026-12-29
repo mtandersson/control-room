@@ -7,3 +7,31 @@ The history view displays **historical observations, not live data**. Price, gen
 Delivery time is explicitly selected in UTC and formatted in CET/CEST for display. The capability response supplies an observation knowledge time and reported interval bounds (including explicit missing readings, not necessarily continuous history). The view starts from a latest reported past interval when available; these timestamps do not imply real-time data availability. Earlier or later intervals can be selected at native resolution. Revisions known at the capability cutoff are used consistently, and refreshing the page obtains a new cutoff. The 6-hour and 24-hour signed-flow charts query aligned native UTC intervals; a 24-hour five-minute series may require two bounded history pages. The API's `next_from` is followed only within the original time window and knowledge cutoff.
 
 Source attribution/licence, quality, published/first-seen timestamps, age at the knowledge cutoff and expected delay are explicit. Source coverage and access can change, and failed or denied requests produce unavailable results. The view is informational and is not for operational or safety-critical decisions. No upstream network fetches, deployment or new data rights are introduced by this frontend.
+
+## Reproducible browser regression
+
+CI runs the Chromium regression with Node 24 and the actual built frontend plus
+the Rust history router. Run locally after building the frontend:
+
+```sh
+npm ci --prefix frontend
+npm run build --prefix frontend
+CHROMIUM_BIN=chromium cargo test --locked --test history_browser -- --ignored --nocapture
+```
+
+Set `CHROMIUM_BIN=google-chrome` when using Google Chrome. The disposable CI
+runner may set `HISTORY_CHROME_NO_SANDBOX=1` if its container prevents Chromium's
+normal sandbox; leave it unset on ordinary hosts. The test binary constructs a
+temporary SQLite database exclusively from invented readings and test-only
+grants. Exact pilot IDs exercise the browser contract, but the values and
+credits are explicitly invented; the production binary and Docker image cannot
+create this fixture. A separate denied router uses the same database with no
+rights, and an unconfigured router never mounts persisted routes. All three are
+loopback-only and shut down after testing; no provider credentials, external
+network requests or real measurements are needed.
+
+The regression verifies native 5- and 15-minute chart pagination, documented
+DST-gap status and its public evidence link (not fetched), the absence of map
+values for a gap, prior readings kept separate, source selection, restored
+URLs, mobile layout, denied and absent catalog behavior, and no demo snapshot
+or price-series requests in the persisted view.
