@@ -52,6 +52,7 @@ type Tx<'a> = Transaction<'a, Sqlite>;
 pub struct Store {
     writer: Option<SqlitePool>,
     readers: SqlitePool,
+    schema_version: i64,
     registry: Registry<'static>,
 }
 /// Successful exclusive end of the fetched window. Separate streams can track
@@ -463,6 +464,7 @@ impl Store {
         Ok(Self {
             writer: Some(writer),
             readers,
+            schema_version: 2,
             registry,
         })
     }
@@ -482,14 +484,17 @@ impl Store {
             .busy_timeout(Duration::from_secs(5))
             .pragma("query_only", "ON")
             .pragma("trusted_schema", "OFF");
-        let expected = std::sync::Arc::new(expected_v1_schema().await?);
+        let expected_v1 = expected_schema(1).await?;
+        let expected_v2 = expected_schema(2).await?;
         let mut probe = SqliteConnection::connect_with(&options).await?;
-        validate_v1_against(&mut probe, &expected).await?;
+        let schema_version = validate_known_schema(&mut probe, &expected_v1, &expected_v2).await?;
         probe.close().await?;
+        let expected = std::sync::Arc::new(if schema_version == 1 { expected_v1 } else { expected_v2 });
         let readers = reader_pool_options(expected).connect_with(options).await?;
         Ok(Self {
             writer: None,
             readers,
+            schema_version,
             registry,
         })
     }
@@ -1000,6 +1005,11 @@ impl Store {
             })
         {
             return Err(DomainError::Interval.into());
+        }
+        // A valid V1 read-only database has no documented gaps table.
+        // Do not migrate it in the reader or infer historical gap dispositions.
+        if self.schema_version == 1 {
+            return Ok(Some(Vec::new()));
         }
         let known = as_of.min(Utc::now()).timestamp_micros();
         let sql = format!(

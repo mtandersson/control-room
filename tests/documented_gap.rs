@@ -130,10 +130,11 @@ async fn acknowledged_gap_persists_atomically_without_observation_and_actual_val
     assert!(store.at(&key, known.start(), None).await.unwrap().is_none());
     store.close().await;
 
-    let store = Store::open_with_registry(&db, Registry::new(&GRANTS))
+    let before_read = std::fs::read(&db).unwrap();
+    let reader = Store::open_read_only_with_registry(&db, Registry::new(&GRANTS))
         .await
         .unwrap();
-    let app = history::router(store.clone(), history::pilot_flow_catalog()).unwrap();
+    let app = history::router(reader.clone(), history::pilot_flow_catalog()).unwrap();
     let series = "/api/v1/persisted/series?series_id=energinet-dk2-se4&from=2026-10-25T00:00:00Z&to=2026-10-25T01:00:00Z";
     let view = get(&app, series).await;
     let points = view["points"].as_array().unwrap();
@@ -164,7 +165,13 @@ async fn acknowledged_gap_persists_atomically_without_observation_and_actual_val
     );
     let snap = get(&app, "/api/v1/persisted/snapshot?at=2026-10-25T00:00:00Z").await;
     assert_eq!(snap["readings"][0]["reading"]["status"], "documented_gap");
+    let capabilities = get(&app, "/api/v1/persisted/capabilities").await;
+    assert!(capabilities["series"].as_array().unwrap().iter().all(|series| series["earliest_start"].is_null() && series["latest_end"].is_null()));
+    drop(app);
+    reader.close().await;
+    assert_eq!(std::fs::read(&db).unwrap(), before_read);
     // A provider correction after its notice can coexist with the audit rows.
+    let store = Store::open_with_registry(&db, Registry::new(&GRANTS)).await.unwrap();
     let actual = Observation {
         series: key.clone(),
         interval: interval("2026-10-25T00:00:00Z", "2026-10-25T00:05:00Z"),
@@ -209,6 +216,7 @@ async fn acknowledged_gap_persists_atomically_without_observation_and_actual_val
             .unwrap(),
         0
     );
+    let app = history::router(store.clone(), history::pilot_flow_catalog()).unwrap();
     let after = get(&app, series).await;
     assert_eq!(after["points"][0]["status"], "available");
     assert_eq!(after["points"][0]["value_milli"], -123456);
@@ -252,6 +260,16 @@ async fn exact_v1_database_migrates_in_place_without_losing_existing_rows() {
         .await
         .unwrap();
     conn.close().await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let reader = Store::open_read_only_with_registry(&path, Registry::new(&GRANTS)).await.unwrap();
+    let app = history::router(reader.clone(), history::pilot_flow_catalog()).unwrap();
+    let view = get(&app,"/api/v1/persisted/series?series_id=energinet-dk2-se4&from=2026-10-25T00:00:00Z&to=2026-10-25T01:00:00Z").await;
+    assert_eq!(view["points"].as_array().unwrap().len(),12);
+    assert!(view["points"].as_array().unwrap().iter().all(|p| p["status"] == "unavailable" && p["documented_gap"].is_null()));
+    drop(app);
+    reader.close().await;
+    assert_eq!(std::fs::read(&path).unwrap(),before);
+    assert!(!d.path().join("old.sqlite-wal").exists());
     Store::open(&path).await.unwrap().close().await;
     let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
