@@ -40,3 +40,38 @@ prevent collisions; old untyped cursors are retained but no longer trusted or
 resumed. Scheduled runs restart at their configured starting boundary and
 replay existing observations idempotently rather than accepting a possibly
 gapped older cursor.
+
+## Named electrical connections (schema V3)
+
+`Metric::ActualNamedLinkFlow(NamedLink)` is a **single connection**, not an
+entire bidding-zone border. `NamedLink::new` requires a stable link ID, a
+canonical `BorderId`, and the measurement end (one of those two endpoints).
+Positive quantities still mean canonical A→B, independent of which end was
+measured. Opposite-end measurements can differ through losses and sampling;
+never conflate them, a commercial exchange, or a full pair total.
+
+V3 is additive: `series.named_link` and `series.measurement_end` are both NULL
+for every legacy row. A coupled CHECK permits non-NULL identity only for the
+physical-flow storage shape with a valid endpoint, and the measurement end
+references `zones`. The typed metric determines the full identity: old IDs and
+planned cursor strings remain byte-for-byte unchanged; named links append
+collision-free link and measurement-end identifiers. Every V3 query and
+conflicting insert matches both fields (NULL for ordinary series) as well as
+all pre-existing exact fields. A corrupt or mislabeled target cannot return a
+value or advance its cursor. Separate source-product IDs remain separate even
+when link, endpoints, and intervals coincide.
+
+A writer transaction upgrades only an exact initialized V1 or V2 schema to V3;
+new files initialize V3. The current read-only runtime accepts exact V1/V2/V3
+schemas without migrations. V1/V2 can read legacy series but fail closed for
+named-link targets; no grant makes those missing metadata fields available.
+The persisted history descriptor for a named link adds `geometry` with
+`kind: named_link`, `link_id`, canonical `a`/`b`, and `measurement_end`. Legacy
+descriptors remain unchanged. Named-link series may declare an expected delay
+up to 31 days; the original catalog's bound stays seven days. No named-link
+provider grants, catalog entries, transport activation, or aggregation are
+added by this storage boundary.
+
+See [staged named-link integration](named-link-integration.md) for subsequent
+NESO rights, local-day import and frontend work. Regression fixtures in
+`tests/named_links.rs` are entirely invented and use test-only grants.

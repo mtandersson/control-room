@@ -91,6 +91,38 @@ impl BorderId {
     }
 }
 
+/// One named electrical connection, not a zone-border total. The measurement
+/// end is an endpoint, so two meters on the same connection remain distinct
+/// (losses and sampling can differ). Callers orient quantities via the
+/// canonical border; the measurement end never changes the sign convention.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct NamedLink {
+    id: Id,
+    border: BorderId,
+    measurement_end: ZoneId,
+}
+impl NamedLink {
+    pub fn new(id: Id, border: BorderId, measurement_end: ZoneId) -> Result<Self, DomainError> {
+        if &measurement_end != border.a() && &measurement_end != border.b() {
+            return Err(DomainError::Border);
+        }
+        Ok(Self {
+            id,
+            border,
+            measurement_end,
+        })
+    }
+    pub fn id(&self) -> &Id {
+        &self.id
+    }
+    pub fn border(&self) -> &BorderId {
+        &self.border
+    }
+    pub fn measurement_end(&self) -> &ZoneId {
+        &self.measurement_end
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Currency(String);
 impl Currency {
@@ -147,6 +179,7 @@ impl Interval {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Metric {
     ActualPhysicalFlow(BorderId),
+    ActualNamedLinkFlow(NamedLink),
     ScheduledExchange(BorderId),
     TransferCapacity {
         border: BorderId,
@@ -249,7 +282,9 @@ impl Observation {
         match (&self.series.metric, self.quantity) {
             (_, None)
             | (
-                Metric::ActualPhysicalFlow(_) | Metric::ScheduledExchange(_),
+                Metric::ActualPhysicalFlow(_)
+                | Metric::ActualNamedLinkFlow(_)
+                | Metric::ScheduledExchange(_),
                 Some(Quantity::PowerMilliMw(_)),
             )
             | (Metric::DayAheadPrice { .. }, Some(Quantity::PriceMilliPerMwh(_)))

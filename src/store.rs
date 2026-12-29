@@ -107,11 +107,19 @@ struct SeriesFields<'a> {
     border: Option<&'a BorderId>,
     direction: Option<&'static str>,
     currency: Option<&'a str>,
+    named_link: Option<&'a NamedLink>,
 }
 impl SeriesKey {
     fn fields(&self) -> SeriesFields<'_> {
         let (metric, zone, border, direction, currency) = match &self.metric {
             Metric::ActualPhysicalFlow(b) => ("actual_physical_flow", None, Some(b), None, None),
+            Metric::ActualNamedLinkFlow(link) => (
+                "actual_physical_flow",
+                None,
+                Some(link.border()),
+                None,
+                None,
+            ),
             Metric::ScheduledExchange(b) => ("scheduled_exchange", None, Some(b), None, None),
             Metric::TransferCapacity { border, direction } => (
                 "transfer_capacity",
@@ -138,12 +146,16 @@ impl SeriesKey {
             border,
             direction,
             currency,
+            named_link: match &self.metric {
+                Metric::ActualNamedLinkFlow(link) => Some(link),
+                _ => None,
+            },
         }
     }
     /// Unambiguous and stable; '|' is not legal in any identifier.
     fn db_id(&self) -> String {
         let f = self.fields();
-        format!(
+        let base = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.provider.as_str(),
             self.upstream_series.as_str(),
@@ -154,18 +166,38 @@ impl SeriesKey {
             f.direction.unwrap_or(""),
             f.currency.unwrap_or(""),
             self.resolution_seconds
-        )
+        );
+        match f.named_link {
+            // Legacy IDs are preserved verbatim. Separator is impossible in Id.
+            Some(link) => format!(
+                "{base}|named-link|{}|{}",
+                link.id().as_str(),
+                link.measurement_end().as_str()
+            ),
+            None => base,
+        }
+    }
+    fn is_named_link(&self) -> bool {
+        matches!(&self.metric, Metric::ActualNamedLinkFlow(_))
     }
 }
 // IDs are convenient indexes, not proof that the row's stored source/metric
 // matches the typed authorized key. Match each separately persisted field.
 const EXACT_SERIES: &str = "k.id=? AND k.provider=? AND k.upstream_series=? AND k.metric=? AND k.zone IS ? AND k.a IS ? AND k.b IS ? AND k.direction IS ? AND k.currency IS ? AND k.resolution_seconds=?";
+fn exact_series(version: i64) -> String {
+    if version >= 3 {
+        format!("{EXACT_SERIES} AND k.named_link IS ? AND k.measurement_end IS ?")
+    } else {
+        EXACT_SERIES.to_owned()
+    }
+}
 fn bind_series<'a>(
     query: sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments<'a>>,
     key: &'a SeriesKey,
+    version: i64,
 ) -> sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments<'a>> {
     let f = key.fields();
-    query
+    let query = query
         .bind(key.db_id())
         .bind(key.provider.as_str())
         .bind(key.upstream_series.as_str())
@@ -175,20 +207,29 @@ fn bind_series<'a>(
         .bind(f.border.map(|b| b.b().as_str()))
         .bind(f.direction)
         .bind(f.currency)
-        .bind(i64::from(key.resolution_seconds.get()))
+        .bind(i64::from(key.resolution_seconds.get()));
+    if version >= 3 {
+        query
+            .bind(f.named_link.map(|link| link.id().as_str()))
+            .bind(f.named_link.map(|link| link.measurement_end().as_str()))
+    } else {
+        query
+    }
 }
 
 async fn validate_planned_identities(
     connection: &mut SqliteConnection,
     planned: &[SeriesKey],
     require_all: bool,
+    version: i64,
 ) -> Result<()> {
     for key in planned {
+        let exact = exact_series(version);
         let sql = format!(
-            "SELECT CASE WHEN ({EXACT_SERIES} AND s.origin='provider') THEN 1 ELSE 0 END AS exact
+            "SELECT CASE WHEN ({exact} AND s.origin='provider') THEN 1 ELSE 0 END AS exact
             FROM series k LEFT JOIN sources s ON s.id=k.provider WHERE k.id=?"
         );
-        let row = bind_series(sqlx::query(&sql), key)
+        let row = bind_series(sqlx::query(&sql), key, version)
             .bind(key.db_id())
             .fetch_optional(&mut *connection)
             .await?;
@@ -274,6 +315,8 @@ async fn zone(tx: &mut Tx<'_>, id: &ZoneId) -> Result<()> {
 }
 const MIGRATION_V1: &str = include_str!("../migrations/0001_domain.sql");
 const MIGRATION_V2: &str = include_str!("../migrations/0002_documented_gaps.sql");
+const MIGRATION_V3: &str = include_str!("../migrations/0003_named_links.sql");
+const LATEST_SCHEMA: i64 = 3;
 
 async fn schema_objects(
     connection: &mut SqliteConnection,
@@ -292,14 +335,17 @@ pub(crate) struct SchemaSignature {
 
 /// Derive the expected schema from the migration exclusively in memory.
 pub(crate) async fn expected_schema(version: i64) -> Result<SchemaSignature> {
-    if !matches!(version, 1 | 2) {
+    if !(1..=LATEST_SCHEMA).contains(&version) {
         return Err(StoreError::Schema(version));
     }
     let mut reference =
         SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
     sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
-    if version == 2 {
+    if version >= 2 {
         sqlx::raw_sql(MIGRATION_V2).execute(&mut reference).await?;
+    }
+    if version >= 3 {
+        sqlx::raw_sql(MIGRATION_V3).execute(&mut reference).await?;
     }
     let objects = schema_objects(&mut reference).await?;
     reference.close().await?;
@@ -328,6 +374,7 @@ pub(crate) async fn validate_known_schema(
     connection: &mut SqliteConnection,
     expected_v1: &SchemaSignature,
     expected_v2: &SchemaSignature,
+    expected_v3: &SchemaSignature,
 ) -> Result<i64> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
@@ -335,6 +382,7 @@ pub(crate) async fn validate_known_schema(
     let expected = match version {
         1 => expected_v1,
         2 => expected_v2,
+        3 => expected_v3,
         _ => return Err(StoreError::Schema(version)),
     };
     validate_schema_against(connection, expected).await?;
@@ -411,7 +459,8 @@ impl Store {
             Err(_) => return Err(StoreError::Database),
         };
         let expected_v1 = expected_schema(1).await?;
-        let expected = std::sync::Arc::new(expected_schema(2).await?);
+        let expected_v2 = expected_schema(2).await?;
+        let expected = std::sync::Arc::new(expected_schema(LATEST_SCHEMA).await?);
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -421,7 +470,7 @@ impl Store {
         if !created {
             let ro = options.clone().read_only(true).pragma("query_only", "ON");
             let mut probe = SqliteConnection::connect_with(&ro).await?;
-            validate_known_schema(&mut probe, &expected_v1, &expected).await?;
+            validate_known_schema(&mut probe, &expected_v1, &expected_v2, &expected).await?;
             probe.close().await?;
         }
         // Revalidate on the actual writer before changing journal mode as well,
@@ -437,16 +486,28 @@ impl Store {
             let mut migration = connection.begin().await?;
             sqlx::raw_sql(MIGRATION_V1).execute(&mut *migration).await?;
             sqlx::raw_sql(MIGRATION_V2).execute(&mut *migration).await?;
-            sqlx::query("PRAGMA user_version=2")
+            sqlx::raw_sql(MIGRATION_V3).execute(&mut *migration).await?;
+            sqlx::query("PRAGMA user_version=3")
                 .execute(&mut *migration)
                 .await?;
             migration.commit().await?;
-        } else if validate_known_schema(&mut connection, &expected_v1, &expected).await? == 1 {
+        } else if validate_known_schema(&mut connection, &expected_v1, &expected_v2, &expected)
+            .await?
+            < LATEST_SCHEMA
+        {
             let mut migration = connection.begin().await?;
-            // Validate inside the same transaction before upgrading an exact v1 schema.
-            validate_schema_against(&mut migration, &expected_v1).await?;
-            sqlx::raw_sql(MIGRATION_V2).execute(&mut *migration).await?;
-            sqlx::query("PRAGMA user_version=2")
+            // Revalidate the actual schema in the upgrading transaction. Only
+            // additive migrations; no old series or cursor identity rewrites.
+            let version =
+                validate_known_schema(&mut migration, &expected_v1, &expected_v2, &expected)
+                    .await?;
+            if version == 1 {
+                sqlx::raw_sql(MIGRATION_V2).execute(&mut *migration).await?;
+            }
+            if version < 3 {
+                sqlx::raw_sql(MIGRATION_V3).execute(&mut *migration).await?;
+            }
+            sqlx::query("PRAGMA user_version=3")
                 .execute(&mut *migration)
                 .await?;
             migration.commit().await?;
@@ -464,7 +525,7 @@ impl Store {
         Ok(Self {
             writer: Some(writer),
             readers,
-            schema_version: 2,
+            schema_version: LATEST_SCHEMA,
             registry,
         })
     }
@@ -486,13 +547,15 @@ impl Store {
             .pragma("trusted_schema", "OFF");
         let expected_v1 = expected_schema(1).await?;
         let expected_v2 = expected_schema(2).await?;
+        let expected_v3 = expected_schema(3).await?;
         let mut probe = SqliteConnection::connect_with(&options).await?;
-        let schema_version = validate_known_schema(&mut probe, &expected_v1, &expected_v2).await?;
+        let schema_version =
+            validate_known_schema(&mut probe, &expected_v1, &expected_v2, &expected_v3).await?;
         probe.close().await?;
-        let expected = std::sync::Arc::new(if schema_version == 1 {
-            expected_v1
-        } else {
-            expected_v2
+        let expected = std::sync::Arc::new(match schema_version {
+            1 => expected_v1,
+            2 => expected_v2,
+            _ => expected_v3,
         });
         let readers = reader_pool_options(expected).connect_with(options).await?;
         Ok(Self {
@@ -546,6 +609,9 @@ impl Store {
     }
 
     fn provider_credit(&self, key: &SeriesKey, operation: Operation) -> Option<Credit> {
+        if self.schema_version < 3 && key.is_named_link() {
+            return None;
+        }
         let scope = series_scope(key);
         self.registry
             .authorize(
@@ -734,7 +800,7 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(through) = through {
-                validate_planned_identities(&mut tx, keys, true).await?;
+                validate_planned_identities(&mut tx, keys, true, self.schema_version).await?;
                 if keys
                     .iter()
                     .any(|key| through.rem_euclid(i64::from(key.resolution_seconds.get())) != 0)
@@ -799,6 +865,7 @@ impl Store {
             &mut tx,
             planned,
             purpose == ProviderPurpose::Scheduled && result.is_some(),
+            self.schema_version,
         )
         .await?;
         tx.commit().await?;
@@ -830,6 +897,9 @@ impl Store {
     ) -> Result<Option<StoredObservation>> {
         // All browser/API-readable raw values require display AND export.
         // Leave denied rows indistinguishable from absent rows.
+        if self.schema_version < 3 && key.is_named_link() {
+            return Ok(None);
+        }
         let synthetic_allowed = synthetic_provider(&key.provider);
         let provider_allowed = !synthetic_allowed && self.provider_read_credit(key).is_some();
         let now = Utc::now();
@@ -837,16 +907,17 @@ impl Store {
         let delivery = at.timestamp();
         // Native resolution is constant for a SeriesKey. Its lower bound avoids
         // scanning old intervals, including for delivery times in gaps.
+        let exact = exact_series(self.schema_version);
         let sql=format!(
             "SELECT o.*, s.origin FROM observations o
              JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
-             WHERE {EXACT_SERIES} AND o.start_s>? AND o.start_s<=? AND o.end_s>?
+             WHERE {exact} AND o.start_s>? AND o.start_s<=? AND o.end_s>?
                AND ((s.origin='synthetic' AND ?) OR (s.origin='provider' AND ?))
                AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
              ORDER BY o.source_revision DESC, o.published_us DESC, o.seen_us DESC, o.local_revision DESC
              LIMIT 1"
         );
-        let row = bind_series(sqlx::query(&sql), key)
+        let row = bind_series(sqlx::query(&sql), key, self.schema_version)
             .bind(delivery - i64::from(key.resolution_seconds.get()))
             .bind(delivery)
             .bind(delivery)
@@ -901,6 +972,7 @@ impl Store {
             return Err(DomainError::Interval.into());
         }
         let known_us = as_of.min(Utc::now()).timestamp_micros();
+        let exact = exact_series(self.schema_version);
         let sql=format!(
             "SELECT o.* FROM (
                 SELECT o.*, s.origin, ROW_NUMBER() OVER (
@@ -908,12 +980,12 @@ impl Store {
                     ORDER BY source_revision DESC,published_us DESC,seen_us DESC,local_revision DESC
                 ) AS rank
                 FROM series k JOIN sources s ON s.id=k.provider JOIN observations o ON o.series_id=k.id
-                WHERE {EXACT_SERIES} AND s.origin='provider'
+                WHERE {exact} AND s.origin='provider'
                   AND start_s>? AND start_s<? AND end_s>?
                   AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
              ) o WHERE o.rank=1 ORDER BY o.start_s LIMIT 577"
         );
-        let rows = bind_series(sqlx::query(&sql), key)
+        let rows = bind_series(sqlx::query(&sql), key, self.schema_version)
             .bind(from.timestamp() - resolution)
             .bind(to.timestamp())
             .bind(from.timestamp())
@@ -953,6 +1025,7 @@ impl Store {
             return Ok(None);
         }
         let known = as_of.min(Utc::now()).timestamp_micros();
+        let exact = exact_series(self.schema_version);
         let sql = format!(
             "SELECT
                 (SELECT start_s FROM observations WHERE series_id=k.id
@@ -964,14 +1037,16 @@ impl Store {
                  AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
                  ORDER BY start_s DESC LIMIT 1) AS latest
              FROM series k JOIN sources s ON s.id=k.provider
-             WHERE {EXACT_SERIES} AND s.origin='provider'"
+             WHERE {exact} AND s.origin='provider'"
         );
         let q = sqlx::query(&sql)
             .bind(known)
             .bind(known)
             .bind(known)
             .bind(known);
-        let row = bind_series(q, key).fetch_optional(&self.readers).await?;
+        let row = bind_series(q, key, self.schema_version)
+            .fetch_optional(&self.readers)
+            .await?;
         if self.public_read_credit(key).is_none() {
             return Ok(None);
         }
@@ -1016,17 +1091,18 @@ impl Store {
             return Ok(Some(Vec::new()));
         }
         let known = as_of.min(Utc::now()).timestamp_micros();
+        let exact = exact_series(self.schema_version);
         let sql = format!(
             "SELECT g.* FROM documented_gaps g
             JOIN series k ON k.id=g.series_id JOIN sources s ON s.id=k.provider
-            WHERE {EXACT_SERIES} AND s.origin='provider' AND g.start_s>=? AND g.end_s<=?
+            WHERE {exact} AND s.origin='provider' AND g.start_s>=? AND g.end_s<=?
               AND g.recorded_us<=? AND NOT EXISTS (
                  SELECT 1 FROM observations o WHERE o.series_id=g.series_id
                    AND o.start_s=g.start_s AND o.end_s=g.end_s
                    AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
               ) ORDER BY g.start_s LIMIT 577"
         );
-        let rows = bind_series(sqlx::query(&sql), key)
+        let rows = bind_series(sqlx::query(&sql), key, self.schema_version)
             .bind(from.timestamp())
             .bind(to.timestamp())
             .bind(known)
@@ -1147,12 +1223,15 @@ async fn ensure_series(tx: &mut Tx<'_>, s: &SeriesKey) -> Result<()> {
             .execute(&mut **tx)
             .await?;
     }
-    sqlx::query("INSERT INTO series(id,provider,upstream_series,metric,zone,a,b,direction,currency,resolution_seconds) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
+    sqlx::query("INSERT INTO series(id,provider,upstream_series,metric,zone,a,b,direction,currency,resolution_seconds,named_link,measurement_end) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING")
         .bind(&id).bind(s.provider.as_str()).bind(s.upstream_series.as_str()).bind(f.metric).bind(f.zone.map(ZoneId::as_str))
         .bind(f.border.map(|b|b.a().as_str())).bind(f.border.map(|b|b.b().as_str())).bind(f.direction).bind(f.currency)
-        .bind(i64::from(s.resolution_seconds.get())).execute(&mut **tx).await?;
-    let sql = format!("SELECT 1 FROM series k WHERE {EXACT_SERIES}");
-    if bind_series(sqlx::query(&sql), s)
+         .bind(i64::from(s.resolution_seconds.get()))
+        .bind(f.named_link.map(|link|link.id().as_str())).bind(f.named_link.map(|link|link.measurement_end().as_str()))
+        .execute(&mut **tx).await?;
+    let exact = exact_series(LATEST_SCHEMA);
+    let sql = format!("SELECT 1 FROM series k WHERE {exact}");
+    if bind_series(sqlx::query(&sql), s, LATEST_SCHEMA)
         .fetch_optional(&mut **tx)
         .await?
         .is_none()
