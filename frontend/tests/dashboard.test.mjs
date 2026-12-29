@@ -88,7 +88,7 @@ test('screen label packing prioritizes active labels and avoids overlap/offscree
 });
 
 
-import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, historyMap, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
+import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, historyMap, HISTORY_EPOCH, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
 const historyDescriptor=(id='svk-dk2-se4',provider='svk',a='DK2',b='SE4',resolution_seconds=900)=>({id,provider,upstream_series:'fixture',scope:`physical-flow|${a}|${b}|${resolution_seconds}s`,resolution_seconds,expected_delay_seconds:86400,unit:'MW',currency:null,attribution:{name:'Fixture',licence:'Fixture',source_url:'https://example.com'}});
 const historyPoint=(value_milli,status='available')=>({start:'2026-01-15T12:00:00Z',end:'2026-01-15T12:15:00Z',value_milli,status,quality:'reported',published_at:null,first_seen:'2026-01-16T12:00:00Z',source_revision:1,adapter_version:'1',rights_version:'1',delivery_age_seconds:86400});
 test('historical data map filters overlapping sources, preserves signed values, never substitutes last known or price',()=>{
@@ -141,4 +141,10 @@ test('native thousandths never display a nonzero flow as zero; map and table sha
   assert.equal(formatValue(Math.abs(border.flow.value)),signed.replace('-',''));
  }
  assert.equal(formatPoint(historyPoint(null,'unavailable')),'Unavailable');
+});
+
+test('historical windows at the Unix epoch never request negative timestamps',()=>{
+ assert.deepEqual(windowFor(HISTORY_EPOCH,900,24),[HISTORY_EPOCH,'1970-01-01T00:15:00.000Z']);
+ assert.deepEqual(windowFor('1970-01-01T00:05:00Z',300,6),[HISTORY_EPOCH,'1970-01-01T00:10:00.000Z']);
+ assert.deepEqual(windowFor('1970-01-02T00:00:00Z',900,24),['1970-01-01T00:15:00.000Z','1970-01-02T00:15:00.000Z']);
 });

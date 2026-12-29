@@ -60,9 +60,12 @@ export function defaultCoverage(capabilities:Capabilities, requested:string|null
   return entries.find(entry=>entry.series.id===requested) ?? [...entries].sort((a,b)=>(Date.parse(b.latest_end??'')||0)-(Date.parse(a.latest_end??'')||0)||a.series.id.localeCompare(b.series.id))[0] ?? null;
 }
 export function align(at:string, seconds:number) { return iso(Math.floor(Date.parse(at)/(seconds*1000))*seconds*1000); }
+export const HISTORY_EPOCH = '1970-01-01T00:00:00.000Z';
 export function windowFor(at:string, seconds:number, hours:6|24):[string,string] {
   const end=Date.parse(align(at,seconds))+seconds*1000;
-  return [iso(end-hours*3600000),iso(end)];
+  // API retention bounds start at the Unix epoch; do not ask for negative
+  // timestamps merely because a chart window reaches before the first instant.
+  return [iso(Math.max(Date.parse(HISTORY_EPOCH),end-hours*3600000)),iso(end)];
 }
 export function utcInput(at:string) { return iso(Date.parse(at)).slice(0,16); }
 export function inputTime(value:string):string|null {

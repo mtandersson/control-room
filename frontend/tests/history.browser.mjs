@@ -37,6 +37,14 @@ try {
  await until(`document.querySelector('.inspector h2')?.textContent.includes('SE3') && document.querySelectorAll('.flow-marker').length===2 && document.querySelector('.price-table summary')?.textContent.includes('96')`);
  await evaluate(`(()=>{const el=document.querySelector('input[type=datetime-local]');el.value='2026-12-28T00:15';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  await until(`document.querySelector('#observations-title')!==null && document.querySelector('.zones-panel table')?.textContent.includes('not used on map') && [...document.querySelectorAll('.flow-label')].every(x=>x.textContent==='No data')`);
+
+ const oldRequestCount=requests.length;
+ await evaluate(`(()=>{const el=document.querySelector('input[type=datetime-local]');el.value='1970-01-01T00:00';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await until(`document.querySelector('[aria-label="Previous native interval"]').disabled && document.querySelector('.price-table summary')?.textContent.includes('(1)')`);
+ const epochRequests=requests.slice(oldRequestCount).map(u=>new URL(u)).filter(u=>u.pathname==='/api/v1/persisted/series');
+ assert.equal(epochRequests.length,1);assert.equal(epochRequests[0].searchParams.get('from'),'1970-01-01T00:00:00.000Z');
+ await evaluate(`(()=>{const el=document.querySelector('input[type=datetime-local]');el.value='2026-12-28T00:15';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await until(`!document.querySelector('[aria-label="Previous native interval"]').disabled && document.querySelector('.price-table summary')?.textContent.includes('96')`);
  const href=await evaluate(`location.href`);assert.ok(new URL(href).searchParams.get('mode')==='persisted');
  await call('Page.navigate',{url:href});await until(`document.querySelector('.mode-chip')?.textContent.includes('NOT LIVE') && document.querySelector('.history-input select')?.value==='svk-se3-se4'`);
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await new Promise(r=>setTimeout(r,350));
