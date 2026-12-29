@@ -9,6 +9,8 @@
   import type { MapSnapshot, Border } from './model';
   import { selectLabels } from './marker-layout';
   import type { LabelCandidate } from './marker-layout';
+  import { labelCrossesFlow, majorPlaces, MIN_PLACE_ZOOM } from './place-labels';
+  import type { ScreenSegment, PlaceLabel } from './place-labels';
   import { attachBasemap, removeBasemap } from './basemap';
   import type { ContextStatus } from './basemap';
 
@@ -19,6 +21,9 @@
   let unavailable = $state(false);
   let contextStatus = $state<ContextStatus>('zones');
   let markers: Marker[] = [];
+  let contextMarkers: Marker[] = [];
+  let contextKey = '';
+  let contextMeasure:CanvasRenderingContext2D|null|undefined;
   type View = {data:MapSnapshot|null;active:string;withPrice:boolean;withFlow:boolean};
   let lastView:View|undefined;
   let previousActive:string|undefined;
@@ -47,6 +52,7 @@
     map.fitBounds(region === 'nordic' ? [[5, 53], [22.8, 63.5]] : europeBounds, { padding: 38, duration: 0 });
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
+  function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
   function zoneOffset(id:string):[number,number] { return [id==='DK2'?-17:id==='SE4'?17:0,0]; }
   function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12; }
   function projectedLink(currentMap:GLMap,a:MapSnapshot['zones'][number],b:MapSnapshot['zones'][number],value:number|null) {
@@ -80,10 +86,72 @@
     wrapper.title=direction(border);wrapper.append(label);
     markers.push(new maplibregl.Marker({element:wrapper,anchor:dense?'top':'center',offset:dense?[0,5]:[0,0]}).setLngLat(link.midpoint).addTo(currentMap));
   }
+  function renderContextLabels(currentMap:GLMap) {
+    const zoom=currentMap.getZoom(), view=lastView;
+    if(contextStatus!=='context'||unavailable||!view||zoom<MIN_PLACE_ZOOM||!currentMap.getSource('osm-context')) {
+      discardContextMarkers();return;
+    }
+    // Query only already-loaded local vector tiles after the camera settles.
+    // An archive without places is still a valid context map.
+    if(currentMap.isMoving()||!currentMap.isSourceLoaded('osm-context'))return;
+    let places:PlaceLabel[];
+    try {
+      places=majorPlaces(currentMap.querySourceFeatures('osm-context',{sourceLayer:'places',filter:['any',['==',['get','kind'],'country'],['all',['==',['get','kind'],'locality'],['==',['get','kind_detail'],'city']]]}),zoom);
+    } catch {discardContextMarkers();return;}
+    const width=container.clientWidth,height=container.clientHeight;
+    const mapRect=container.getBoundingClientRect();
+    const occupied:LabelCandidate[]=[];
+    for(const [i,marker] of markers.entries()) {
+      const rect=marker.getElement().getBoundingClientRect();
+      if(rect.width&&rect.height)occupied.push({id:`energy-${i}`,x:rect.left-mapRect.left+rect.width/2,y:rect.top-mapRect.top+rect.height/2,width:rect.width,height:rect.height,priority:1});
+    }
+    // Keep decorative geography clear of controls, legend and attribution.
+    occupied.push({id:'navigation',x:80,y:38,width:160,height:76,priority:1},
+      {id:'zoom',x:width-21,y:44,width:42,height:88,priority:1},
+      {id:'credits',x:width/2,y:height-28,width,height:56,priority:1});
+    const segments:ScreenSegment[]=[];
+    if(view.withFlow) {
+      const byId=new Map((view.data?.zones??[]).map(zone=>[zone.id,zone]));
+      for(const border of view.data?.borders??[]) {
+        const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
+        const p=currentMap.project([a.longitude,a.latitude]),q=currentMap.project([b.longitude,b.latitude]);
+        segments.push({ax:p.x,ay:p.y,bx:q.x,by:q.y});
+      }
+    }
+    contextMeasure??=document.createElement('canvas').getContext('2d');
+    const measurement=contextMeasure;
+    if(!measurement){discardContextMarkers();return;}
+    const candidates:LabelCandidate[]=[];
+    measurement.font='600 11px system-ui';
+    for(const place of places) {
+      const p=currentMap.project([place.longitude,place.latitude]);
+      const text=place.kind==='country'?place.name.toUpperCase():place.name;
+      const labelWidth=Math.min(172,Math.ceil(measurement.measureText(text).width)+18);
+      const candidate={id:place.id,x:p.x,y:p.y,width:labelWidth,height:19,priority:place.priority};
+      if(!segments.some(segment=>labelCrossesFlow(candidate,segment)))candidates.push(candidate);
+    }
+    // Table/flow markers take precedence; even a dense archive can place only
+    // a small, viewport-scaled set of contextual labels.
+    const limit=Math.min(zoom<5.5?6:14,Math.max(1,Math.floor(width*height/40000)));
+    const chosen=selectLabels(candidates,width,height,limit,occupied);
+    const byPlace=new Map(places.map(place=>[place.id,place]));
+    const key=JSON.stringify(chosen.map(item=>byPlace.get(item.id)));
+    if(key===contextKey)return;
+    discardContextMarkers();contextKey=key;
+    for(const item of chosen) {
+      const place=byPlace.get(item.id);if(!place)continue;
+      const element=document.createElement('span');
+      element.className=`place-marker ${place.kind}`;
+      element.setAttribute('aria-hidden','true');element.setAttribute('role','presentation');
+      // Treat archive-provided place names as text, never HTML or links.
+      element.textContent=place.name;
+      contextMarkers.push(new maplibregl.Marker({element,anchor:'center'}).setLngLat([place.longitude,place.latitude]).addTo(currentMap));
+    }
+  }
   function renderMarkers(currentMap:GLMap,view:View) {
     const {data,active,withPrice,withFlow}=view;
     const focused=document.activeElement?.getAttribute('data-zone')??null;
-    discardMarkers();
+    discardMarkers();discardContextMarkers();
     const dense=isDense(data);
     const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
     const width=container.clientWidth,height=container.clientHeight;
@@ -161,10 +229,15 @@
         if(map)installArrowImage(map);
         loaded = true; zoom(initialRegion);
         if (map && !controller.signal.aborted) void attachBasemap(map, controller.signal).then(status => {
-          if (!controller.signal.aborted) contextStatus = status === 'context' && !map?.getSource('osm-context') ? 'unavailable' : status;
+          if (!controller.signal.aborted) {
+            contextStatus = status === 'context' && !map?.getSource('osm-context') ? 'unavailable' : status;
+            if(map)renderContextLabels(map);
+          }
         });
       });
+      map.on('movestart',discardContextMarkers);
       map.on('moveend',()=>{if(map&&lastView&&isDense(lastView.data))renderMarkers(map,lastView);});
+      map.on('idle',()=>{if(map)renderContextLabels(map);});
       map.on('click', 'zones-fill', event => {
         const zoneId = event.features?.[0]?.properties?.internalId;
         if (typeof zoneId === 'string' && isGeometryZone(zoneId)) onSelect(zoneId);
@@ -178,14 +251,14 @@
         if (!loaded) { console.warn('Map unavailable', event.error); unavailable = true; }
         else if (map?.getSource('osm-context')) {
           const currentMap = map;
-          contextStatus = 'unavailable';
+          contextStatus = 'unavailable';discardContextMarkers();
           queueMicrotask(() => { if (!controller.signal.aborted) removeBasemap(currentMap); });
         }
       });
-      map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true; });
+      map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true;discardContextMarkers(); });
     } catch { unavailable = true; }
     const observer = new ResizeObserver(() => map?.resize()); observer.observe(container);
-    return () => { controller.abort(); observer.disconnect(); discardMarkers(); map?.remove(); };
+    return () => { controller.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
   });
 </script>
 
@@ -216,6 +289,9 @@
   :global(.zone-marker.active) { outline:2px solid #f3e1a3; }
   :global(.zone-marker strong) { font-size:12px; letter-spacing:.1em; }
   :global(.zone-marker span) { font-size:10px; color:#e4edf0; white-space:nowrap; }
+  :global(.place-marker) {font:600 11px system-ui,sans-serif;line-height:15px;max-width:172px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none!important;color:#c2d0d5;text-shadow:0 1px 3px #071521,0 0 4px #071521;z-index:0;}
+  :global(.place-marker.country) {letter-spacing:.065em;text-transform:uppercase;color:#b1c2cb;}
+  :global(.place-marker.city)::before {content:'·';margin-right:4px;color:#c2d0d5;}
   :global(.flow-marker) { pointer-events:none; display:grid; justify-items:center; gap:0; color:#b3fff2; }
   :global(.flow-arrow) { display:inline-block; font-size:23px; line-height:22px; text-shadow:0 0 3px #001c24, 0 0 6px #001c24; }
   :global(.flow-label) { font:bold 10px system-ui; padding:3px 5px; border-radius:4px; background:#061421e8; white-space:nowrap; }
