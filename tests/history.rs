@@ -310,3 +310,20 @@ async fn published_time_is_a_second_knowledge_gate_and_catalog_is_not_discovery(
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn malformed_queries_use_static_errors_and_no_store() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path().join("store.sqlite")).await.unwrap();
+    let app = history::router(store, vec![series("BB")]).unwrap();
+    let (status, error) = request(
+        &app,
+        "/api/v1/persisted/series?series_id=BB&from=arbitrary-secret&to=unknown",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!error.to_string().contains("arbitrary-secret"));
+    let (status, error) = request(&app, "/api/v1/persisted/snapshot?at=arbitrary-secret").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!error.to_string().contains("arbitrary-secret"));
+}
