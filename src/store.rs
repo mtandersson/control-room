@@ -9,15 +9,15 @@ use sqlx::{
     Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use std::{path::Path, time::Duration};
+use std::{fmt, path::Path, time::Duration};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error(transparent)]
     Domain(#[from] DomainError),
-    #[error("local database error: {0}")]
-    Sql(#[from] sqlx::Error),
+    #[error("local database error")]
+    Sql,
     #[error("unsupported database schema version {0}")]
     Schema(i64),
     #[error("source identity conflicts with existing origin or checkpoint")]
@@ -32,6 +32,14 @@ pub enum StoreError {
     Coverage,
     #[error("local database unavailable")]
     Database,
+}
+// Do not retain database diagnostic strings: a driver error can contain
+// filenames, SQL values, or upstream identifiers. The category is sufficient
+// at callers and safe even when the error is Debug-printed or chained.
+impl From<sqlx::Error> for StoreError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Sql
+    }
 }
 type Result<T> = std::result::Result<T, StoreError>;
 type Tx<'a> = Transaction<'a, Sqlite>;
@@ -67,13 +75,19 @@ impl ProviderPurpose {
         }
     }
 }
-#[derive(Debug)]
 pub struct StoredObservation {
     pub local_revision: i64,
     pub observation: Observation,
     /// A reviewed provider attribution. None for independently generated demo data.
     /// Must accompany every provider observation shown or exported.
     pub credit: Option<Credit>,
+}
+
+impl fmt::Debug for StoredObservation {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("StoredObservation")
+            .finish_non_exhaustive()
+    }
 }
 
 struct SeriesFields<'a> {
@@ -829,6 +843,24 @@ fn decode_observation(
     })
 }
 
+// Correct receipt metadata when an identical, externally tagged observation
+// was received earlier but its writer transaction executed later. This does
+// not create a new content revision; the true earliest known receipt still
+// respects the independent publication-time boundary on reads.
+async fn preserve_earliest_receipt(
+    tx: &mut Tx<'_>,
+    local_revision: i64,
+    seen_us: i64,
+) -> Result<()> {
+    sqlx::query("UPDATE observations SET seen_us=? WHERE local_revision=? AND seen_us>?")
+        .bind(seen_us)
+        .bind(local_revision)
+        .bind(seen_us)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     let s = &o.series;
     let f = s.fields();
@@ -862,6 +894,7 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     let end = o.interval.end().timestamp();
     let published = p.published_at.map(|t| t.timestamp_micros());
     let rev = p.source_revision.map(i64::from);
+    let seen = p.first_seen.timestamp_micros();
     let qty = o.quantity.map(Quantity::scaled);
     let qual = quality_str(o.quality);
     // A native series cannot contain two different, overlapping delivery intervals.
@@ -883,10 +916,11 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     // can identify a repeated poll. A→B→A may legitimately occur. Tagged old
     // revisions, however, remain idempotent even when replayed after a correction.
     if rev.is_none() && published.is_some() {
-        let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM observations WHERE series_id=? AND start_s=?
+        let duplicate: Option<i64> = sqlx::query_scalar(
+            "SELECT local_revision FROM observations WHERE series_id=? AND start_s=?
              AND source_revision IS NULL AND published_us IS ? AND value_milli IS ?
-             AND quality=? AND adapter_version=? AND rights_version=?)",
+             AND quality=? AND adapter_version=? AND rights_version=?
+             ORDER BY seen_us ASC,local_revision ASC LIMIT 1",
         )
         .bind(&id)
         .bind(start)
@@ -895,9 +929,10 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         .bind(qual)
         .bind(p.adapter_version.as_str())
         .bind(p.rights_version.as_str())
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        if duplicate {
+        if let Some(local_revision) = duplicate {
+            preserve_earliest_receipt(tx, local_revision, seen).await?;
             return Ok(false);
         }
     }
@@ -906,7 +941,7 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         // exact version even when a newer row is already present. Equal tags
         // under different versions are distinct local revisions.
         sqlx::query(
-            "SELECT value_milli,quality,published_us,source_revision,adapter_version,rights_version
+            "SELECT local_revision,value_milli,quality,published_us,source_revision,adapter_version,rights_version
              FROM observations WHERE series_id=? AND start_s=? AND source_revision IS ?
                AND (? IS NOT NULL OR published_us IS ?)
                AND adapter_version=? AND rights_version=?
@@ -936,6 +971,11 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         let same_pub = r.try_get::<Option<i64>, _>("published_us")? == published;
         let same_rev = r.try_get::<Option<i64>, _>("source_revision")? == rev;
         if same_version && same_value && same_rev && same_pub {
+            // Only externally tagged observations can identify an earlier
+            // receipt of the same version; untagged A→B→A stays distinct.
+            if rev.is_some() || published.is_some() {
+                preserve_earliest_receipt(tx, r.try_get("local_revision")?, seen).await?;
+            }
             return Ok(false);
         }
         if rev.is_some() && same_rev && same_version {
@@ -943,7 +983,7 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         }
     }
     sqlx::query("INSERT INTO observations(series_id,start_s,end_s,value_milli,quality,published_us,seen_us,source_revision,adapter_version,rights_version) VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(start).bind(end).bind(qty).bind(qual).bind(published).bind(p.first_seen.timestamp_micros()).bind(rev)
+        .bind(&id).bind(start).bind(end).bind(qty).bind(qual).bind(published).bind(seen).bind(rev)
         .bind(p.adapter_version.as_str()).bind(p.rights_version.as_str()).execute(&mut **tx).await?;
     Ok(true)
 }
