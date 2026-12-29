@@ -5,6 +5,8 @@
     "moduleResolution": "bundler",
     "verbatimModuleSyntax": true,
     "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "skipLibCheck": true,
     "types": ["svelte", "vite/client"]

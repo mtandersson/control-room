@@ -1,0 +1,147 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import EnergyMap from './EnergyMap.svelte';
+  import SeriesChart from './PriceChart.svelte';
+  import { formatDate, formatTime, formatValue, getJson, iso, direction } from './model';
+  import type { Reading } from './model';
+  import { zoneList, isGeometryZone } from './geometry';
+  import { acceptedSnapshot, ageLabel, align, borderOf, defaultCoverage, formatPoint, historyMap, inputTime, latestReported, pointReading, providerName, sourceLink, usableCoverage, utcInput, validHistoryPage, validTime, windowFor } from './history-model';
+  import type { Capabilities, HistoryPage, HistorySnapshot, Point } from './history-model';
+  import './dashboard.css';
+  let {capabilities, openDemo}: {capabilities:Capabilities;openDemo:()=>void}=$props();
+  let coverage = $derived(usableCoverage(capabilities));
+  let seriesId = $state('');
+  let at = $state('');
+  let zone = $state('SE4');
+  let hours = $state<6|24>(24);
+  let initialized = $state(false);
+  let snapshot = $state<HistorySnapshot|null>(null);
+  let points = $state<Point[]>([]);
+  let snapshotError = $state('');
+  let seriesError = $state('');
+  let snapshotLoading = $state(false);
+  let seriesLoading = $state(false);
+  let copied = $state(false);
+  let invalidTime = $state(false);
+  let selected = $derived(coverage.find(entry=>entry.series.id===seriesId));
+  let provider = $derived(selected?.series.provider??'');
+  let nativeSeconds = $derived(selected?.series.resolution_seconds??900);
+  let mapSnapshot = $derived(historyMap(snapshot,provider));
+  let visibleRows = $derived(snapshot?.readings.filter(item=>borderOf(item.series)?.provider===provider)??[]);
+  let window = $derived(at?windowFor(at,nativeSeconds,hours):['',''] as [string,string]);
+  let chart = $derived(selected?points.map(p=>pointReading(p,selected!.series)):[] as Reading[]);
+  let latest = $derived(selected?latestReported(selected):null);
+  const timeAcceptable = (value:string) => validTime(value) && Date.parse(value)>=Date.parse('1970-01-01T00:00:00Z') && Date.parse(value)<=Date.parse(capabilities.as_of);
+  function restore() {
+    const params=new URLSearchParams(globalThis.location.search);
+    const entry=defaultCoverage(capabilities,params.get('series'));
+    if(!entry) { initialized=true; return; }
+    seriesId=entry.series.id;
+    const proposed=params.get('at');
+    const reported=latestReported(entry);
+    const baseline=reported&&timeAcceptable(reported)?reported:iso(Date.parse(capabilities.as_of)-86400000);
+    at=align(proposed&&timeAcceptable(proposed)?proposed:baseline,entry.series.resolution_seconds);
+    const requestedZone=params.get('zone');
+    zone=requestedZone&&isGeometryZone(requestedZone)?requestedZone:borderOf(entry.series)?.b??'SE4';
+    initialized=true;
+  }
+  onMount(()=>{ restore(); globalThis.addEventListener('popstate',restore); return()=>globalThis.removeEventListener('popstate',restore); });
+  function chooseSeries(id:string) {
+    const entry=coverage.find(item=>item.series.id===id);
+    if(!entry) return;
+    seriesId=id;
+    if(at) at=align(at,entry.series.resolution_seconds);
+    zone=borderOf(entry.series)?.b??zone;
+  }
+  function chooseTime(value:string) {
+    if(!timeAcceptable(value)) { invalidTime=true; return; }
+    invalidTime=false; at=align(value,nativeSeconds);
+  }
+  const jump = (steps:number) => { if(at) chooseTime(iso(Date.parse(at)+steps*nativeSeconds*1000)); };
+  async function copyLink() {
+    try { await navigator.clipboard.writeText(globalThis.location.href); copied=true; setTimeout(()=>copied=false,2500); } catch { copied=false; }
+  }
+  $effect(()=>{
+    if(!initialized||!at||!seriesId) return;
+    const requested=at, requestedSeries=seriesId, asOf=capabilities.as_of;
+    const controller=new AbortController(); snapshot=null; snapshotLoading=true; snapshotError='';
+    getJson<HistorySnapshot>('/api/v1/persisted/snapshot',{at:requested,as_of:asOf},controller.signal).then(result=>{
+      if(controller.signal.aborted||at!==requested||seriesId!==requestedSeries) return;
+      snapshot=acceptedSnapshot(result,requested,asOf);
+    }).catch(()=>{if(!controller.signal.aborted&&at===requested&&seriesId===requestedSeries) snapshotError='Historical observations unavailable. No demo observations are substituted.';})
+    .finally(()=>{if(!controller.signal.aborted&&at===requested&&seriesId===requestedSeries) snapshotLoading=false;});
+    return()=>controller.abort();
+  });
+  $effect(()=>{
+    if(!initialized||!selected||!at) return;
+    const descriptor=selected.series, id=descriptor.id, asOf=capabilities.as_of, [from,to]=window;
+    const controller=new AbortController(); points=[]; seriesLoading=true; seriesError='';
+    async function read() {
+      const collected:Point[]=[]; let cursor=from;
+      // 24 hours at the smallest pilot resolution is 288 intervals, at most two pages.
+      for(let page=0;page<2;page++) {
+        const result=await getJson<HistoryPage>('/api/v1/persisted/series',{series_id:id,from:cursor,to,as_of:asOf,limit:'256'},controller.signal);
+        if(controller.signal.aborted) return;
+        if(!validHistoryPage(result,descriptor,cursor,to,asOf)) throw new Error('Unmatched history page');
+        collected.push(...result.points);
+        if(result.next_from===null) { if(seriesId===id&&window[0]===from&&window[1]===to&&!controller.signal.aborted) points=collected; return; }
+        if(!validTime(result.next_from)||Date.parse(result.next_from)<=Date.parse(cursor)||Date.parse(result.next_from)>=Date.parse(to)) throw new Error('Invalid continuation');
+        cursor=result.next_from;
+      }
+      throw new Error('Too many pages');
+    }
+    read().catch(()=>{if(!controller.signal.aborted&&seriesId===id&&window[0]===from&&window[1]===to) seriesError='Historical series unavailable.';})
+    .finally(()=>{if(!controller.signal.aborted&&seriesId===id&&window[0]===from&&window[1]===to) seriesLoading=false;});
+    return()=>controller.abort();
+  });
+  $effect(()=>{
+    if(!initialized||!seriesId||!at) return;
+    const url=new URL(globalThis.location.href); url.searchParams.set('mode','persisted');url.searchParams.set('series',seriesId);url.searchParams.set('at',at);url.searchParams.set('zone',zone);
+    globalThis.history.replaceState(null,'',url);
+  });
+  function displayDirection(item:typeof visibleRows[number]) {
+    const key=borderOf(item.series)!;
+    return direction({id:item.series.id,a:key.a,b:key.b,flow:pointReading(item.reading,item.series)});
+  }
+</script>
+
+<main class="dashboard">
+  <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div><div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="mode-chip"><span class="status-dot"></span>HISTORICAL OBSERVATIONS · NOT LIVE</span></div></header>
+  <div class="intro"><div><p class="eyebrow">NORDIC PHYSICAL FLOW ARCHIVE</p><h2>Energy in motion<span>.</span></h2><p>Explore stored historical observations. No synthetic data, current price feed or forecast is used in this view. Provider delays, gaps and preliminary readings are visible.</p></div><div class="time-card"><small>Selected delivery time · CET/CEST</small><strong>{at?formatDate(at):'Unavailable'}</strong><span>{at?formatTime(at):''}</span><small>Revisions known by {formatDate(capabilities.as_of)} {formatTime(capabilities.as_of)}</small></div></div>
+  {#if !coverage.length}
+    <section class="panel"><h2>Historical observations unavailable</h2><p class="notice">Historical observations are not available on this server. No synthetic data has been substituted.</p></section>
+  {:else if selected&&at}
+    <div class="metrics" aria-label="Historical data overview"><article><span>SOURCE · HISTORICAL</span><strong>{providerName(provider)}</strong><small>Selected source only</small></article><article><span>DAY-AHEAD CLEARING PRICE</span><strong>—</strong><small>No authorized price series in this view</small></article><article><span>PHYSICAL BORDER SERIES</span><strong>{visibleRows.filter(item=>pointReading(item.reading,item.series).value!==null).length}<small> / {visibleRows.length}</small></strong><small>At this delivery time</small></article><article><span>NATIVE INTERVAL / EXPECTED DELAY</span><strong>{nativeSeconds/60}<small> min</small></strong><small>Expected delay {ageLabel(selected.series.expected_delay_seconds)}, not guaranteed</small></article></div>
+    <div class="panels">
+      <section class="panel main-panel" aria-labelledby="map-title"><div class="section-header"><div><p class="eyebrow">01 / GEOGRAPHY</p><h2 id="map-title">Historical bidding-zone flow map</h2><p class="notice">Selected zone · {zone} · {zoneList.find(item=>item.id===zone)?.label??zone}</p></div><span class="mode-chip">PRICES UNAVAILABLE</span></div>
+        <EnergyMap snapshot={mapSnapshot} selected={zone} onSelect={id=>zone=id} showPrice={false} showFlow={true}/>
+        <div class="map-legend"><div><strong>NET FLOW · MW · {providerName(provider)}</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div></div></div>
+        <div class="timeline"><div class="section-header"><div><p class="eyebrow">02 / DELIVERY TIME</p><h3>Historical interval selector</h3></div><button type="button" class="primary" disabled={!latest||!timeAcceptable(latest)} onclick={()=>latest&&chooseTime(latest)}>Latest reported interval</button></div>
+          <label class="history-input">Select physical flow series<select value={seriesId} onchange={event=>chooseSeries(event.currentTarget.value)}>{#each coverage as item (item.series.id)}<option value={item.series.id}>{providerName(item.series.provider)} · {borderOf(item.series)?.a} ↔ {borderOf(item.series)?.b} · {item.series.resolution_seconds/60} min</option>{/each}</select></label>
+          <label class="history-input">Delivery time (UTC)<input type="datetime-local" min="1970-01-01T00:00" step={nativeSeconds} value={utcInput(at)} max={utcInput(capabilities.as_of)} onchange={event=>{const parsed=inputTime(event.currentTarget.value); if(parsed) chooseTime(parsed); else invalidTime=true;}}></label>
+          {#if invalidTime}<p role="alert" class="error">Choose a valid past UTC delivery time.</p>{/if}
+          <div class="time-controls"><button type="button" aria-label="Previous native interval" onclick={()=>jump(-1)}>−{nativeSeconds/60}m</button><span class="notice">{formatDate(at)} · {formatTime(at)}</span><button type="button" aria-label="Next native interval" disabled={Date.parse(at)+nativeSeconds*1000>Date.parse(capabilities.as_of)} onclick={()=>jump(1)}>+{nativeSeconds/60}m</button></div>
+          <p class="notice">Reported bounds: {selected.earliest_start?formatDate(selected.earliest_start):'Unknown'} to {selected.latest_end?formatDate(selected.latest_end):'Unknown'}. Reported intervals may include missing values and gaps; these are not guaranteed continuous coverage.</p>
+          <div class="time-actions"><span>UTC <time datetime={at}>{at}</time></span><button type="button" onclick={copyLink}>{copied?'Copied':'Copy view link'}</button></div>
+        </div>
+        {#if snapshotLoading}<p role="status" class="notice">Loading historical observations…</p>{/if}{#if snapshotError}<p class="error" role="alert">{snapshotError}</p>{/if}
+      </section>
+      <aside class="panel inspector" aria-label="Historical flow details"><div class="section-header"><div><p class="eyebrow">03 / FLOW HISTORY</p><h2>{borderOf(selected.series)?.a} ↔ {borderOf(selected.series)?.b}</h2></div><span>{providerName(provider)}</span></div><p class="notice">Signed MW: positive {borderOf(selected.series)?.a} → {borderOf(selected.series)?.b}; negative is reverse. Missing intervals remain blank.</p>
+        <div class="range-buttons"><button type="button" aria-pressed={hours===6} onclick={()=>hours=6}>Last 6 hours</button><button type="button" aria-pressed={hours===24} onclick={()=>hours=24}>Last 24 hours</button></div>
+        <SeriesChart readings={chart} from={window[0]} to={window[1]} reference={at} referenceLabel="Selected"/>
+        {#if seriesLoading}<p role="status" class="notice">Loading flow history…</p>{:else if seriesError}<p role="alert" class="error">{seriesError}</p>{:else if !chart.some(p=>p.value!==null)}<p class="notice">No authorized observations in this window. No substitute data is shown.</p>{/if}
+        <details class="price-table"><summary>Signed flow values · selectable table ({points.length})</summary><div class="table-scroll"><table><caption class="sr-only">Historical signed flow readings</caption><thead><tr><th>Native interval</th><th>MW</th><th>Quality / status</th></tr></thead><tbody>{#each points as p (p.start)}<tr><th scope="row">{formatDate(p.start)}<small>– {formatTime(p.end)}</small></th><td>{formatPoint(p)}</td><td>{p.quality??'—'} · {p.status.replaceAll('_',' ')}{#if p.status==='documented_gap'&&p.documented_gap}<br><small>{p.documented_gap.description}</small>{#if sourceLink(p.documented_gap.evidence_url)} · <a href={sourceLink(p.documented_gap.evidence_url)??undefined}>Evidence</a>{/if}{/if}</td></tr>{/each}</tbody></table></div></details><hr>
+        <p class="eyebrow">04 / SOURCE &amp; RIGHTS</p><h2>Observation provenance</h2><p>{selected.series.attribution.name}</p><p class="notice">{selected.series.attribution.licence}</p>{#if sourceLink(selected.series.attribution.source_url)}<p><a href={sourceLink(selected.series.attribution.source_url)??undefined}>Provider source</a></p>{/if}<p class="notice">Scope {selected.series.scope}. One selected provider; overlapping feed values are not combined. This is informational only.</p>
+      </aside>
+    </div>
+    <section class="panel zones-panel" aria-labelledby="observations-title"><div class="section-header"><div><p class="eyebrow">05 / OBSERVATIONS</p><h2 id="observations-title">Source readings at the selected time</h2></div><span>{providerName(provider)}</span></div><div class="table-scroll"><table><thead><tr><th>Physical pair / direction</th><th>Actual net MW</th><th>Native period, quality and age</th><th>Last known (not selected interval)</th></tr></thead><tbody>{#each visibleRows as item (item.series.id)}<tr><th scope="row">{borderOf(item.series)?.a} / {borderOf(item.series)?.b}<br><small>{displayDirection(item)}</small><br><small>{providerName(item.series.provider)}</small></th><td>{formatPoint(item.reading)}</td><td><strong>{item.reading.status.replaceAll('_',' ')}</strong> · {item.reading.quality??'No reported quality'}{#if item.reading.status==='documented_gap'&&item.reading.documented_gap}<br><small>{item.reading.documented_gap.description}</small>{#if sourceLink(item.reading.documented_gap.evidence_url)} · <a href={sourceLink(item.reading.documented_gap.evidence_url)??undefined}>Evidence</a>{/if}{/if}<br>{formatDate(item.reading.start)} – {formatTime(item.reading.end)}<br><small>Delivery age at known time: {ageLabel(item.reading.delivery_age_seconds)}</small><br><small>Published: {item.reading.published_at?formatDate(item.reading.published_at):'Unavailable'}</small><br><small>First seen: {item.reading.first_seen?formatDate(item.reading.first_seen):'Unavailable'}</small></td><td>{#if item.last_known}<strong>{formatPoint(item.last_known.reading)} MW</strong> · {item.last_known.stale?'Stale':'Prior observation'}<br>{formatDate(item.last_known.reading.start)} – {formatTime(item.last_known.reading.end)}<br><small>{ageLabel(item.last_known.age_at_requested_seconds)} old at selected time; not used on map.</small>{:else}—{/if}</td></tr>{:else}<tr><td colspan="4">No authorized readings for the selected source and time.</td></tr>{/each}</tbody></table></div></section>
+  {/if}
+  <footer><span>CONTROL ROOM / Independent, non-operational information · Not affiliated with a transmission system operator. Not for operational or safety-critical decisions.</span><span>Approximate zone boundaries: <a href="https://electricity-spot.com/data#the-boundaries-and-why-they-exist">Electricity Spot</a> and <a href="https://www.naturalearthdata.com/">Natural Earth</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></footer>
+</main>
+<style>
+  .history-input {display:grid; gap:5px; font-size:12px; color:#bcd3de; margin:9px 0;}
+  .history-input input {background:#142a3b; color:#e5f1f8; border:1px solid #486071; border-radius:7px; padding:8px; width:100%; min-width:0;}
+  .history-input select {max-width:100%; min-width:0;}
+  .time-controls span {text-align:center;}
+  .price-table th small {display:block; font-size:10px; color:#a9bfcd;}
+</style>
