@@ -6,7 +6,7 @@
   import { SVGRenderer } from 'echarts/renderers';
   import type { EChartsType } from 'echarts/core';
   import type { Reading } from './model';
-  import { formatDate, formatTime, stepPoints } from './model';
+  import { chartTick, stepPoints } from './model';
   echarts.use([LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
   let { readings, from, to, reference, referenceLabel = 'Demo now' }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string } = $props();
   let container: HTMLDivElement;
@@ -26,7 +26,7 @@
       grid: { top: 24, left: 44, right: 12, bottom: 42 },
       textStyle: { fontFamily: 'system-ui, sans-serif', color: '#b2c4d2' },
       tooltip: { trigger: 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true },
-      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 4, axisLabel: { color: '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: (v: number) => `${formatDate(new Date(v).toISOString()).split(',')[0]}\n${formatTime(new Date(v).toISOString())}` } },
+      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: chartTick } },
       yAxis: { type: 'value', axisLabel: { fontSize: 10, color: '#a3bbc9' }, splitLine: { lineStyle: { color: '#263a48' } } },
       series: [{ type: 'line', data, symbol: 'none', connectNulls: false, lineStyle: { color: '#73e0d1', width: 2 },
         markLine: { silent: true, symbol: 'none', label: { color: '#f4d28e' }, data: referenceInstant >= fromInstant && referenceInstant <= toInstant ? [{ name: referenceLabel, xAxis: referenceInstant, lineStyle: { color: '#f4d28e' }, label: { formatter: referenceLabel } }] : [] },

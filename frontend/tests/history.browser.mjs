@@ -24,6 +24,12 @@ try {
  requests.length=0;await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Historical observations').click()`);
  await until(`document.querySelector('.mode-chip')?.textContent.includes('NOT LIVE') && document.querySelector('.chart svg')!==null && document.querySelectorAll('.flow-marker').length>0 && document.querySelector('.price-table summary')?.textContent.includes('288')`);
  assert.equal(await evaluate(`document.querySelector('.demo-chip')!==null`),false);
+ // One date, one start and end clock, explicit offset; no repeated clock in the as-of label.
+ assert.match(await evaluate(`document.querySelector('.time-card strong').textContent`),/^\d{1,2} [A-Z][a-z]{2} \d{4}$/);
+ assert.match(await evaluate(`document.querySelector('.time-card span').textContent`),/^\d{2}:\d{2} GMT[+-]\d – \d{2}:\d{2} GMT[+-]\d$/);
+ const asOfLabel=await evaluate(`[...document.querySelectorAll('.time-card small')].at(-1).textContent`);
+ assert.equal(asOfLabel.match(/\d{2}:\d{2}/g)?.length,1);
+
  assert.ok(await evaluate(`document.querySelector('.metrics').textContent.includes('No authorized price series in this view')`));
  assert.ok(requests.filter(u=>new URL(u).pathname==='/api/v1/persisted/series').length>=2,'288 native intervals require two pages');
  assert.ok(!requests.some(u=>new URL(u).pathname==='/api/v1/series'),'no synthetic history request in persisted mode');
