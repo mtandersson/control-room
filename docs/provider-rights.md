@@ -16,7 +16,7 @@ permit publication. Real-data activation requires separate reviewed evidence.
 - The SQLite store denies provider ingestion, cursor reads and observation
   egress by default. A future real-data scheduler checks
   `Store::authorize_fetch` for every planned series before sending a request,
-  then calls `ingest_provider` (which checks again before writing/committing
+  then calls `ingest_provider_window` (which checks again before writing/committing
   and rejects observations outside the planned set). The store never treats
   a provider row as synthetic merely because its source is unavailable.
   The synthetic write API is a trusted application-generated path, not an

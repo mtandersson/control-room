@@ -18,12 +18,8 @@ use std::{
 };
 use thiserror::Error;
 
-/// One-off CLI ranges and recurring jobs must never advance each other's cursor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Purpose {
-    OneOff,
-    Scheduled,
-}
+/// Keep the public pilot purpose identical to the store's cursor purpose.
+pub use crate::store::ProviderPurpose as Purpose;
 
 /// All upstream errors are opaque, including bodies, source values and URLs.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -69,6 +65,7 @@ impl Pilot {
             .provider_checkpoint(
                 &key.provider,
                 &self.stream(purpose),
+                purpose,
                 std::slice::from_ref(&key),
             )
             .await
@@ -322,7 +319,7 @@ async fn run(
         through: interval.end(),
     };
     store
-        .ingest_provider(&checkpoint, keys, &rows)
+        .ingest_provider_window(&checkpoint, purpose, keys, interval, &rows)
         .await
         .map_err(|_| ImportError::Unavailable)
 }

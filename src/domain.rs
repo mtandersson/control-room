@@ -132,6 +132,13 @@ impl Interval {
     pub fn contains(self, at: DateTime<Utc>) -> bool {
         self.start <= at && at < self.end
     }
+    /// Native delivery windows and observations are aligned to the UTC grid,
+    /// not merely of the right duration.
+    pub fn is_aligned(self, resolution: std::num::NonZeroU32) -> bool {
+        let seconds = i64::from(resolution.get());
+        self.start.timestamp().rem_euclid(seconds) == 0
+            && self.end.timestamp().rem_euclid(seconds) == 0
+    }
 }
 
 /// Variant and geography are coupled to avoid persisting a price on a border,
@@ -210,7 +217,9 @@ pub struct Observation {
 }
 impl Observation {
     pub fn validate(&self) -> Result<(), DomainError> {
-        if self.interval.seconds() != i64::from(self.series.resolution_seconds.get()) {
+        if self.interval.seconds() != i64::from(self.series.resolution_seconds.get())
+            || !self.interval.is_aligned(self.series.resolution_seconds)
+        {
             return Err(DomainError::Interval);
         }
         if self.quantity.is_none() != (self.quality == Quality::Missing) {
