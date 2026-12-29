@@ -86,3 +86,36 @@ test('screen label packing prioritizes active labels and avoids overlap/offscree
  assert.deepEqual(selectLabels([far,overlapping,active,outside],320,300,1).map(p=>p.id),['active']);
  assert.deepEqual(selectLabels([overlapping,far],320,300,10,[active]).map(p=>p.id),['far']);
 });
+
+
+import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, historyMap, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
+const historyDescriptor=(id='svk-dk2-se4',provider='svk',a='DK2',b='SE4',resolution_seconds=900)=>({id,provider,upstream_series:'fixture',scope:`physical-flow|${a}|${b}|${resolution_seconds}s`,resolution_seconds,expected_delay_seconds:86400,unit:'MW',currency:null,attribution:{name:'Fixture',licence:'Fixture',source_url:'https://example.com'}});
+const historyPoint=(value_milli,status='available')=>({start:'2026-01-15T12:00:00Z',end:'2026-01-15T12:15:00Z',value_milli,status,quality:'reported',published_at:null,first_seen:'2026-01-16T12:00:00Z',source_revision:1,adapter_version:'1',rights_version:'1',delivery_age_seconds:86400});
+test('historical data map filters overlapping sources, preserves signed values, never substitutes last known or price',()=>{
+  const svk=historyDescriptor();const ener=historyDescriptor('energinet-dk2-se4','energinet','DK2','SE4',300);
+  const snapshot={mode:'persisted',at:'2026-01-15T12:00:00Z',as_of:'2026-01-16T12:00:00Z',readings:[{series:svk,reading:historyPoint(null,'unavailable'),last_known:{reading:historyPoint(123456),age_at_requested_seconds:600,stale:false}},{series:ener,reading:historyPoint(-125001),last_known:null}]};
+  const map=historyMap(snapshot,'svk');assert.equal(map.borders.length,1);assert.equal(map.borders[0].flow.value,null);assert.ok(map.zones.every(z=>!('price' in z)));
+  assert.equal(historyMap(snapshot,'energinet').borders[0].flow.value,-125.001);assert.equal(historyMap({...snapshot,mode:'demo'},'svk').borders.length,0);
+  assert.equal(formatPoint(historyPoint(123456)), '123.456');assert.equal(numberValue(historyPoint(0)),0);assert.equal(numberValue(historyPoint(Number.MAX_SAFE_INTEGER+1)),null);
+  assert.equal(borderOf({...svk,scope:'physical-flow|DK2|SE4|300s'}),null);assert.equal(borderOf({...svk,unit:'EUR/MWh'}),null);
+});
+test('historical controls choose a reported interval/source and bound native-aligned windows',()=>{
+ const a={series:historyDescriptor(),earliest_start:'2026-01-10T00:00:00Z',latest_end:'2026-01-15T12:15:00Z'};
+ const b={series:historyDescriptor('energinet-dk2-se4','energinet','DK2','SE4',300),earliest_start:null,latest_end:'2026-01-15T12:20:00Z'};
+ const cap={mode:'persisted',as_of:'2026-01-16T12:00:00Z',series:[a,b]};
+ assert.equal(defaultCoverage(cap,null).series.id,b.series.id);assert.equal(defaultCoverage(cap,a.series.id).series.id,a.series.id);
+ assert.deepEqual(windowFor('2026-01-15T12:12:34Z',300,24),['2026-01-14T12:15:00.000Z','2026-01-15T12:15:00.000Z']);
+ assert.equal(inputTime('2026-02-31T12:00'),null);assert.equal(inputTime('2026-01-15T12:00'),'2026-01-15T12:00:00.000Z');
+ assert.equal(sourceLink('javascript:alert(1)'),null);assert.equal(sourceLink('https://user:pass@example.com'),null);assert.equal(ageLabel(86400),'1 d 0 h');
+});
+
+test('history accepts exact native points and documented gaps, rejects mismatched pages and empty catalog',()=>{
+ const descriptor=historyDescriptor();const from='2026-01-15T12:00:00Z',to='2026-01-15T12:15:00Z',as_of='2026-01-16T12:00:00Z';
+ const point=historyPoint(123456);const page={mode:'persisted',series:descriptor,as_of,from,to,next_from:null,points:[point]};
+ assert.ok(validHistoryPage(page,descriptor,from,to,as_of));assert.ok(!validHistoryPage({...page,points:[]},descriptor,from,to,as_of));
+ assert.ok(!validHistoryPage({...page,next_from:to},descriptor,from,to,as_of));
+ const gap={...point,value_milli:null,status:'documented_gap',quality:null,documented_gap:{description:'Source-declared gap'}};assert.ok(validNativePoint(gap,descriptor));assert.equal(numberValue(gap),null);assert.ok(!validNativePoint({...gap,value_milli:0},descriptor));
+ const snapshot={mode:'persisted',at:from,as_of,readings:[{series:descriptor,reading:gap,last_known:null}]};assert.equal(acceptedSnapshot(snapshot,from,as_of).readings.length,1);
+ assert.throws(()=>acceptedSnapshot({...snapshot,mode:'demo'},from,as_of));assert.throws(()=>acceptedSnapshot({...snapshot,at:to},to,as_of));
+ assert.equal(usableCoverage({mode:'persisted',as_of,series:[]}).length,0);
+});
