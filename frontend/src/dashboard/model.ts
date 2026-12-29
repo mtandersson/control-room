@@ -31,18 +31,42 @@ export function priceColor(value: number | null | undefined): string {
   if (value <= 150) return '#a18c4b';
   return '#bc6848';
 }
-const localDay = (ms: number) => new Intl.DateTimeFormat('en-CA', {
+const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: nordicZone, year: 'numeric', month: '2-digit', day: '2-digit',
-}).format(new Date(ms));
-/** Search quarter-hour instants around UTC midnight, including DST changes. */
+});
+function localDay(ms:number):string {
+  // formatToParts avoids locale-dependent ordering or punctuation.
+  const parts=dayFormatter.formatToParts(ms);
+  const year=parts.find(part=>part.type==='year')?.value;
+  const month=parts.find(part=>part.type==='month')?.value;
+  const day=parts.find(part=>part.type==='day')?.value;
+  if(!year||!month||!day) throw new Error('Local date could not be resolved.');
+  return `${year.padStart(4,'0')}-${month}-${day}`;
+}
+const midnightCache = new Map<string,number>();
+const MAX_CACHED_MIDNIGHTS = 128;
+/** Find the first real quarter-hour of a Stockholm local day. Local date is
+ * monotonic across today's DST transitions, even when an hour repeats. */
 export function dayStart(ms: number, daysOffset = 0): number {
   const [y, m, d] = localDay(ms).split('-').map(Number);
   const utcMidnight = Date.UTC(y, m - 1, d + daysOffset);
-  const target = new Date(utcMidnight).toISOString().slice(0, 10);
-  for (let instant = utcMidnight - 14 * 3600000; instant < utcMidnight + 14 * 3600000; instant += QUARTER) {
-    if (localDay(instant) === target) return instant;
+  const target = iso(utcMidnight).slice(0, 10);
+  const cached=midnightCache.get(target);
+  if(cached!==undefined) return cached;
+  // Binary search quarter-hour instants around UTC midnight. Stockholm's
+  // offset is comfortably within +/-14h for the app's supported dates.
+  let low=utcMidnight-14*3600000, high=utcMidnight+14*3600000;
+  while(high-low>QUARTER) {
+    const middle=low+Math.floor((high-low)/(2*QUARTER))*QUARTER;
+    if(localDay(middle)<target) low=middle; else high=middle;
   }
-  throw new Error('Local midnight could not be resolved.');
+  if(localDay(high)!==target) throw new Error('Local midnight could not be resolved.');
+  if(midnightCache.size>=MAX_CACHED_MIDNIGHTS) {
+    const oldest=midnightCache.keys().next().value;
+    if(oldest!==undefined) midnightCache.delete(oldest);
+  }
+  midnightCache.set(target,high);
+  return high;
 }
 export function rangeFor(at: string, range: 'two-days' | 'week'): [string, string] {
   const ms = Date.parse(at);

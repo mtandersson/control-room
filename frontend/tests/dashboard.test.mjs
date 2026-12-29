@@ -53,3 +53,16 @@ test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and
   }
   assert.equal(rings,509);
 });
+
+
+test('range keys stay unchanged within one local day and midnight cache remains DST-correct',()=>{
+ const base=Date.parse('2026-03-29T00:00:00Z');
+ const first=rangeFor(new Date(base).toISOString(),'two-days');
+ for(let i=0;i<80;i++) assert.deepEqual(rangeFor(new Date(base+i*QUARTER).toISOString(),'two-days'),first);
+ assert.notDeepEqual(rangeFor('2026-03-29T22:00:00Z','two-days'),first);
+ for(let i=0;i<200;i++) dayStart(Date.parse('2026-01-01T12:00:00Z')+i*86400000);
+ assert.equal(new Date(dayStart(Date.parse('2026-10-25T12:00Z'))).toISOString(),'2026-10-24T22:00:00.000Z');
+ assert.equal(new Date(dayStart(Date.parse('2026-10-25T12:00Z'),1)).toISOString(),'2026-10-25T23:00:00.000Z');
+ assert.equal(new Date(dayStart(Date.parse('2026-03-29T12:00Z'))).toISOString(),'2026-03-28T23:00:00.000Z');
+ assert.equal(new Date(dayStart(Date.parse('2026-03-29T12:00Z'),1)).toISOString(),'2026-03-29T22:00:00.000Z');
+});
