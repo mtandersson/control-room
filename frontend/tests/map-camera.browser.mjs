@@ -62,13 +62,14 @@ try {
   await delay(500);
   await evaluate(`document.querySelector('.map canvas').focus({preventScroll:true})`);
   const northUp = await positions();
-  const arrowTransform = await evaluate(`getComputedStyle(document.querySelector('.flow-arrow')).transform`);
+  const arrowTransform = await evaluate(`getComputedStyle([...document.querySelectorAll('.flow-arrow')].find(item => item.textContent === '➤')).transform`);
+  assert.notEqual(arrowTransform, 'none', 'A directional nonzero flow arrow is present');
   // Shift+arrow must not change bearing or pitch: marker positions and arrow direction are fixed.
   for (const [arrow, code] of [['ArrowRight', 39], ['ArrowUp', 38], ['ArrowLeft', 37], ['ArrowDown', 40]]) {
     await key(arrow, code, 8);
     const current = await positions();
     assert.ok(current.every((p,i) => p.every((v,j) => Math.abs(v-northUp[i][j]) < 1)), `${arrow} must not rotate or pitch the map`);
-    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.flow-arrow')).transform`), arrowTransform);
+    assert.equal(await evaluate(`getComputedStyle([...document.querySelectorAll('.flow-arrow')].find(item => item.textContent === '➤')).transform`), arrowTransform);
   }
   await key('ArrowRight',39,0);
   const panned = await positions();
