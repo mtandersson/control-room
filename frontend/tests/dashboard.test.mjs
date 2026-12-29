@@ -1,0 +1,55 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue } from '../src/dashboard/model.ts';
+
+const reading = (value, start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z') => ({value,start,end,unit:'EUR/MWh',quality:value===null?'missing':'synthetic',source:'synthetic'});
+test('canonical directions, zero vs missing and price palette', () => {
+  const border = value => ({id:'SE3-SE4',a:'SE3',b:'SE4',flow:reading(value)});
+  assert.equal(direction(border(100)), 'SE3 → SE4');
+  assert.equal(direction(border(-100)), 'SE4 → SE3');
+  assert.equal(direction(border(0)), 'No net flow');
+  assert.equal(direction(border(null)), 'Unavailable');
+  assert.notEqual(priceColor(0), priceColor(null));
+  assert.notEqual(priceColor(-1), priceColor(0));
+  assert.equal(formatValue(0),'0');
+  assert.equal(formatValue(null),'Unavailable');
+});
+test('prices preserve negative readings, nulls and discontinuities', () => {
+  const points=stepPoints([reading(-5),reading(null,'2026-01-15T12:30:00Z','2026-01-15T12:45:00Z')]);
+  assert.equal(points[0][1],-5);
+  assert.ok(points.some(p=>p[0]===Date.parse('2026-01-15T12:15:00Z')&&p[1]===null),'gap is not interpolated');
+  assert.equal(points.at(-1)[1],null);
+});
+test('Swedish local midnight handles both DST transitions and 96-slot days', () => {
+  for(const [date,slots] of [['2026-03-29T12:00Z',92],['2026-10-25T12:00Z',100],['2026-01-15T12:00Z',96]]) {
+    const ms=Date.parse(date);assert.equal((dayStart(ms,1)-dayStart(ms))/QUARTER,slots);
+    const [from,to]=rangeFor(date,'week');assert.ok(Date.parse(to)-Date.parse(from)<7*86400000);
+  }
+});
+test('URL replay selection rejects invalid dates, future and out-of-range values', () => {
+  const at='2026-01-15T11:00:00.000Z';
+  assert.deepEqual(parseSelection(`?zone=DK2&at=${encodeURIComponent(at)}`,DEMO_ANCHOR),{zone:'DK2',at});
+  assert.deepEqual(parseSelection('?zone=unknown&at=tomorrow',DEMO_ANCHOR),{zone:'SE4',at:'2026-01-15T12:00:00.000Z'});
+  assert.equal(parseSelection('?at=2099-01-01',DEMO_ANCHOR).at,'2026-01-15T12:00:00.000Z');
+});
+test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and nondegenerate', async () => {
+  const bytes=await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),'bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896');
+  const geo=JSON.parse(bytes);assert.equal(geo.type,'FeatureCollection');assert.equal(geo.features.length,53);
+  assert.equal(new Set(geo.features.map(f=>f.properties.zone)).size,53);
+  for(const id of ['SE_3','SE_4','DK_2']) assert.ok(geo.features.some(f=>f.properties.zone===id));
+  let rings=0;
+  for(const feature of geo.features){
+    const geom=feature.geometry;assert.ok(['Polygon','MultiPolygon'].includes(geom.type));
+    const polygons=geom.type==='Polygon'?[geom.coordinates]:geom.coordinates;
+    for(const polygon of polygons) for(const ring of polygon){
+      assert.ok(ring.length>=4);assert.deepEqual(ring[0],ring.at(-1));
+      assert.ok(ring.every(([x,y])=>Number.isFinite(x)&&Number.isFinite(y)&&Math.abs(x)<=180&&Math.abs(y)<=90));
+      const area=ring.slice(1).reduce((sum,[x,y],i)=>sum+ring[i][0]*y-x*ring[i][1],0);
+      assert.notEqual(area,0);rings++;
+    }
+  }
+  assert.equal(rings,509);
+});
