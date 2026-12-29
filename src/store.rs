@@ -28,6 +28,10 @@ pub enum StoreError {
     Corrupt,
     #[error("unavailable")]
     Unavailable,
+    #[error("incomplete or non-contiguous scheduled delivery window")]
+    Coverage,
+    #[error("local database unavailable")]
+    Database,
 }
 type Result<T> = std::result::Result<T, StoreError>;
 type Tx<'a> = Transaction<'a, Sqlite>;
@@ -47,6 +51,21 @@ pub struct Checkpoint {
     pub origin: Origin,
     pub stream: Id,
     pub through: DateTime<Utc>,
+}
+/// Separate scheduled coverage cursors from advisory one-off import cursors.
+/// A caller cannot reuse a manual stream name to advance a scheduled cursor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderPurpose {
+    OneOff,
+    Scheduled,
+}
+impl ProviderPurpose {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::OneOff => "manual",
+            Self::Scheduled => "scheduled",
+        }
+    }
 }
 #[derive(Debug)]
 pub struct StoredObservation {
@@ -113,6 +132,27 @@ impl SeriesKey {
         )
     }
 }
+// IDs are convenient indexes, not proof that the row's stored source/metric
+// matches the typed authorized key. Match each separately persisted field.
+const EXACT_SERIES: &str = "k.id=? AND k.provider=? AND k.upstream_series=? AND k.metric=? AND k.zone IS ? AND k.a IS ? AND k.b IS ? AND k.direction IS ? AND k.currency IS ? AND k.resolution_seconds=?";
+fn bind_series<'a>(
+    query: sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments<'a>>,
+    key: &'a SeriesKey,
+) -> sqlx::query::Query<'a, Sqlite, sqlx::sqlite::SqliteArguments<'a>> {
+    let f = key.fields();
+    query
+        .bind(key.db_id())
+        .bind(key.provider.as_str())
+        .bind(key.upstream_series.as_str())
+        .bind(f.metric)
+        .bind(f.zone.map(ZoneId::as_str))
+        .bind(f.border.map(|b| b.a().as_str()))
+        .bind(f.border.map(|b| b.b().as_str()))
+        .bind(f.direction)
+        .bind(f.currency)
+        .bind(i64::from(key.resolution_seconds.get()))
+}
+
 fn synthetic_provider(provider: &Id) -> bool {
     provider
         .as_str()
@@ -122,11 +162,11 @@ fn synthetic_provider(provider: &Id) -> bool {
 
 /// Neither '!' nor '|' may occur in domain IDs. '!' separates complete,
 /// already collision-free series keys, including metric, resolution, currency.
-fn planned_stream(stream: &Id, planned: &[SeriesKey]) -> String {
+fn planned_stream(stream: &Id, purpose: ProviderPurpose, planned: &[SeriesKey]) -> String {
     let mut keys: Vec<String> = planned.iter().map(SeriesKey::db_id).collect();
     keys.sort_unstable();
     keys.dedup();
-    format!("{}!{}", stream.as_str(), keys.join("!"))
+    format!("{}!{}!{}", purpose.tag(), stream.as_str(), keys.join("!"))
 }
 
 fn origin_str(o: Origin) -> &'static str {
@@ -185,6 +225,40 @@ async fn zone(tx: &mut Tx<'_>, id: &ZoneId) -> Result<()> {
         .await?;
     Ok(())
 }
+const MIGRATION_V1: &str = include_str!("../migrations/0001_domain.sql");
+
+async fn schema_objects(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<(String, String, Option<String>)>> {
+    Ok(sqlx::query_as(
+        "SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name",
+    )
+    .fetch_all(connection)
+    .await?)
+}
+
+/// Validate the app schema, not merely an easily-colliding SQLite user_version.
+/// Build the expected v1 signature from the same embedded migration in memory;
+/// never prepare migrations against the operator's existing file. Additional
+/// unknown schema objects (including triggers) are deliberately not accepted.
+pub(crate) async fn validate_v1(connection: &mut SqliteConnection) -> Result<()> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    if version != 1 {
+        return Err(StoreError::Schema(version));
+    }
+    let mut reference =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
+    sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
+    let expected = schema_objects(&mut reference).await?;
+    reference.close().await?;
+    if schema_objects(connection).await? != expected {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(())
+}
+
 impl Store {
     /// Default-closed to all provider observations and provider metadata.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -198,33 +272,63 @@ impl Store {
         path: impl AsRef<Path>,
         registry: Registry<'static>,
     ) -> Result<Self> {
-        let options = SqliteConnectOptions::new()
-            .filename(path.as_ref())
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
-        let rw = options
-            .clone()
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        let mut connection = SqliteConnection::connect_with(&rw).await?;
-        let mut migration = connection.begin().await?;
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut *migration)
-            .await?;
-        match version {
-            0 => {
-                sqlx::raw_sql(include_str!("../migrations/0001_domain.sql"))
-                    .execute(&mut *migration)
-                    .await?;
-                sqlx::query("PRAGMA user_version=1")
-                    .execute(&mut *migration)
-                    .await?;
-            }
-            1 => (),
-            v => return Err(StoreError::Schema(v)),
+        let path = path.as_ref();
+        // Atomic create-new reserves only genuinely new files. Existing files,
+        // including empty/uninitialized SQLite databases, must pass a read-only
+        // validation BEFORE WAL or migration is ever requested.
+        let mut create = std::fs::OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            create.mode(0o600);
         }
-        migration.commit().await?;
+        let created = match create.open(path) {
+            Ok(file) => {
+                drop(file);
+                true
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(_) => return Err(StoreError::Database),
+        };
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5))
+            .pragma("trusted_schema", "OFF");
+        if !created {
+            let ro = options.clone().read_only(true).pragma("query_only", "ON");
+            let mut probe = SqliteConnection::connect_with(&ro).await?;
+            validate_v1(&mut probe).await?;
+            probe.close().await?;
+        }
+        // Revalidate on the actual writer before changing journal mode as well,
+        // in case the configured path changed between probe and writer open.
+        let mut connection = SqliteConnection::connect_with(&options).await?;
+        if created {
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                .fetch_one(&mut connection)
+                .await?;
+            if version != 0 || !schema_objects(&mut connection).await?.is_empty() {
+                return Err(StoreError::Corrupt);
+            }
+            let mut migration = connection.begin().await?;
+            sqlx::raw_sql(MIGRATION_V1).execute(&mut *migration).await?;
+            sqlx::query("PRAGMA user_version=1")
+                .execute(&mut *migration)
+                .await?;
+            migration.commit().await?;
+        }
+        validate_v1(&mut connection).await?;
+        let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
+            .fetch_one(&mut connection)
+            .await?;
+        if journal != "wal" {
+            return Err(StoreError::Database);
+        }
         connection.close().await?;
+        let rw = options.clone().journal_mode(SqliteJournalMode::Wal);
         let writer = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(rw)
@@ -328,26 +432,63 @@ impl Store {
         self.ingest_batch(checkpoint, observations, None).await
     }
 
-    /// Re-check current rights after a fetch and before committing. Denying a
-    /// single series aborts the entire batch, including successful checkpoint.
-    pub async fn ingest_provider(
+    /// The caller supplies the exact successful bounded window, including any
+    /// deliberate overlap. Rights, native grid, full scheduled coverage, and
+    /// contiguous cursor movement are all enforced at the database boundary.
+    pub async fn ingest_provider_window(
         &self,
         checkpoint: &Checkpoint,
+        purpose: ProviderPurpose,
         planned: &[SeriesKey],
+        window: Interval,
         observations: &[Observation],
     ) -> Result<usize> {
         if checkpoint.origin != Origin::Provider {
             return Err(StoreError::Unavailable);
         }
         self.authorize_fetch(&checkpoint.provider, planned)?;
-        if observations.iter().any(|o| {
-            o.series.provider != checkpoint.provider
+        if checkpoint.through != window.end()
+            || planned
+                .iter()
+                .any(|key| !window.is_aligned(key.resolution_seconds))
+        {
+            return Err(DomainError::Interval.into());
+        }
+        let mut distinct: std::collections::HashMap<
+            String,
+            std::collections::HashMap<i64, &Observation>,
+        > = std::collections::HashMap::new();
+        for o in observations {
+            o.validate()?;
+            if o.series.provider != checkpoint.provider
                 || o.provenance.origin != Origin::Provider
                 || !planned.contains(&o.series)
-        }) {
-            return Err(StoreError::Unavailable);
+            {
+                return Err(StoreError::Unavailable);
+            }
+            if o.interval.start() < window.start() || o.interval.end() > window.end() {
+                return Err(DomainError::Interval.into());
+            }
+            let rows = distinct.entry(o.series.db_id()).or_default();
+            if let Some(old) = rows.insert(o.interval.start().timestamp(), o)
+                && purpose == ProviderPurpose::Scheduled
+                && old != o
+            {
+                return Err(StoreError::Revision);
+            }
         }
-        self.ingest_batch(checkpoint, observations, Some(planned))
+        if purpose == ProviderPurpose::Scheduled {
+            for key in planned {
+                let expected = window.seconds() / i64::from(key.resolution_seconds.get());
+                if !distinct
+                    .get(&key.db_id())
+                    .is_some_and(|rows| i64::try_from(rows.len()).ok() == Some(expected))
+                {
+                    return Err(StoreError::Coverage);
+                }
+            }
+        }
+        self.ingest_batch(checkpoint, observations, Some((purpose, planned, window)))
             .await
     }
 
@@ -356,13 +497,39 @@ impl Store {
         &self,
         checkpoint: &Checkpoint,
         observations: &[Observation],
-        planned: Option<&[SeriesKey]>,
+        plan: Option<(ProviderPurpose, &[SeriesKey], Interval)>,
     ) -> Result<usize> {
         if checkpoint.through.timestamp_subsec_nanos() != 0 {
             return Err(DomainError::Interval.into());
         }
         let mut tx = self.writer.begin().await?;
         source(&mut tx, &checkpoint.provider, checkpoint.origin).await?;
+        let stream = match plan {
+            Some((purpose, keys, _)) => planned_stream(&checkpoint.stream, purpose, keys),
+            None => checkpoint.stream.as_str().to_owned(),
+        };
+        // Checking the current cursor inside the same writer transaction is
+        // essential: concurrent fetches cannot leap over a failed window.
+        if let Some((ProviderPurpose::Scheduled, keys, window)) = plan {
+            let through: Option<i64> = sqlx::query_scalar(
+                "SELECT through_s FROM ingest_state WHERE provider=? AND stream=?",
+            )
+            .bind(checkpoint.provider.as_str())
+            .bind(&stream)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(through) = through {
+                if keys
+                    .iter()
+                    .any(|key| through.rem_euclid(i64::from(key.resolution_seconds.get())) != 0)
+                {
+                    return Err(StoreError::Corrupt);
+                }
+                if window.start().timestamp() > through {
+                    return Err(StoreError::Coverage);
+                }
+            }
+        }
         let mut inserted = 0;
         for o in observations {
             o.validate()?;
@@ -372,14 +539,10 @@ impl Store {
             }
             inserted += usize::from(insert(&mut tx, o).await?);
         }
-        let stream = match planned {
-            Some(keys) => planned_stream(&checkpoint.stream, keys),
-            None => checkpoint.stream.as_str().to_owned(),
-        };
         sqlx::query("INSERT INTO ingest_state(provider,stream,through_s) VALUES(?,?,?) ON CONFLICT(provider,stream) DO UPDATE SET through_s=MAX(through_s,excluded.through_s)")
             .bind(checkpoint.provider.as_str()).bind(stream).bind(checkpoint.through.timestamp()).execute(&mut *tx).await?;
-        if let Some(keys) = planned {
-            self.authorize_fetch(&checkpoint.provider, keys)?;
+        if let Some((_, keys, _)) = plan {
+            self.authorize_fetch(&checkpoint.provider, keys)?
         }
         tx.commit().await?;
         Ok(inserted)
@@ -402,13 +565,36 @@ impl Store {
         &self,
         provider: &Id,
         stream: &Id,
+        purpose: ProviderPurpose,
         planned: &[SeriesKey],
     ) -> Result<Option<DateTime<Utc>>> {
         self.authorize_fetch(provider, planned)?;
+        // A stored checkpoint is not permission to trust a damaged series
+        // identity. Never report a cursor for a mismatched persisted key.
+        for key in planned {
+            let sql=format!("SELECT CASE WHEN ({EXACT_SERIES} AND s.origin='provider') THEN 1 ELSE 0 END AS exact
+                FROM series k LEFT JOIN sources s ON s.id=k.provider WHERE k.id=?");
+            let row = bind_series(sqlx::query(&sql), key)
+                .bind(key.db_id())
+                .fetch_optional(&self.readers)
+                .await?;
+            if row.map(|r| r.try_get::<i64, _>("exact")).transpose()? == Some(0) {
+                return Err(StoreError::Corrupt);
+            }
+        }
         let result = sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='provider')")
-            .bind(provider.as_str()).bind(planned_stream(stream, planned)).fetch_optional(&self.readers).await?
+            .bind(provider.as_str()).bind(planned_stream(stream, purpose, planned)).fetch_optional(&self.readers).await?
             .map(utc_s).transpose()?;
         self.authorize_fetch(provider, planned)?;
+        if result.is_some_and(|t| {
+            planned.iter().any(|key| {
+                t.timestamp()
+                    .rem_euclid(i64::from(key.resolution_seconds.get()))
+                    != 0
+            })
+        }) {
+            return Err(StoreError::Corrupt);
+        }
         Ok(result)
     }
 
@@ -434,19 +620,25 @@ impl Store {
         let delivery = at.timestamp();
         // Native resolution is constant for a SeriesKey. Its lower bound avoids
         // scanning old intervals, including for delivery times in gaps.
-        let row = sqlx::query(
+        let sql=format!(
             "SELECT o.*, s.origin FROM observations o
              JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
-             WHERE o.series_id=? AND o.start_s>? AND o.start_s<=? AND o.end_s>?
+             WHERE {EXACT_SERIES} AND o.start_s>? AND o.start_s<=? AND o.end_s>?
                AND ((s.origin='synthetic' AND ?) OR (s.origin='provider' AND ?))
                AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
              ORDER BY o.source_revision DESC, o.published_us DESC, o.seen_us DESC, o.local_revision DESC
-             LIMIT 1",
-        )
-        .bind(key.db_id())
-        .bind(delivery - i64::from(key.resolution_seconds.get()))
-        .bind(delivery).bind(delivery).bind(synthetic_allowed).bind(provider_allowed).bind(known_us).bind(known_us)
-        .fetch_optional(&self.readers).await?;
+             LIMIT 1"
+        );
+        let row = bind_series(sqlx::query(&sql), key)
+            .bind(delivery - i64::from(key.resolution_seconds.get()))
+            .bind(delivery)
+            .bind(delivery)
+            .bind(synthetic_allowed)
+            .bind(provider_allowed)
+            .bind(known_us)
+            .bind(known_us)
+            .fetch_optional(&self.readers)
+            .await?;
         let Some(r) = row else { return Ok(None) };
         let credit = if r.try_get::<&str, _>("origin")? == "provider" {
             let Some(credit) = self.provider_read_credit(key) else {
@@ -492,7 +684,7 @@ impl Store {
             return Err(DomainError::Interval.into());
         }
         let known_us = as_of.min(Utc::now()).timestamp_micros();
-        let rows = sqlx::query(
+        let sql = format!(
             "SELECT o.*, s.origin FROM (
                 SELECT o.*, ROW_NUMBER() OVER (
                     PARTITION BY start_s,end_s
@@ -502,17 +694,17 @@ impl Store {
                 WHERE series_id=? AND start_s>? AND start_s<? AND end_s>?
                   AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
              ) o JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
-             WHERE o.rank=1 AND s.origin='provider'
-             ORDER BY o.start_s LIMIT 577",
-        )
-        .bind(key.db_id())
-        .bind(from.timestamp() - resolution)
-        .bind(to.timestamp())
-        .bind(from.timestamp())
-        .bind(known_us)
-        .bind(known_us)
-        .fetch_all(&self.readers)
-        .await?;
+             WHERE o.rank=1 AND s.origin='provider' AND {EXACT_SERIES}
+             ORDER BY o.start_s LIMIT 577"
+        );
+        let query = sqlx::query(&sql)
+            .bind(key.db_id())
+            .bind(from.timestamp() - resolution)
+            .bind(to.timestamp())
+            .bind(from.timestamp())
+            .bind(known_us)
+            .bind(known_us);
+        let rows = bind_series(query, key).fetch_all(&self.readers).await?;
         let Some(credit) = self.public_read_credit(key) else {
             return Ok(None);
         };
@@ -598,6 +790,14 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
         .bind(&id).bind(s.provider.as_str()).bind(s.upstream_series.as_str()).bind(f.metric).bind(f.zone.map(ZoneId::as_str))
         .bind(f.border.map(|b|b.a().as_str())).bind(f.border.map(|b|b.b().as_str())).bind(f.direction).bind(f.currency)
         .bind(i64::from(s.resolution_seconds.get())).execute(&mut **tx).await?;
+    let sql = format!("SELECT 1 FROM series k WHERE {EXACT_SERIES}");
+    if bind_series(sqlx::query(&sql), s)
+        .fetch_optional(&mut **tx)
+        .await?
+        .is_none()
+    {
+        return Err(StoreError::Corrupt);
+    }
     let p = &o.provenance;
     let start = o.interval.start().timestamp();
     let end = o.interval.end().timestamp();

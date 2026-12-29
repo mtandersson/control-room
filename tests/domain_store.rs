@@ -366,3 +366,53 @@ async fn tagged_replays_under_superseded_adapter_and_rights_versions_are_idempot
         }
     }
 }
+
+#[tokio::test]
+async fn existing_unrelated_databases_are_rejected_before_any_journal_or_migration_mutation() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let d = tempdir().unwrap();
+    for version in [0, 1] {
+        let path = d.path().join(format!("unrelated-{version}.sqlite"));
+        let mut c = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE unrelated(secret TEXT)")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO unrelated VALUES('invented data')")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        sqlx::query(&format!("PRAGMA user_version={version}"))
+            .execute(&mut c)
+            .await
+            .unwrap();
+        c.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(Store::open(&path).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(
+            !d.path()
+                .join(format!("unrelated-{version}.sqlite-wal"))
+                .exists()
+        );
+        assert!(
+            !d.path()
+                .join(format!("unrelated-{version}.sqlite-shm"))
+                .exists()
+        );
+    }
+    let empty = d.path().join("empty.sqlite");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(Store::open(&empty).await.is_err());
+    assert!(std::fs::read(&empty).unwrap().is_empty());
+    let path = d.path().join("app.sqlite");
+    assert!(!path.exists());
+    Store::open(&path).await.unwrap().close().await;
+    Store::open(&path).await.unwrap().close().await;
+}

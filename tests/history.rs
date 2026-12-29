@@ -8,7 +8,7 @@ use control_room::{
     domain::*,
     history::{self, PublishedSeries},
     rights::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey},
-    store::{Checkpoint, Store},
+    store::{Checkpoint, ProviderPurpose, Store},
 };
 use serde_json::Value;
 use tempfile::tempdir;
@@ -111,14 +111,16 @@ async fn populate(store: &Store) {
         sample(&b, 900, Some(99999), 1801, 1),
     ];
     store
-        .ingest_provider(
+        .ingest_provider_window(
             &Checkpoint {
                 provider: id("fictional"),
                 origin: Origin::Provider,
                 stream: id("poll"),
                 through: t(4500),
             },
+            ProviderPurpose::OneOff,
             &[a.key, b.key],
+            Interval::new(t(0), t(4500)).unwrap(),
             &rows,
         )
         .await
@@ -282,14 +284,16 @@ async fn published_time_is_a_second_knowledge_gate_and_catalog_is_not_discovery(
     observation.provenance.published_at = Some(t(2000));
     let hidden = sample(&b, 900, Some(777), 1801, 1);
     store
-        .ingest_provider(
+        .ingest_provider_window(
             &Checkpoint {
                 provider: id("fictional"),
                 origin: Origin::Provider,
                 stream: id("poll"),
                 through: t(1800),
             },
+            ProviderPurpose::OneOff,
             &[a.key.clone(), b.key],
+            Interval::new(t(0), t(1800)).unwrap(),
             &[observation, hidden],
         )
         .await
@@ -326,4 +330,53 @@ async fn malformed_queries_use_static_errors_and_no_store() {
     let (status, error) = request(&app, "/api/v1/persisted/snapshot?at=arbitrary-secret").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(!error.to_string().contains("arbitrary-secret"));
+}
+
+#[tokio::test]
+async fn corrupt_provider_identity_matching_an_allowed_id_never_reaches_history_or_snapshot() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let d = tempdir().unwrap();
+    let path = d.path().join("store.sqlite");
+    let store = Store::open_with_registry(&path, Registry::new(&FULL))
+        .await
+        .unwrap();
+    populate(&store).await;
+    store.close().await;
+    let mut c = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO sources VALUES('not-authorized','provider')")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE series SET provider='not-authorized' WHERE b='BB'")
+        .execute(&mut c)
+        .await
+        .unwrap();
+    c.close().await.unwrap();
+    let store = Store::open_with_registry(&path, Registry::new(&RESTRICTED))
+        .await
+        .unwrap();
+    let app = history::router(store, vec![series("BB"), series("CC")]).unwrap();
+    let (status, page) = request(&app, &query("BB", 900, 4500, 5000, 10)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["value_milli"].is_null() && p["first_seen"].is_null())
+    );
+    let (_, snap) = request(
+        &app,
+        "/api/v1/persisted/snapshot?at=1970-01-01T01:00:00Z&as_of=1970-01-01T01:23:20Z",
+    )
+    .await;
+    assert_eq!(snap["readings"].as_array().unwrap().len(), 1);
+    assert!(snap["readings"][0]["reading"]["value_milli"].is_null());
+    assert!(snap["readings"][0]["last_known"].is_null());
 }
