@@ -85,7 +85,7 @@ mod tests {
 
     fn ctx() -> ReadContext {
         ReadContext {
-            first_seen: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            first_seen: DateTime::from_timestamp(1_736_035_200, 0).unwrap(),
             rights_version: Id::new("test-policy").unwrap(),
             origin: Origin::Synthetic,
         }
@@ -192,6 +192,16 @@ mod tests {
         let mut correction = reading(12);
         correction[0].provenance.first_seen += chrono::TimeDelta::seconds(1);
         assert_eq!(db.ingest(&checkpoint, &correction).await.unwrap(), 1);
+        let latest = db
+            .at(&first[0].series, first[0].interval.start(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            latest.observation.quantity,
+            Some(Quantity::PowerMilliMw(12_000))
+        );
+        assert_eq!(latest.observation.series.provider.as_str(), "synthetic:svk");
         db.close().await;
     }
 }
