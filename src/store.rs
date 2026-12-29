@@ -489,7 +489,11 @@ impl Store {
         let mut probe = SqliteConnection::connect_with(&options).await?;
         let schema_version = validate_known_schema(&mut probe, &expected_v1, &expected_v2).await?;
         probe.close().await?;
-        let expected = std::sync::Arc::new(if schema_version == 1 { expected_v1 } else { expected_v2 });
+        let expected = std::sync::Arc::new(if schema_version == 1 {
+            expected_v1
+        } else {
+            expected_v2
+        });
         let readers = reader_pool_options(expected).connect_with(options).await?;
         Ok(Self {
             writer: None,
