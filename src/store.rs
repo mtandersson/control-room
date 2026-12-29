@@ -373,8 +373,52 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     // When upstream gives no source time/revision, only the most recent content
     // can identify a repeated poll. A→B→A may legitimately occur. Tagged old
     // revisions, however, remain idempotent even when replayed after a correction.
-    let old=sqlx::query("SELECT value_milli,quality,published_us,source_revision,adapter_version,rights_version FROM observations WHERE series_id=? AND start_s=? AND ((? IS NULL AND ? IS NULL) OR (source_revision IS ? AND (? IS NOT NULL OR published_us IS ?))) ORDER BY local_revision DESC LIMIT 1")
-        .bind(&id).bind(start).bind(rev).bind(published).bind(rev).bind(rev).bind(published).fetch_optional(&mut **tx).await?;
+    if rev.is_none() && published.is_some() {
+        let duplicate: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM observations WHERE series_id=? AND start_s=?
+             AND source_revision IS NULL AND published_us IS ? AND value_milli IS ?
+             AND quality=? AND adapter_version=? AND rights_version=?)",
+        )
+        .bind(&id)
+        .bind(start)
+        .bind(published)
+        .bind(qty)
+        .bind(qual)
+        .bind(p.adapter_version.as_str())
+        .bind(p.rights_version.as_str())
+        .fetch_one(&mut **tx)
+        .await?;
+        if duplicate {
+            return Ok(false);
+        }
+    }
+    let old = if rev.is_some() || published.is_some() {
+        // A replay of an older normalization or rights policy must find that
+        // exact version even when a newer row is already present. Equal tags
+        // under different versions are distinct local revisions.
+        sqlx::query(
+            "SELECT value_milli,quality,published_us,source_revision,adapter_version,rights_version
+             FROM observations WHERE series_id=? AND start_s=? AND source_revision IS ?
+               AND (? IS NOT NULL OR published_us IS ?)
+               AND adapter_version=? AND rights_version=?
+             ORDER BY local_revision DESC LIMIT 1",
+        )
+        .bind(&id)
+        .bind(start)
+        .bind(rev)
+        .bind(rev)
+        .bind(published)
+        .bind(p.adapter_version.as_str())
+        .bind(p.rights_version.as_str())
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT value_milli,quality,published_us,source_revision,adapter_version,rights_version
+             FROM observations WHERE series_id=? AND start_s=? ORDER BY local_revision DESC LIMIT 1",
+        )
+        .bind(&id).bind(start).fetch_optional(&mut **tx).await?
+    };
     if let Some(r) = old {
         let same_version = r.try_get::<&str, _>("adapter_version")? == p.adapter_version.as_str()
             && r.try_get::<&str, _>("rights_version")? == p.rights_version.as_str();
