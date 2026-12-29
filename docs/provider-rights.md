@@ -41,3 +41,30 @@ and avoid shared caches for restricted data. No restricted audience is
 usable absent a real authenticated-entitlement implementation. No real
 provider grant or credential is shipped here. No actual provider-data
 export, cache or network path is added by the registry/store work.
+
+## Reviewed opt-in physical-flow importer
+
+Checked 29 December 2026; re-review due 29 March 2027 (a conservative project
+control, not an expiration of CC BY 4.0). The default registry remains empty.
+
+- Svenska kraftnät [Physical Power Flows resource](https://data.svk.se/dataset/net_cross_border_physical_flows/resource/4aa94b88-9f42-4f0a-a6a8-8e47aadc782a):
+  both resource and dataset explicitly list CC BY 4.0; the named attribution
+  text acknowledges Svk's business units. The dataset specifies 15-minute
+  resolution and daily publication. Opt-in scope is exactly SE3–SE4 and
+  DK2–SE4; no absent sample is manufactured.
+- Energinet [terms](https://www.energidataservice.dk/terms-and-conditions):
+  published datasets generally use CC BY 4.0; specified price and gas data
+  are excluded. [ElectricityProdex5MinRealtime](https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime)
+  exchange data is not one of those exclusions. Credit Energinet and identify
+  transformations; no implied endorsement. Opt-in scope is exactly the
+  DK2–SE4 Sweden-exchange field, 5-minute native periods. Adapter must establish
+  correct sign/coverage, including Bornholm, separately from this rights review.
+- Both dispositions permit a deliberately narrower application use than the
+  [CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/): ingestion
+  and internal SQLite retention only. Public display, raw browser APIs, bulk
+  export and derivative outputs remain disabled until their paths enforce
+  attribution and no cross-series rights leakage.
+
+The opt-in registry is an explicit trusted server-side selection and cannot
+be obtained via a query argument. No request was made to retrieve real
+provider observations during this rights review or its tests.

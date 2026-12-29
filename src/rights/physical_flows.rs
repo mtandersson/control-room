@@ -1,0 +1,155 @@
+use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey};
+
+/// Current reviewed policy for the opt-in three-series physical-flow importer.
+/// This identifier goes into stored provenance; it is not an entitlement token.
+pub const PHYSICAL_FLOW_RIGHTS_VERSION: &str = "physical-flow-cc-by-4-review-2026-12-29";
+
+const SVK_EVIDENCE: &str = "https://data.svk.se/dataset/net_cross_border_physical_flows/resource/4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
+const ENERGINET_EVIDENCE: &str = "https://www.energidataservice.dk/terms-and-conditions";
+const CC_BY: &str = "https://creativecommons.org/licenses/by/4.0/";
+const REVIEWED_AT: i64 = 1_798_502_400; // 2026-12-29 UTC.
+const REVIEW_EXPIRES_AT: i64 = 1_806_278_400; // 90 days; policy check, not the licence's expiry.
+
+const INGEST_ONLY: Permissions = Permissions {
+    ingest: true,
+    retain: true,
+    display: false,
+    export: false,
+    derive: false,
+};
+
+const fn svk(scope: &'static str) -> ReviewedGrant {
+    ReviewedGrant {
+        key: RightsKey {
+            provider: "svk",
+            series: "net-cross-border-physical-flows",
+            scope,
+        },
+        permissions: INGEST_ONLY,
+        audience: AudiencePolicy::Public,
+        credit: Credit {
+            attribution: "Svenska kraftnät (Produced by Svk business units), Physical Power Flows, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
+            terms: CC_BY,
+        },
+        evidence: SVK_EVIDENCE,
+        reviewed_at: REVIEWED_AT,
+        review_expires_at: REVIEW_EXPIRES_AT,
+    }
+}
+const GRANTS: [ReviewedGrant; 3] = [
+    svk("physical-flow|DK2|SE4|900s"),
+    svk("physical-flow|SE3|SE4|900s"),
+    ReviewedGrant {
+        key: RightsKey {
+            provider: "energinet",
+            series: "electricity-prodex-5-min-realtime-exchange-sweden",
+            scope: "physical-flow|DK2|SE4|300s",
+        },
+        permissions: INGEST_ONLY,
+        audience: AudiencePolicy::Public,
+        credit: Credit {
+            attribution: "Source: Energinet (www.energidataservice.dk), ElectricityProdex5MinRealtime, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
+            terms: CC_BY,
+        },
+        evidence: ENERGINET_EVIDENCE,
+        reviewed_at: REVIEWED_AT,
+        review_expires_at: REVIEW_EXPIRES_AT,
+    },
+];
+
+/// Server-side explicit opt-in for bounded physical-flow fetch/retain only.
+/// Does NOT authorize publication, exports, derivatives, other series or prices.
+/// Default registry remains empty. Candidate adapters still require verified
+/// sign, revision, completeness and scope before real observations are fetched.
+pub fn physical_flow_ingest_registry() -> Registry<'static> {
+    Registry::new(&GRANTS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rights::{Operation, Viewer};
+
+    #[test]
+    fn only_exact_opt_in_flow_series_have_ingest_and_retention() {
+        let r = physical_flow_ingest_registry();
+        let viewer = Viewer::anonymous();
+        let expected = [
+            (
+                "svk",
+                "net-cross-border-physical-flows",
+                "physical-flow|DK2|SE4|900s",
+            ),
+            (
+                "svk",
+                "net-cross-border-physical-flows",
+                "physical-flow|SE3|SE4|900s",
+            ),
+            (
+                "energinet",
+                "electricity-prodex-5-min-realtime-exchange-sweden",
+                "physical-flow|DK2|SE4|300s",
+            ),
+        ];
+        for (provider, series, scope) in expected {
+            let key = RightsKey {
+                provider,
+                series,
+                scope,
+            };
+            for op in [Operation::Ingest, Operation::Retain] {
+                assert!(
+                    r.authorize_at(key, &viewer, op, REVIEWED_AT, |_| ())
+                        .is_ok()
+                );
+                assert!(
+                    Registry::default()
+                        .authorize_at(key, &viewer, op, REVIEWED_AT, |_| ())
+                        .is_err()
+                );
+                assert!(
+                    r.authorize_at(key, &viewer, op, REVIEW_EXPIRES_AT, |_| ())
+                        .is_err()
+                );
+                assert!(
+                    r.authorize_at(
+                        RightsKey {
+                            scope: "physical-flow|SE3|FI|900s",
+                            ..key
+                        },
+                        &viewer,
+                        op,
+                        REVIEWED_AT,
+                        |_| ()
+                    )
+                    .is_err()
+                );
+                assert!(
+                    r.authorize_at(
+                        RightsKey {
+                            series: "day-ahead-price",
+                            ..key
+                        },
+                        &viewer,
+                        op,
+                        REVIEWED_AT,
+                        |_| ()
+                    )
+                    .is_err()
+                );
+            }
+            for op in [
+                Operation::Display,
+                Operation::ReadApi,
+                Operation::Export,
+                Operation::Derive,
+                Operation::DerivativeApi,
+            ] {
+                assert!(
+                    r.authorize_at(key, &viewer, op, REVIEWED_AT, |_| ())
+                        .is_err()
+                );
+            }
+        }
+    }
+}
