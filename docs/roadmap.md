@@ -23,7 +23,7 @@ This is a plan, not a claim that the features exist. Each issue should produce a
 
 ## Phase 3 – Optional later
 
-- Validated forecasts beyond auction horizon, with model/version, issue time, uncertainty and out-of-sample comparison; not merged with day-ahead prices.
+- [Optional forecast research](forecast-research.md): validated forecasts beyond auction horizon, with model/version, issue time, uncertainty and out-of-sample comparison; not merged with day-ahead prices.
 - Historical production mix and energy transition charts, expanded capacity and scheduled-exchange layers.
 - Add source adapters in response to clear coverage/rights requirements, not speculative infrastructure.
 
