@@ -18,44 +18,55 @@ const INGEST_ONLY: Permissions = Permissions {
     derive: false,
 };
 
-const fn svk(scope: &'static str) -> ReviewedGrant {
+const fn svk(scope: &'static str, permissions: Permissions) -> ReviewedGrant {
     ReviewedGrant {
         key: RightsKey {
             provider: "svk",
             series: "net-cross-border-physical-flows",
             scope,
         },
-        permissions: INGEST_ONLY,
+        permissions,
         audience: AudiencePolicy::Public,
         credit: Credit {
             attribution: "Svenska kraftnät (Produced by Svk business units), Physical Power Flows, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
             terms: CC_BY,
+            source: SVK_EVIDENCE,
         },
         evidence: SVK_EVIDENCE,
         reviewed_at: REVIEWED_AT,
         review_expires_at: REVIEW_EXPIRES_AT,
     }
 }
-const GRANTS: [ReviewedGrant; 3] = [
-    svk("physical-flow|DK2|SE4|900s"),
-    svk("physical-flow|SE3|SE4|900s"),
-    ReviewedGrant {
-        key: RightsKey {
-            provider: "energinet",
-            series: "electricity-prodex-5-min-realtime-exchange-sweden",
-            scope: "physical-flow|DK2|SE4|300s",
+const PUBLIC_VIEW: Permissions = Permissions {
+    display: true,
+    export: true,
+    ..INGEST_ONLY
+};
+const fn grants(permissions: Permissions) -> [ReviewedGrant; 3] {
+    [
+        svk("physical-flow|DK2|SE4|900s", permissions),
+        svk("physical-flow|SE3|SE4|900s", permissions),
+        ReviewedGrant {
+            key: RightsKey {
+                provider: "energinet",
+                series: "electricity-prodex-5-min-realtime-exchange-sweden",
+                scope: "physical-flow|DK2|SE4|300s",
+            },
+            permissions,
+            audience: AudiencePolicy::Public,
+            credit: Credit {
+                attribution: "Source: Energinet (www.energidataservice.dk), ElectricityProdex5MinRealtime, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
+                terms: CC_BY,
+                source: "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
+            },
+            evidence: ENERGINET_EVIDENCE,
+            reviewed_at: REVIEWED_AT,
+            review_expires_at: REVIEW_EXPIRES_AT,
         },
-        permissions: INGEST_ONLY,
-        audience: AudiencePolicy::Public,
-        credit: Credit {
-            attribution: "Source: Energinet (www.energidataservice.dk), ElectricityProdex5MinRealtime, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
-            terms: CC_BY,
-        },
-        evidence: ENERGINET_EVIDENCE,
-        reviewed_at: REVIEWED_AT,
-        review_expires_at: REVIEW_EXPIRES_AT,
-    },
-];
+    ]
+}
+const GRANTS: [ReviewedGrant; 3] = grants(INGEST_ONLY);
+const VIEW_GRANTS: [ReviewedGrant; 3] = grants(PUBLIC_VIEW);
 
 /// Server-side explicit opt-in for bounded physical-flow fetch/retain only.
 /// Does NOT authorize publication, exports, derivatives, other series or prices.
@@ -63,6 +74,15 @@ const GRANTS: [ReviewedGrant; 3] = [
 /// sign, revision, completeness and scope before real observations are fetched.
 pub fn physical_flow_ingest_registry() -> Registry<'static> {
     Registry::new(&GRANTS)
+}
+
+/// Explicit server-side opt-in for the three exact CC BY 4.0 physical-flow
+/// readings, whose original provider licences permit re-use and redistribution.
+/// The HTTP layer must always carry source, licence, modification notice,
+/// measurement interval, quality and age. No activation by default; no new
+/// derivative series, arbitrary sources, wider zones, price series or auth.
+pub fn physical_flow_public_registry() -> Registry<'static> {
+    Registry::new(&VIEW_GRANTS)
 }
 
 #[cfg(test)]
@@ -150,6 +170,46 @@ mod tests {
                         .is_err()
                 );
             }
+        }
+    }
+    #[test]
+    fn public_flow_render_path_has_credit_but_no_derivative_or_other_scope_rights() {
+        let r = physical_flow_public_registry();
+        let viewer = Viewer::anonymous();
+        for grant in &VIEW_GRANTS {
+            let key = grant.key;
+            let credit = r
+                .authorize_at(key, &viewer, Operation::ReadApi, REVIEWED_AT, |credit| {
+                    credit
+                })
+                .unwrap();
+            assert_eq!(credit.terms, CC_BY);
+            assert!(credit.attribution.contains("normalized"));
+            assert!(
+                r.authorize_at(key, &viewer, Operation::Export, REVIEWED_AT, |_| ())
+                    .is_ok()
+            );
+            assert!(
+                r.authorize_at(key, &viewer, Operation::DerivativeApi, REVIEWED_AT, |_| ())
+                    .is_err()
+            );
+            assert!(
+                r.authorize_at(key, &viewer, Operation::Derive, REVIEWED_AT, |_| ())
+                    .is_err()
+            );
+            assert!(
+                r.authorize_at(
+                    RightsKey {
+                        series: "day-ahead-price",
+                        ..key
+                    },
+                    &viewer,
+                    Operation::ReadApi,
+                    REVIEWED_AT,
+                    |_| ()
+                )
+                .is_err()
+            );
         }
     }
 }

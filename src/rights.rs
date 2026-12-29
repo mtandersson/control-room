@@ -19,7 +19,9 @@ mod confidential;
 mod physical_flows;
 mod scope;
 pub use confidential::{Confidential, RuntimeSecretError};
-pub use physical_flows::{PHYSICAL_FLOW_RIGHTS_VERSION, physical_flow_ingest_registry};
+pub use physical_flows::{
+    PHYSICAL_FLOW_RIGHTS_VERSION, physical_flow_ingest_registry, physical_flow_public_registry,
+};
 pub use scope::series_scope;
 
 /// IDs from the trusted adapter or stored series. No wildcards or fallbacks.
@@ -103,6 +105,7 @@ impl Permissions {
 pub struct Credit {
     pub attribution: &'static str,
     pub terms: &'static str,
+    pub source: &'static str,
 }
 
 /// A dated terms review, not the timestamp of an observation. Epoch **seconds**;
@@ -186,6 +189,7 @@ impl<'a> Registry<'a> {
             || entry.evidence.trim().is_empty()
             || entry.credit.attribution.trim().is_empty()
             || entry.credit.terms.trim().is_empty()
+            || entry.credit.source.trim().is_empty()
             || !entry.permissions.allows(operation)
         {
             return Err(Unavailable);

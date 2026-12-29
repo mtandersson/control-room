@@ -113,6 +113,22 @@ impl SeriesKey {
         )
     }
 }
+fn synthetic_provider(provider: &Id) -> bool {
+    provider
+        .as_str()
+        .strip_prefix("synthetic:")
+        .is_some_and(|suffix| !suffix.is_empty())
+}
+
+/// Neither '!' nor '|' may occur in domain IDs. '!' separates complete,
+/// already collision-free series keys, including metric, resolution, currency.
+fn planned_stream(stream: &Id, planned: &[SeriesKey]) -> String {
+    let mut keys: Vec<String> = planned.iter().map(SeriesKey::db_id).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    format!("{}!{}", stream.as_str(), keys.join("!"))
+}
+
 fn origin_str(o: Origin) -> &'static str {
     match o {
         Origin::Synthetic => "synthetic",
@@ -145,6 +161,9 @@ fn utc_us(t: i64) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp_micros(t).ok_or(StoreError::Corrupt)
 }
 async fn source(tx: &mut Tx<'_>, id: &Id, origin: Origin) -> Result<()> {
+    if synthetic_provider(id) != (origin == Origin::Synthetic) {
+        return Err(StoreError::Unavailable);
+    }
     sqlx::query("INSERT INTO sources(id,origin) VALUES(?,?) ON CONFLICT(id) DO NOTHING")
         .bind(id.as_str())
         .bind(origin_str(origin))
@@ -233,7 +252,7 @@ impl Store {
     ) -> Result<()> {
         // Provider alias metadata has no exact series scope here. Keep closed
         // until real adapter mappings can be installed under a reviewed grant.
-        if origin != Origin::Synthetic {
+        if origin != Origin::Synthetic || !synthetic_provider(provider) {
             return Err(StoreError::Unavailable);
         }
         let mut tx = self.writer.begin().await?;
@@ -252,6 +271,9 @@ impl Store {
         alias: &Id,
         at: DateTime<Utc>,
     ) -> Result<Option<ZoneId>> {
+        if !synthetic_provider(provider) {
+            return Ok(None);
+        }
         let id:Option<String>=sqlx::query_scalar("SELECT zone FROM zone_mappings WHERE provider=? AND alias=? AND valid_from<=? AND valid_until>? AND provider IN (SELECT id FROM sources WHERE origin='synthetic')")
             .bind(provider.as_str()).bind(alias.as_str()).bind(at.timestamp()).bind(at.timestamp()).fetch_optional(&self.readers).await?;
         Ok(id.map(ZoneId::new).transpose()?)
@@ -280,7 +302,8 @@ impl Store {
     /// Check every planned upstream series before a network request. This is
     /// also required for empty fetches. Ingestion and retention are separate.
     pub fn authorize_fetch(&self, provider: &Id, planned: &[SeriesKey]) -> Result<()> {
-        if planned.is_empty()
+        if synthetic_provider(provider)
+            || planned.is_empty()
             || planned.iter().any(|key| {
                 &key.provider != provider
                     || !self.provider_permitted(key, Operation::Ingest)
@@ -299,7 +322,7 @@ impl Store {
         checkpoint: &Checkpoint,
         observations: &[Observation],
     ) -> Result<usize> {
-        if checkpoint.origin != Origin::Synthetic {
+        if checkpoint.origin != Origin::Synthetic || !synthetic_provider(&checkpoint.provider) {
             return Err(StoreError::Unavailable);
         }
         self.ingest_batch(checkpoint, observations, None).await
@@ -349,8 +372,12 @@ impl Store {
             }
             inserted += usize::from(insert(&mut tx, o).await?);
         }
+        let stream = match planned {
+            Some(keys) => planned_stream(&checkpoint.stream, keys),
+            None => checkpoint.stream.as_str().to_owned(),
+        };
         sqlx::query("INSERT INTO ingest_state(provider,stream,through_s) VALUES(?,?,?) ON CONFLICT(provider,stream) DO UPDATE SET through_s=MAX(through_s,excluded.through_s)")
-            .bind(checkpoint.provider.as_str()).bind(checkpoint.stream.as_str()).bind(checkpoint.through.timestamp()).execute(&mut *tx).await?;
+            .bind(checkpoint.provider.as_str()).bind(stream).bind(checkpoint.through.timestamp()).execute(&mut *tx).await?;
         if let Some(keys) = planned {
             self.authorize_fetch(&checkpoint.provider, keys)?;
         }
@@ -358,6 +385,9 @@ impl Store {
         Ok(inserted)
     }
     pub async fn checkpoint(&self, provider: &Id, stream: &Id) -> Result<Option<DateTime<Utc>>> {
+        if !synthetic_provider(provider) {
+            return Ok(None);
+        }
         sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='synthetic')")
             .bind(provider.as_str())
             .bind(stream.as_str())
@@ -376,7 +406,7 @@ impl Store {
     ) -> Result<Option<DateTime<Utc>>> {
         self.authorize_fetch(provider, planned)?;
         let result = sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='provider')")
-            .bind(provider.as_str()).bind(stream.as_str()).fetch_optional(&self.readers).await?
+            .bind(provider.as_str()).bind(planned_stream(stream, planned)).fetch_optional(&self.readers).await?
             .map(utc_s).transpose()?;
         self.authorize_fetch(provider, planned)?;
         Ok(result)
@@ -397,7 +427,8 @@ impl Store {
     ) -> Result<Option<StoredObservation>> {
         // All browser/API-readable raw values require display AND export.
         // Leave denied rows indistinguishable from absent rows.
-        let provider_allowed = self.provider_read_credit(key).is_some();
+        let synthetic_allowed = synthetic_provider(&key.provider);
+        let provider_allowed = !synthetic_allowed && self.provider_read_credit(key).is_some();
         let now = Utc::now();
         let known_us = as_of.unwrap_or(now).min(now).timestamp_micros();
         let delivery = at.timestamp();
@@ -407,14 +438,14 @@ impl Store {
             "SELECT o.*, s.origin FROM observations o
              JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
              WHERE o.series_id=? AND o.start_s>? AND o.start_s<=? AND o.end_s>?
-               AND (s.origin='synthetic' OR ?)
+               AND ((s.origin='synthetic' AND ?) OR (s.origin='provider' AND ?))
                AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
              ORDER BY o.source_revision DESC, o.published_us DESC, o.seen_us DESC, o.local_revision DESC
              LIMIT 1",
         )
         .bind(key.db_id())
         .bind(delivery - i64::from(key.resolution_seconds.get()))
-        .bind(delivery).bind(delivery).bind(provider_allowed).bind(known_us).bind(known_us)
+        .bind(delivery).bind(delivery).bind(synthetic_allowed).bind(provider_allowed).bind(known_us).bind(known_us)
         .fetch_optional(&self.readers).await?;
         let Some(r) = row else { return Ok(None) };
         let credit = if r.try_get::<&str, _>("origin")? == "provider" {
