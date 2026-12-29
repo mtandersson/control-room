@@ -2,9 +2,10 @@ export const ZONE_IDS = ['SE3', 'SE4', 'DK2'] as const;
 export type ZoneId = (typeof ZONE_IDS)[number];
 export const isZoneId = (value: string | null): value is ZoneId => ZONE_IDS.some(id => id === value);
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
-export type Zone = { id: string; label: string; longitude: number; latitude: number; price: Reading };
+export type Zone = { id: string; label: string; longitude: number; latitude: number; demo_price_available?: boolean; price: Reading };
 export type Border = { id: string; a: string; b: string; flow: Reading };
 export type Snapshot = { mode: 'demo'; at: string; zones: Zone[]; borders: Border[] };
+export type MapSnapshot = {zones:(Omit<Zone,'price'>&{price?:Reading})[];borders:Border[]};
 export type Series = { mode: 'demo'; series_id: string; points: Reading[] };
 export const QUARTER = 15 * 60 * 1000;
 export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
@@ -73,11 +74,11 @@ export function rangeFor(at: string, range: 'two-days' | 'week'): [string, strin
   return range === 'two-days' ? [iso(dayStart(ms)), iso(dayStart(ms, 2))] : [iso(dayStart(ms, -5)), iso(dayStart(ms, 1))];
 }
 export const historyLimit = (latest: string) => Date.parse(latest) - 6 * 24 * 3600000;
-export function parseSelection(search: string, latest: string): {zone: ZoneId; at: string} {
+export function parseSelection(search: string, latest: string, allowed: (value:string|null)=>boolean = isZoneId): {zone: string; at: string} {
   const params = new URLSearchParams(search);
   const zone = params.get('zone');
   const parsed = Date.parse(params.get('at') ?? '');
-  return { zone: isZoneId(zone) ? zone : 'SE4', at: Number.isFinite(parsed) && parsed >= historyLimit(latest) && parsed <= Date.parse(latest) ? iso(Math.floor(parsed / QUARTER) * QUARTER) : iso(Date.parse(latest)) };
+  return { zone: zone!==null&&allowed(zone) ? zone : 'SE4', at: Number.isFinite(parsed) && parsed >= historyLimit(latest) && parsed <= Date.parse(latest) ? iso(Math.floor(parsed / QUARTER) * QUARTER) : iso(Date.parse(latest)) };
 }
 export async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
   const query = new URLSearchParams(params);

@@ -37,7 +37,7 @@ async function until(expression) {
 async function navigate(url, status) {
   requests.length=0; responses.length=0;
   await call('Page.navigate',{url:url.href});
-  await until(`document.querySelector('.context-label')?.textContent.includes(${JSON.stringify(status)}) && document.querySelectorAll('.zone-marker').length===3 && document.querySelectorAll('.flow-marker').length===2`);
+  await until(`document.querySelector('.context-label')?.textContent.includes(${JSON.stringify(status)}) && document.querySelector('[data-zone=SE4]')!==null`);
   await new Promise(resolve=>setTimeout(resolve,1200));
   assert.ok(requests.every(value => !/^https?:/.test(value) || new URL(value).origin===url.origin),'No external HTTP assets');
   return responses.filter(response=>new URL(response.url).pathname==='/assets/basemap.pmtiles');

@@ -21,13 +21,13 @@ try {
  await call('Network.setCacheDisabled',{cacheDisabled:true});
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
  await call('Page.navigate',{url:app.href});
- await until(`document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelectorAll('.zone-marker').length===3 && document.querySelector('.chart svg')!==null`);
+ await until(`document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelector('[data-zone=SE4]')!==null && document.querySelector('.chart svg')!==null`);
  const startup={snapshot:count('/api/v1/snapshot'),series:count('/api/v1/series')};
  const originalChart=await evaluate(`document.querySelector('.chart svg').outerHTML`);
  const originalTime=await evaluate(`Number(document.querySelector('input[type=range]').value)`);
  requests.length=0;
  const elapsed=await evaluate(`(async()=>{const input=document.querySelector('input[type=range]');const value=Number(input.value);const start=performance.now();for(let i=1;i<=24;i++){input.value=String(value-i*900000);input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,20));}return performance.now()-start;})()`);
- await until(`document.querySelectorAll('.zone-marker').length===3 && !document.body.textContent.includes('Loading selected interval') && !document.body.textContent.includes('Loading price series')`);
+ await until(`document.querySelector('[data-zone=SE4]')!==null && !document.body.textContent.includes('Loading selected interval') && !document.body.textContent.includes('Loading price series')`);
  await new Promise(r=>setTimeout(r,250));
  const scrub={snapshot:count('/api/v1/snapshot'),series:count('/api/v1/series'),elapsedMs:Math.round(elapsed)};
  console.log(JSON.stringify({baseline,startup,scrub}));
