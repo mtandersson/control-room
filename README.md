@@ -2,7 +2,7 @@
 
 A planned European electricity dashboard with interactive bidding-zone maps, cross-border physical power flows, wholesale electricity prices and historical exploration.
 
-The aim is the clarity of a grid control room, with a modern, responsive interface and transparent data provenance. This is an independent project, not affiliated with any transmission system operator.
+The aim is the clarity of a grid control room, with a modern, responsive interface and transparent data provenance. This is an independent project, not affiliated with any transmission system operator. It is for information and analysis only, not for operational grid control, safety-critical functions, or time-critical decisions.
 
 ## Goals
 
