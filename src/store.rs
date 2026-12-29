@@ -294,7 +294,8 @@ pub(crate) async fn expected_schema(version: i64) -> Result<SchemaSignature> {
     if !matches!(version, 1 | 2) {
         return Err(StoreError::Schema(version));
     }
-    let mut reference = SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
+    let mut reference =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
     sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
     if version == 2 {
         sqlx::raw_sql(MIGRATION_V2).execute(&mut reference).await?;
@@ -310,7 +311,9 @@ pub(crate) async fn validate_schema_against(
     connection: &mut SqliteConnection,
     expected: &SchemaSignature,
 ) -> Result<()> {
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut *connection).await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
     if version != expected.version {
         return Err(StoreError::Schema(version));
     }
@@ -321,9 +324,13 @@ pub(crate) async fn validate_schema_against(
 }
 
 pub(crate) async fn validate_known_schema(
-    connection: &mut SqliteConnection, expected_v1: &SchemaSignature, expected_v2: &SchemaSignature,
+    connection: &mut SqliteConnection,
+    expected_v1: &SchemaSignature,
+    expected_v2: &SchemaSignature,
 ) -> Result<i64> {
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut *connection).await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
     let expected = match version {
         1 => expected_v1,
         2 => expected_v2,
@@ -1152,12 +1159,19 @@ async fn insert_documented_gap(tx: &mut Tx<'_>, key: &SeriesKey, gap: Documented
         .bind(key.db_id()).bind(gap.interval().start().timestamp()).bind(gap.interval().end().timestamp())
         .bind(notice.id()).bind(notice.evidence_url()).bind(notice.reviewed_on()).bind(Utc::now().timestamp_micros())
         .execute(&mut **tx).await?;
-    let existing = sqlx::query("SELECT evidence_url,reviewed_on,recorded_us FROM documented_gaps
-        WHERE series_id=? AND start_s=? AND end_s=? AND notice_id=?")
-        .bind(key.db_id()).bind(gap.interval().start().timestamp()).bind(gap.interval().end().timestamp())
-        .bind(notice.id()).fetch_one(&mut **tx).await?;
-    if existing.try_get::<&str,_>("evidence_url")? != notice.evidence_url()
-        || existing.try_get::<&str,_>("reviewed_on")? != notice.reviewed_on() {
+    let existing = sqlx::query(
+        "SELECT evidence_url,reviewed_on,recorded_us FROM documented_gaps
+        WHERE series_id=? AND start_s=? AND end_s=? AND notice_id=?",
+    )
+    .bind(key.db_id())
+    .bind(gap.interval().start().timestamp())
+    .bind(gap.interval().end().timestamp())
+    .bind(notice.id())
+    .fetch_one(&mut **tx)
+    .await?;
+    if existing.try_get::<&str, _>("evidence_url")? != notice.evidence_url()
+        || existing.try_get::<&str, _>("reviewed_on")? != notice.reviewed_on()
+    {
         return Err(StoreError::Corrupt);
     }
     utc_us(existing.try_get("recorded_us")?)?;
@@ -1291,7 +1305,9 @@ mod pool_audit_tests {
             .execute(&mut valid)
             .await
             .unwrap();
-        validate_schema_against(&mut valid, &expected).await.unwrap();
+        validate_schema_against(&mut valid, &expected)
+            .await
+            .unwrap();
         valid.close().await.unwrap();
         let writer = writer_pool_options(expected)
             .acquire_timeout(Duration::from_secs(1))
