@@ -171,3 +171,76 @@ rights. Keep provider implementations independent from public release gates.
    appropriately restricted private instances, not as the public default.
    Future predictions need a separate model/source entitlement, issue time,
    uncertainty and evaluation ticket.
+
+## Supplemental national-source investigation
+
+Checked 29 December 2026 after the initial decision, using the operators' own
+published terms. **No new live price provider is cleared for automatic
+publication.** The source below materially improves the prospects of a Swedish
+*historical* view; it does not solve live Swedish prices.
+
+### Svenska kraftnät: an explicitly licensed but stale archive
+
+The [actual day-ahead price resource](https://data.svk.se/dataset/market_data_day_ahead_area_prices/resource/cf392ef3-7345-4e98-970e-83088c185570)
+identifies Sweden and neighbouring countries, includes both a dataset and a
+resource-level CC BY 4.0 licence, identifies Svenska kraftnät as copyright
+holder and says to credit its business units. The [portal's terms](https://data.svk.se/about)
+specifically name day-ahead prices as available information, and permit copying,
+sharing, modification and commercial use with appropriate attribution, including
+charts, applications and automated retrieval. They explicitly prohibit operational decision-making or operations, electricity
+network/system operation, and safety- or time-critical functions. This is stronger evidence than an unrelated aggregator's
+licence statement. Credit `Source: Svenska kraftnät (data.svk.se)` and retain
+licence and modification notices for any approved use.
+
+However, the resource copyright notice also reserves rights to the respective
+holders of the data. A reservation of residual rights is not by itself a
+revocation of the explicit CC BY licence; the remaining question is whether Svk
+has authority over all underlying market prices for the intended onward use.
+Its [explanation of the original Control Room](https://www.svk.se/press-och-nyheter/nyheter/allmanna-nyheter/2026/varfor-ar-det-sa-mycket-strul-med-kontrollrummet-sidan/)
+says Statnett compiles external European flow and price data for that website.
+That description does not establish the upstream rights chain for this separate
+CKAN resource. Before enabling public display or machine-readable UI transport,
+confirm that the resource's grant reaches the individual market values and their
+repeated delivery to browser clients, as opposed to just Svk's catalogue or
+metadata. Do not fetch the original Control Room presentation endpoints as a
+workaround. Retain the default denial until reviewed.
+
+**Actual access evidence:** anonymous CKAN request
+`https://data.svk.se/api/3/action/datastore_search?resource_id=cf392ef3-7345-4e98-970e-83088c185570&limit=1`
+returned HTTP 200, `success: true`, and a total of 1,196,959 rows; the schema
+has `start_time_sweden`, `start_time_utc`, `bidding_zone`, `price` (numeric) and
+`price_unit`. The first returned sample (not the proven minimum) was SE2,
+2020-11-03 13:00 UTC. Adding `sort=start_time_utc%20desc` also returned HTTP 200,
+with latest record 2026-07-01 21:45 UTC (NO3, 23:45 local Sweden, `EUR-MWh`).
+The grouped per-zone min/max SQL endpoint returned HTTP 400; full per-zone
+coverage was not proven. The resource officially warns that updates ceased on
+1 July 2026 and some time/zone data may be absent, consistent with the maximum
+observed record. The metadata's October modification date does not imply new
+price delivery intervals. No individual prices were retained in this report.
+
+**Decision:** conditional candidate for historic charts/API *only* after rights
+review, with explicit archive cut-off, unavailable-time/zone rendering and
+coverage validation. Not current or next-day data, not a basis for a real-time
+price map. An eventual adapter can reuse the CKAN infrastructure and normalized
+price types; determine native delivery resolution from actual time/series data
+rather than assuming PT15M for earlier hourly periods. Do not claim coverage
+back to the metadata's 2020-01-01 start until verified.
+
+### Other authoritative national alternatives
+
+| Source | Evidence and consequence |
+|---|---|
+| Czech Republic, [OTE DAM](https://www.ote-cr.cz/en/short-term-markets/electricity/day-ahead-market) | Official day-ahead XLSX downloads exist, but [OTE terms](https://www.ote-cr.cz/en/documentation/term-of-use) forbid copying/reproduction without consent. NO public data feed. |
+| Poland, [TGE GPI](https://gpi.tge.pl/en/informacje/zastrzezenia-prawne) | Public exchange platform terms permit only personal non-commercial use; not a redistribution grant. [PSE RCE](https://www.pse.pl/oire/rce-rynkowa-cena-energii-elektrycznej) is a settlement-related market price/index, not demonstrated to be the original day-ahead clearing series. NO substitution. |
+| Belgium, [Elia data catalogue](https://opendata.elia.be/explore/dataset/ods204/map/) | Day-ahead-price search identifies AMT Moment (`ods204`), an indication that price exceeds a threshold, not the original market prices. Other open data concern balancing. NO matching source found. |
+| Great Britain, [Elexon public APIs](https://developer.data.elexon.co.uk/) | The API is documented as public, without key. Its [Market Index Definition](https://www.elexon.co.uk/bsc/article/market-index-definition-statement-review-2025/) defines a weighted short-term index and excludes the day-ahead auction product (zero weighting). NO matching clearing-price source; the index should only appear as a separately named metric if needed and licensed. |
+| Netherlands, [TenneT API catalogue](https://developer.tennet.eu/specs/) | Reconciliation, balancing and reserve prices are described; no public original day-ahead clearing-price grant was identified. NO activation. |
+| Estonia/Baltic region, [Elering FAQ](https://www.elering.ee/en/faq), [exchange price display](https://estfeed.elering.ee/exchange-prices) | The operator identifies Nord Pool as the price source rather than claiming ownership. Its display can include VAT, so it is not automatically equivalent to wholesale prices. No onward price-series grant established. |
+| Hungary, [HUPX website terms](https://hupx.hu/terms-and-conditions-use-hupx-ltds-website) | Express prior consent required for redistribution; free internal calculation permission is separate. Its [data-service terms v4.1](https://labs.hupx.hu/about_us/general_terms), effective 21 January 2027, distinguish limited non-reconstructable chart/selected values from a vendor licence permitting historic downloads and redistribution. Not an open no-cost public API grant. NO default. |
+
+These are evidence of restrictions or metric mismatches for the checked
+sources, not a claim that no other lawful sources exist. OMIE remains the
+strongest direct exchange-owner candidate for live Iberian prices, subject to
+its conservative original-content-use gate. Keep all actual providers disabled
+until suitable operation-specific entitlement is reviewed, including browser
+JSON transport (it can expose data just as an export can).
