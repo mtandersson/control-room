@@ -101,14 +101,15 @@
     const width=container.clientWidth,height=container.clientHeight;
     const mapRect=container.getBoundingClientRect();
     const occupied:LabelCandidate[]=[];
-    for(const [i,marker] of markers.entries()) {
-      const rect=marker.getElement().getBoundingClientRect();
-      if(rect.width&&rect.height)occupied.push({id:`energy-${i}`,x:rect.left-mapRect.left+rect.width/2,y:rect.top-mapRect.top+rect.height/2,width:rect.width,height:rect.height,priority:1});
+    function reserve(element:Element,id:string) {
+      const rect=element.getBoundingClientRect();
+      if(rect.width&&rect.height)occupied.push({id,x:rect.left-mapRect.left+rect.width/2,y:rect.top-mapRect.top+rect.height/2,width:rect.width,height:rect.height,priority:1});
     }
-    // Keep decorative geography clear of controls, legend and attribution.
-    occupied.push({id:'navigation',x:80,y:38,width:160,height:76,priority:1},
-      {id:'zoom',x:width-21,y:44,width:42,height:88,priority:1},
-      {id:'credits',x:width/2,y:height-28,width,height:56,priority:1});
+    for(const [i,marker] of markers.entries())reserve(marker.getElement(),`energy-${i}`);
+    // Reserve actual occupied screen rectangles instead of estimating mobile,
+    // localized or expanded attribution controls.
+    const controls=container.parentElement?.querySelectorAll('.map-buttons,.context-label,.map-reference,.maplibregl-ctrl-top-right,.maplibregl-ctrl-attrib');
+    controls?.forEach((element,i)=>reserve(element,`control-${i}`));
     const segments:ScreenSegment[]=[];
     if(view.withFlow) {
       const byId=new Map((view.data?.zones??[]).map(zone=>[zone.id,zone]));
@@ -126,7 +127,8 @@
     for(const place of places) {
       const p=currentMap.project([place.longitude,place.latitude]);
       const text=place.kind==='country'?place.name.toUpperCase():place.name;
-      const labelWidth=Math.min(172,Math.ceil(measurement.measureText(text).width)+18);
+      const letterSpacing=place.kind==='country'?[...text].length*11*0.065:0;
+      const labelWidth=Math.min(172,Math.ceil(measurement.measureText(text).width+letterSpacing)+18);
       const candidate={id:place.id,x:p.x,y:p.y,width:labelWidth,height:19,priority:place.priority};
       if(!segments.some(segment=>labelCrossesFlow(candidate,segment)))candidates.push(candidate);
     }

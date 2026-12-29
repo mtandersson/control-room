@@ -43,8 +43,8 @@ export function majorPlaces(features:PlaceFeature[],zoom:number):PlaceLabel[] {
 export type ScreenSegment={ax:number;ay:number;bx:number;by:number};
 /** Conservative rectangle/segment intersection including line/arrow padding. */
 export function labelCrossesFlow(box:LabelCandidate,line:ScreenSegment):boolean {
-  const xMin=box.x-box.width/2-7,xMax=box.x+box.width/2+7;
-  const yMin=box.y-box.height/2-7,yMax=box.y+box.height/2+7;
+  const xMin=box.x-box.width/2-10,xMax=box.x+box.width/2+10;
+  const yMin=box.y-box.height/2-10,yMax=box.y+box.height/2+10;
   let low=0,high=1;
   for(const [a,b,min,max] of [[line.ax,line.bx,xMin,xMax],[line.ay,line.by,yMin,yMax]]) {
     const d=b-a;
