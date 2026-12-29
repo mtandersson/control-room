@@ -14,6 +14,14 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 
 **Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 100 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
 
+## Preview
+
+![Default European bidding-zone map and SE4 price chart, clearly labelled synthetic demo](docs/images/demo-europe.webp)
+
+*Default dashboard with generated example flows and prices, not actual market data. Optional local geographic context and rights-gated historical observations are configured separately as described below. Approximate zone geometry: [Electricity Spot](https://electricity-spot.com/data#the-boundaries-and-why-they-exist) and [Natural Earth](https://www.naturalearthdata.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); styled, coloured and annotated for this application.*
+
+[Reproduce this preview](docs/preview.md).
+
 ## Run the synthetic demo
 
 Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned development environment with `nix develop`.
