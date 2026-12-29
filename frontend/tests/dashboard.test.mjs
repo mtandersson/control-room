@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue } from '../src/dashboard/model.ts';
+import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue, formatDay, formatInstant, formatClockRange, period, chartTick } from '../src/dashboard/model.ts';
 
 const reading = (value, start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z') => ({value,start,end,unit:'EUR/MWh',quality:value===null?'missing':'synthetic',source:'synthetic'});
 test('canonical directions, zero vs missing and price palette', () => {
@@ -118,4 +118,15 @@ test('history accepts exact native points and documented gaps, rejects mismatche
  const snapshot={mode:'persisted',at:from,as_of,readings:[{series:descriptor,reading:gap,last_known:null}]};assert.equal(acceptedSnapshot(snapshot,from,as_of).readings.length,1);
  assert.throws(()=>acceptedSnapshot({...snapshot,mode:'demo'},from,as_of));assert.throws(()=>acceptedSnapshot({...snapshot,at:to},to,as_of));
  assert.equal(usableCoverage({mode:'persisted',as_of,series:[]}).length,0);
+});
+
+test('display periods have one clock per endpoint and preserve timezone, midnight and repeated DST hours',()=>{
+ const start='2026-01-15T12:00Z',end='2026-01-15T12:15Z';
+ assert.equal(formatDay(start),'15 Jan 2026');
+ assert.equal(formatInstant(start),'15 Jan 2026, 13:00 GMT+1');
+ assert.equal(formatClockRange(start,end),'13:00 GMT+1 – 13:15 GMT+1');
+ assert.equal(period({start,end}),'15 Jan 2026 · 13:00 GMT+1 – 13:15 GMT+1');
+ assert.equal(period({start:'2026-01-15T22:45Z',end:'2026-01-15T23:00Z'}),'15 Jan 2026 · 23:45 GMT+1 – 16 Jan 2026, 00:00 GMT+1');
+ assert.equal(period({start:'2026-10-25T00:45Z',end:'2026-10-25T01:00Z'}),'25 Oct 2026 · 02:45 GMT+2 – 02:00 GMT+1');
+ assert.equal(chartTick(Date.parse(start)), '15 Jan\n13:00 GMT+1');
 });

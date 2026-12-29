@@ -11,17 +11,20 @@ export const QUARTER = 15 * 60 * 1000;
 export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
 const nordicZone = 'Europe/Stockholm';
 const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 });
-const dates = new Intl.DateTimeFormat('en-GB', {
-  timeZone: nordicZone, dateStyle: 'medium', timeStyle: 'short',
-});
+const days = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, dateStyle:'medium'});
+const chartDays = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, day:'numeric', month:'short'});
 const times = new Intl.DateTimeFormat('en-GB', {
   timeZone: nordicZone, hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
 });
 export const iso = (ms: number) => new Date(ms).toISOString();
 export const formatValue = (n: number | null | undefined) => n == null ? 'Unavailable' : numbers.format(n);
-export const formatDate = (at: string) => dates.format(Date.parse(at));
 export const formatTime = (at: string) => times.format(Date.parse(at));
-export const period = (r: Reading) => `${formatDate(r.start)} · ${formatTime(r.start)}–${formatTime(r.end)}`;
+export const formatDay = (at:string) => days.format(Date.parse(at));
+export const formatInstant = (at:string) => `${formatDay(at)}, ${formatTime(at)}`;
+export const formatClockRange = (start:string,end:string) =>
+  `${formatTime(start)} – ${formatDay(start)===formatDay(end)?formatTime(end):formatInstant(end)}`;
+export const period = (r: Pick<Reading,'start'|'end'>) => `${formatDay(r.start)} · ${formatClockRange(r.start,r.end)}`;
+export const chartTick = (ms:number) => `${chartDays.format(ms)}\n${formatTime(iso(ms))}`;
 export const direction = (border: Border) => border.flow.value == null ? 'Unavailable' : border.flow.value === 0 ? 'No net flow' : border.flow.value >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`;
 export const flowWidth = (value: number | null) => value === null ? 1 : value === 0 ? 2 : Math.max(2, Math.min(12, 2 + Math.abs(value) / 300));
 export function priceColor(value: number | null | undefined): string {

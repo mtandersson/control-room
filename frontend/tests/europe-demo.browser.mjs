@@ -18,6 +18,9 @@ try {
  await call('Emulation.setDeviceMetricsOverride',{width:1680,height:1360,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:app.href});
  await until(`document.querySelector('[data-zone=SE4]')!==null && document.querySelectorAll('#zones-title').length===1 && document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelectorAll('.zones-panel table tbody tr').length>=206`);
  const overview=await evaluate(`({zones:document.querySelector('#zones-title').closest('section').querySelectorAll('tbody tr').length,flows:document.querySelector('#all-flows-title').closest('section').querySelectorAll('tbody tr').length,zoneLabels:document.querySelectorAll('.zone-marker').length,flowLabels:document.querySelectorAll('.flow-marker').length,priceOptions:document.querySelector('#zone-select optgroup').querySelectorAll('option').length})`);
+
+ assert.equal(await evaluate(`document.querySelector('.time-card strong').textContent`),'15 Jan 2026');
+ assert.equal(await evaluate(`document.querySelector('.time-card span').textContent`),'13:00 GMT+1 – 13:15 GMT+1');
  assert.equal(overview.zones,53);assert.equal(overview.flows,100);assert.equal(overview.priceOptions,50);assert.ok(overview.zoneLabels>0&&overview.zoneLabels<=8);assert.ok(overview.flowLabels<=5);
  await new Promise(r=>setTimeout(r,500));
  if(process.argv[4]){const screenshot=await call('Page.captureScreenshot',{format:'png'});await writeFile(process.argv[4],Buffer.from(screenshot.data,'base64'));}
