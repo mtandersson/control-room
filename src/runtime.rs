@@ -4,6 +4,7 @@ use crate::{basemap::Basemap, history, http, rights::physical_flow_public_regist
 use axum::Router;
 use std::{
     ffi::{OsStr, OsString},
+    fmt,
     path::PathBuf,
 };
 use thiserror::Error;
@@ -11,7 +12,7 @@ use thiserror::Error;
 const OPT_IN: &str = "CONTROL_ROOM_ENABLE_PUBLIC_FLOWS";
 const DATABASE: &str = "CONTROL_ROOM_PERSISTED_DB";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum ReadMode {
     Demo,
     /// Operator explicitly selects a local SQLite database. Only the exact
@@ -19,6 +20,19 @@ pub enum ReadMode {
     PublicFlowHistory {
         database: PathBuf,
     },
+}
+
+// Keep diagnostics useful without exposing local filesystem layout. The
+// configured path remains available to the server's explicitly opted-in code.
+impl fmt::Debug for ReadMode {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Demo => out.write_str("Demo"),
+            Self::PublicFlowHistory { .. } => out
+                .debug_struct("PublicFlowHistory")
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 #[derive(Debug, Error)]

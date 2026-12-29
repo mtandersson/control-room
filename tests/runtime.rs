@@ -12,6 +12,32 @@ use tempfile::tempdir;
 use tower::ServiceExt;
 
 #[test]
+fn read_configuration_debug_does_not_expose_local_path() {
+    let private = "/example/private-config-sentinel/secret-file.sqlite";
+    let mode = ReadMode::from_values(Some("1".into()), Some(private.into())).unwrap();
+    assert!(
+        matches!(&mode,ReadMode::PublicFlowHistory {database} if database == std::path::Path::new(private))
+    );
+    for rendered in [
+        format!("{mode:?}"),
+        format!("{mode:#?}"),
+        format!("{:?}", Some(&mode)),
+    ] {
+        assert!(rendered.contains("PublicFlowHistory"));
+        assert!(!rendered.contains("private-config-sentinel"));
+        assert!(!rendered.contains("secret-file.sqlite"));
+        assert!(!rendered.contains(private));
+    }
+    assert_eq!(format!("{:?}", ReadMode::Demo), "Demo");
+    let bad = ReadMode::from_values(
+        Some("1".into()),
+        Some("private-config-sentinel/relative".into()),
+    )
+    .unwrap_err();
+    assert!(!format!("{bad:?} {bad}").contains("private-config-sentinel"));
+}
+
+#[test]
 fn explicit_paired_configuration_never_silently_exposes() {
     assert_eq!(ReadMode::from_values(None, None).unwrap(), ReadMode::Demo);
     let absolute = "/tmp/example.sqlite";
