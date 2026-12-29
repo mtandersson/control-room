@@ -42,7 +42,7 @@ impl Cadence {
     fn for_pilot(pilot: Pilot) -> Self {
         match pilot {
             Pilot::SvkSe3Se4 | Pilot::SvkDk2Se4 => Self {
-                interval: Duration::from_secs(86_400),
+                interval: Duration::from_secs(43_200),
                 timeout: Duration::from_secs(30),
                 retry_min: Duration::from_secs(3_600),
                 retry_cap: Duration::from_secs(86_400),
@@ -289,6 +289,30 @@ mod tests {
             assert!(w.interval().seconds() <= 86_400);
             assert_eq!(w.stream(), &pilot.stream(Purpose::Scheduled));
             assert_ne!(w.stream(), &pilot.stream(Purpose::OneOff));
+        }
+    }
+
+    #[test]
+    fn bounded_overlap_can_catch_up_and_keep_pace_with_each_native_horizon() {
+        let now = utc("2026-12-29T12:00:00Z");
+        for pilot in [Pilot::SvkSe3Se4, Pilot::SvkDk2Se4, Pilot::EnerginetDk2Se4] {
+            let cadence = Cadence::for_pilot(pilot);
+            let start = cadence.horizon(now) - TimeDelta::hours(24);
+            let planner = cadence.planner(pilot, start).unwrap();
+            let step = i64::from(pilot.key().resolution_seconds.get());
+            let forward_capacity =
+                i64::from(cadence.max_periods.get() - cadence.lookback_periods) * step;
+            assert!(forward_capacity > cadence.interval.as_secs() as i64);
+            let mut cursor = Some(start);
+            let elapsed = TimeDelta::from_std(cadence.interval).unwrap();
+            for tick in 0..=48 {
+                let horizon = cadence.horizon(now + elapsed * tick);
+                if let Some(window) = planner.next(cursor, horizon).unwrap() {
+                    cursor = Some(window.interval().end());
+                }
+            }
+            let horizon = cadence.horizon(now + elapsed * 48);
+            assert!(horizon - cursor.unwrap() < TimeDelta::seconds(step));
         }
     }
 
