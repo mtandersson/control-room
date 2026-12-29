@@ -53,7 +53,12 @@ control, not an expiration of CC BY 4.0). The default registry remains empty.
   both resource and dataset explicitly list CC BY 4.0; the named attribution
   text acknowledges Svk's business units. The dataset specifies 15-minute
   resolution and daily publication. Opt-in scope is exactly SE3–SE4 and
-  DK2–SE4; no absent sample is manufactured.
+  DK2–SE4; no absent sample is manufactured. The portal's [usage conditions](https://data.svk.se/about)
+  permit analysis, development and visualization but expressly exclude operational
+  decisions and grid operations, as well as time- or safety-critical functions.
+  Preserve the informational-only notice in each Svk public response. Its [API
+  guide](https://data.svk.se/blog/api_guide) encourages a retained local data
+  layer rather than upstream requests for each browser interaction.
 - Energinet [terms](https://www.energidataservice.dk/terms-and-conditions):
   published datasets generally use CC BY 4.0; specified price and gas data
   are excluded. [ElectricityProdex5MinRealtime](https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime)

@@ -28,7 +28,7 @@ const fn svk(scope: &'static str, permissions: Permissions) -> ReviewedGrant {
         permissions,
         audience: AudiencePolicy::Public,
         credit: Credit {
-            attribution: "Svenska kraftnät (Produced by Svk business units), Physical Power Flows, CC BY 4.0; normalized to canonical signed flow and UTC intervals.",
+            attribution: "Svenska kraftnät (Produced by Svk business units), Physical Power Flows, CC BY 4.0; normalized to canonical signed flow and UTC intervals. Information only; not for grid operation, safety-critical or time-critical decisions. See https://data.svk.se/about.",
             terms: CC_BY,
             source: SVK_EVIDENCE,
         },
