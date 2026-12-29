@@ -1,0 +1,193 @@
+# Release verification evidence (#13)
+
+This records a specific local baseline; it is not a production deployment
+or proof that all later changes, live providers or prices are ready.
+
+## Exact integrated baseline
+
+The independently reviewed baseline was main commit
+`f8d467ee29e867ca6e4c85d0676e2944cda2d4ce`, tree
+`0537af15df1bc66463d49cc4f48685f7e11b1522`. Its exact unmodified Dockerfile
+built a local test image with OCI revision label and image ID
+`sha256:c76585231767dfc4171a2be616cf2c503c23d6184b9dc797b7fd4b5de8ee2a37`
+(98,740,358 bytes uncompressed image size). No image was pushed or deployed.
+The build was capped at 2 CPU cores and 5 GiB per build container; that is
+not the runtime resource limit.
+
+- Actual context sentinel test and fresh empty named-volume double-mount
+  smoke passed: UID/GID 10001, data directory mode 0700, private 0600 probe.
+- Default network-disabled image: one non-root app process, no database, no
+  collection, embedded UI, 53 approximate zones, 50 available synthetic price
+  readings, 100 illustrative flow pairs, equal snapshot after SIGTERM/restart.
+- Invented V1/V2 fixture database (441 invented observations, no provider
+  measurements): rollback-journal read-only filesystem mount, V2 WAL directory
+  with SQLite read-only connection, 3 authorized pilot series, no-store
+  responses, 12 documented gaps in V2 versus unavailable V1 intervals, clean
+  restart and forced read-only process termination. Main-file checksums
+  unchanged. SQLite-aware restored V2 backup passed integrity and history reads.
+- Unrelated version-labelled database and invalid scheduled configuration
+  rejected without mutation or leaking the configured path. No actual
+  scheduled provider request was initiated.
+- 43 focused offline Rust tests passed for bounded windows, server Retry-After,
+  timeout/retry without advancing cursors, cancellation, rights, revision
+  knowledge time, V1/V2 migration, documented gaps and mock scheduler commit
+  sharing actual Store with history. A separate SQLite engine crash probe
+  verified uncommitted rollback and committed record survival.
+
+The later `writer_crash` regression in [Storage](storage.md) covers a genuine
+app Store writer transaction and online backup under the V3-capable source
+baseline `de2054319c467bd11fce3f48a2ed8a224f28a52f`. It does not silently
+extend the earlier image verification to V3 or later named-link adapters.
+
+## Local runtime measurements
+
+Three fresh containers from the same **f8d467e** image, default synthetic mode,
+network disabled, local HTTP inside the container. Medians on one development
+host with other workloads not controlled:
+
+| Measure | Observed median |
+| --- | ---: |
+| Docker run to readiness (including container startup) | 270 ms |
+| App process idle RSS | 4,836 KiB (~4.7 MiB) |
+| App idle CPU over each 10.1 s sample | no measurable tick (10 ms resolution) |
+| 100 sequential full synthetic snapshots, including shell probe overhead | 0.156 s (~641 requests/s) |
+| App CPU time for those 100 snapshots (coarse clock ticks) | 0.02 s |
+| App RSS after 100 snapshots | 5,136 KiB (~5.0 MiB) |
+| Thread count | 17 |
+
+Three fresh isolated, headless Chromium profiles (1440×1000, forced
+SwiftShader software WebGL, only loopback HTTP):
+
+| Measure | Observed median |
+| --- | ---: |
+| First contentful paint | 388 ms |
+| Map, price chart and data ready (includes CDP polling) | 761 ms |
+| One interval replay update | 173 ms |
+| JS heap used after replay | 16.09 MiB |
+
+Chrome process-group RSS sums were about 1 GiB across 11 processes, including
+the software renderer and shared mappings counted more than once. That is
+not proportional set size (PSS), application backend memory, or a hardware-GPU
+benchmark. These observations are not latency/throughput guarantees, load
+tests of provider ingestion, or a current live-market capacity estimate.
+
+## Locked dependency and licence inventory
+
+The **f8d467e** lock resolution and actual image were audited offline through
+existing tooling. This is a package inventory, not byte-level shipped-code
+attestation, a legal review or a choice among disjunctive licences.
+
+| Inventory | Count and coverage |
+| --- | --- |
+| Cargo.lock registry crates | 223; all declare licence metadata |
+| Linux x86_64 normal graph | 160 registry crates |
+| Additional Linux normal/build graph crates | 7 |
+| Other target/dev lock entries | 56 |
+| npm lock entries (all targets/build resolution) | 122; all declare licences; 91 dev-only |
+| Installed Debian runtime packages | 91; all have copyright notices in image; 78 structured Licence tags, 13 free-form notices |
+
+Cargo and npm declare primarily permissive licence expressions. The only Cargo
+lock declaration containing LGPL is `r-efi` with MIT/Apache/LGPL alternatives;
+it was outside the Linux normal/build graphs. Six older Cargo declarations use
+legacy slash conventions: preserve those declarations verbatim and review the
+underlying texts instead of reinterpreting them as SPDX. Debian includes GPL-
+family software; its package notices are separate from application dependencies.
+Counts do not establish redistribution compliance. npm's generated SBOM is
+CycloneDX 1.5; a manually assembled Cargo CycloneDX lock graph passed structural
+cross-reference checks but was not externally schema certified.
+
+The project has no selected code licence yet. Public visibility is not an
+open-source licence grant. Preserve and verify licence text and attribution
+obligations for distributed Rust/JS, Debian runtime packages, Electricity Spot
+geometry (CC BY 4.0), Natural Earth and optional OSM or PMTiles context under
+their separate conditions. Inventory does not replace third-party notice
+bundling, source-offer obligations, actual distribution review or data rights.
+
+### Reproduce a sanitized public inventory
+
+From the exact clean source checkout and identified local image, collect
+offline metadata privately (the raw Cargo JSON and tree can contain local
+paths, so **do not publish them**):
+
+~~~sh
+umask 077
+audit=$(mktemp -d)
+cargo metadata --format-version 1 --locked --offline >"$audit/cargo-raw.json"
+cargo tree --locked --offline --target x86_64-unknown-linux-gnu \
+  --edges normal --prefix none --format '{p}' >"$audit/linux-normal-raw.txt"
+cargo tree --locked --offline --target x86_64-unknown-linux-gnu \
+  --edges normal,build --prefix none --format '{p}' >"$audit/linux-build-raw.txt"
+(cd frontend && npm sbom --offline --package-lock-only \
+  --sbom-format=cyclonedx --sbom-type=application) >"$audit/npm-raw.cdx.json"
+~~~
+
+Derive public Cargo component records by joining registry packages from
+metadata to Cargo.lock on exact name/version/source. Retain only public name,
+version, registry identity, lock SHA-256 checksum, declared licence expression
+(or unstructured legacy licence label), and graph phase; do not copy manifest,
+target or workspace paths. Derive dependency edges by mapping metadata
+resolve-node IDs to name/version component references instead of exposing local
+package IDs. A Cargo PURL can be constructed from registry crate name/version,
+using a distinct application root. The following minimal deterministic
+inventory emits only public fields (the two graph files stay private):
+
+~~~sh
+python3 - "$audit" <<'PY'
+import json, pathlib, re, sys, tomllib
+a = pathlib.Path(sys.argv[1])
+m = json.loads((a / "cargo-raw.json").read_text())
+l = tomllib.loads(pathlib.Path("Cargo.lock").read_text())
+lock = {(p["name"], p["version"], p["source"]): p for p in l["package"] if "source" in p}
+def graph(name):
+    return set(re.findall(r"^(\S+) v(\S+)",
+                          (a / name).read_text(), re.M))
+normal = graph("linux-normal-raw.txt")
+build = graph("linux-build-raw.txt")
+rows = []
+for p in m["packages"]:
+    source = p.get("source")
+    if not source:
+        continue
+    # This baseline uses crates.io only; fail closed if a future checkout
+    # introduces a private registry/source requiring separate review.
+    assert source == "registry+https://github.com/rust-lang/crates.io-index"
+    name, version = p["name"], p["version"]
+    entry = lock[(name, version, source)]
+    key = (name, version)
+    rows.append(dict(name=name, version=version, source=source,
+                     checksum_sha256=entry["checksum"],
+                     declared_license=p.get("license"),
+                     phase="linux-normal" if key in normal else
+                           "linux-build" if key in build else "locked-other"))
+assert len(rows) == len(lock)
+rows.sort(key=lambda r: (r["name"], r["version"]))
+out = json.dumps(rows, indent=2, sort_keys=True) + "\n"
+assert not re.search(r"/(?:home|tmp|workspace|Users)/|file://|path\+file:", out)
+(a / "cargo-public-inventory.json").write_text(out)
+PY
+~~~
+
+For npm, retain public registry package identity, versions, integrity hashes,
+license and build/dev scope from the lock or generated SBOM. Strip any
+local-path metadata; run-specific serial number/time can be omitted from a
+deterministic comparison. Validate component references resolve, counts match
+the lock and no file URLs, private registries or credentials are present
+before sharing. Lock components include dev and other platforms; they are
+not a list of exactly the bytes embedded in a bundled runtime.
+
+For the Debian image use a temporary network-disabled container (the local
+tag must refer to the exact image being audited):
+
+~~~sh
+IMAGE=control-room:local
+docker run --rm --network none --entrypoint /bin/sh "$IMAGE" -ec \
+  'dpkg-query -W -f="\${binary:Package}\t\${Version}\t\${Architecture}\t\${Status}\n" |
+    grep "install ok installed$"'
+~~~
+
+For each package, read its copyright file under `/usr/share/doc` and record
+any `License:` summary lines. Mark free-form or missing notices explicitly;
+the tag summary is not a normalized SPDX expression or a substitute for
+reading the full copyright file. Delete raw metadata after review. Do not copy
+data directories, credentials, operator records, raw provider responses,
+machine-specific cache paths or local deployment config into an inventory.
