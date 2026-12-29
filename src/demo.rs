@@ -5,6 +5,8 @@ use serde::Serialize;
 pub(crate) const MODE: &str = "demo";
 pub(crate) const SOURCE: &str = "synthetic";
 pub(crate) const INTERVAL_SECONDS: i64 = 900;
+mod catalog;
+pub(crate) use catalog::{BORDERS, ZONES};
 
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct Zone {
@@ -12,28 +14,8 @@ pub(crate) struct Zone {
     pub label: &'static str,
     pub longitude: f64,
     pub latitude: f64,
+    pub demo_price_available: bool,
 }
-
-pub(crate) const ZONES: [Zone; 3] = [
-    Zone {
-        id: "SE3",
-        label: "Sweden SE3",
-        longitude: 15.6,
-        latitude: 59.0,
-    },
-    Zone {
-        id: "SE4",
-        label: "Sweden SE4",
-        longitude: 14.1,
-        latitude: 55.8,
-    },
-    Zone {
-        id: "DK2",
-        label: "Denmark DK2",
-        longitude: 12.0,
-        latitude: 55.5,
-    },
-];
 
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct Border {
@@ -41,19 +23,6 @@ pub(crate) struct Border {
     pub a: &'static str,
     pub b: &'static str,
 }
-
-pub(crate) const BORDERS: [Border; 2] = [
-    Border {
-        id: "DK2-SE4",
-        a: "DK2",
-        b: "SE4",
-    },
-    Border {
-        id: "SE3-SE4",
-        a: "SE3",
-        b: "SE4",
-    },
-];
 
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct Reading {
@@ -93,16 +62,26 @@ impl Metric {
         let slot = (start - demo_origin()).num_seconds() / INTERVAL_SECONDS;
         let (value, unit) = match self {
             Self::Price(index) => (
-                (0..192).contains(&slot).then(|| {
-                    // Includes negative, zero and positive prices.
-                    (((slot * 7 + index as i64 * 19) % 97) - 12) as f64
+                (ZONES[index].demo_price_available && (-6 * 96..192).contains(&slot)).then(|| {
+                    // Invented regional and daily patterns, not price-derived data. Preserve pilot samples.
+                    if index < 3 {
+                        ((slot * 7 + index as i64 * 19).rem_euclid(97) - 12) as f64
+                    } else {
+                        let regional = (index as i64 * 43).rem_euclid(141) - 20;
+                        let day = slot.div_euclid(96);
+                        let hour = slot.rem_euclid(96);
+                        let daily =
+                            25.0 * ((hour as f64 - 28.0) * std::f64::consts::TAU / 96.0).cos();
+                        let noise = (slot * 17 + index as i64 * 13 + day * 7).rem_euclid(19) - 9;
+                        (regional as f64 + daily + noise as f64).round()
+                    }
                 }),
                 "EUR/MWh",
             ),
             Self::PhysicalFlow(index) => (
-                (0..=144).contains(&slot).then(|| {
+                (-6 * 96..=144).contains(&slot).then(|| {
                     // Positive means canonical A -> B. Includes reversals and zero.
-                    (((slot + index as i64 * 6) % 17) - 8) as f64 * 125.0
+                    ((slot + index as i64 * 6).rem_euclid(17) - 8) as f64 * 125.0
                 }),
                 "MW",
             ),
