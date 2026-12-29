@@ -42,7 +42,7 @@ docker build -t control-room:demo .
 docker run --rm -p 127.0.0.1:8080:8080 control-room:demo
 ```
 
-The final image has one non-root executable and a writable `/data` directory for optional local storage. No database or credentials are necessary for the demo. See [demo API](docs/demo-api.md) for the routes actually served by default.
+Build from a clean source checkout. The build context includes only compile-time inputs; local databases, archives, credentials and nested environment files are excluded. Keep those files outside the checkout anyway. The final image has one non-root executable and a writable `/data` directory for optional local storage. No database or credentials are necessary for the demo. See [demo API](docs/demo-api.md) for the routes actually served by default.
 
 ### Optional local geographic context
 

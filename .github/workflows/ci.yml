@@ -39,5 +39,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/docker-context-smoke.sh
       - run: docker build -t control-room:ci .
       - run: bash scripts/container-smoke.sh control-room:ci
