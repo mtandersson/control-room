@@ -68,7 +68,7 @@ named-link targets; no grant makes those missing metadata fields available.
 The persisted history descriptor for a named link adds `geometry` with
 `kind: named_link`, `link_id`, canonical `a`/`b`, and `measurement_end`. Legacy
 descriptors remain unchanged. Named-link series may declare an expected delay
-up to 31 days; the original catalog's bound stays seven days. No named-link
+up to 31 days; the original catalog's bound stays seven days. Provider transports call `Store::authorize_import` before any upstream request: it requires a writer, compatible schema and exact current grants. Read-only checkpoint queries use `authorize_fetch` without a writer. No named-link
 provider grants, catalog entries, transport activation, or aggregation are
 added by this storage boundary.
 

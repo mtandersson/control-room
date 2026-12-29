@@ -268,6 +268,32 @@ async fn parallel_links_measurement_ends_products_and_pair_are_independent() {
     );
     drop(app);
     store.close().await;
+    let reader = Store::open_read_only_with_registry(&path, Registry::new(&GRANTS))
+        .await
+        .unwrap();
+    let named_key = &keys[1];
+    assert!(
+        reader
+            .authorize_fetch(&named_key.provider, std::slice::from_ref(named_key))
+            .is_ok()
+    );
+    assert!(matches!(
+        reader.authorize_import(&named_key.provider, std::slice::from_ref(named_key)),
+        Err(StoreError::ReadOnly)
+    ));
+    assert_eq!(
+        reader
+            .provider_checkpoint(
+                &named_key.provider,
+                &checkpoint().stream,
+                ProviderPurpose::Scheduled,
+                std::slice::from_ref(named_key)
+            )
+            .await
+            .unwrap(),
+        Some(interval().end())
+    );
+    reader.close().await;
 }
 
 #[tokio::test]
