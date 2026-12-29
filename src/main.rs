@@ -1,30 +1,81 @@
-use std::net::SocketAddr;
+use control_room::{
+    basemap::Basemap,
+    domain::Interval,
+    ingest::pilot::{ProviderBudget, ScheduledFlow},
+    rights::{Registry, physical_flow_ingest_registry, physical_flow_public_registry},
+    runtime::{Application, ReadMode, StartupError},
+    sources::pilot::{Pilot, PilotClient, Purpose},
+    store::Store,
+};
+use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
+
+const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if !args.is_empty() {
-        return import_once(&args).await;
+    match args.first().and_then(|s| s.to_str()) {
+        None if args.is_empty() => {
+            let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
+            let application = Application::build_with_basemap(&mode, Basemap::from_environment()).await.map_err(|error| error.to_string())?;
+            serve(application, Vec::new(), None).await
+        },
+        Some("import-flow") => import_once(&args).await,
+        Some("scheduled-flow") => scheduled(&args).await,
+        _ => Err(USAGE.into()),
     }
+}
+
+async fn serve(
+    application: Application,
+    jobs: Vec<ScheduledFlow>,
+    private_store: Option<Store>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let bind: SocketAddr = std::env::var("CONTROL_ROOM_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
         .parse()?;
-    let mode =
-        control_room::runtime::ReadMode::from_environment().map_err(|error| error.to_string())?;
-    let basemap = control_room::basemap::Basemap::from_environment();
-    let application = control_room::runtime::Application::build_with_basemap(&mode, basemap)
-        .await
-        .map_err(|error| error.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
         "Control Room ({}): http://{}",
         application.startup_label(),
         listener.local_addr()?
     );
+    if !jobs.is_empty() {
+        eprintln!(
+            "Scheduled flow import enabled for {} explicitly selected pilot(s); dashboard remains visibly synthetic.",
+            jobs.len()
+        );
+    }
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let (stop, receiver) = tokio::sync::watch::channel(false);
+    let mut tasks = Vec::new();
+    for job in jobs {
+        let slots = slots.clone();
+        let receiver = receiver.clone();
+        tasks.push(tokio::spawn(async move {
+            let reason = job.run(slots, receiver).await;
+            eprintln!("Scheduled flow runner stopped: {reason:?}");
+        }));
+    }
+    let signal_stop = stop.clone();
     let result = axum::serve(listener, application.router.clone())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = signal_stop.send(true);
+        })
         .await;
+    let _ = stop.send(true);
+    for task in tasks {
+        if task.await.is_err() {
+            eprintln!("Scheduled flow runner failed.");
+        }
+    }
+    // The application owns the store in public mode. Private mode retains
+    // ownership here because no persisted read routes were mounted.
     application.close().await;
+    if let Some(store) = private_store {
+        store.close().await;
+    }
     result?;
     Ok(())
 }
@@ -45,31 +96,35 @@ async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-/// Private operator command. No upstream values are printed or exposed to the web UI.
-async fn import_once(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    use control_room::{
-        domain::Interval,
-        rights::physical_flow_ingest_registry,
-        sources::pilot::{Pilot, PilotClient, Purpose},
-        store::Store,
-    };
-    const USAGE: &str = "usage: control-room import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4";
-    let [cmd, source, start, end, path] = args else {
-        return Err(USAGE.into());
-    };
-    if cmd != "import-flow" {
-        return Err(USAGE.into());
+fn pilot_list(input: &str) -> Result<Vec<Pilot>, &'static str> {
+    let mut pilots = Vec::new();
+    for name in input.split(',') {
+        let p = Pilot::from_id(name).ok_or(USAGE)?;
+        if pilots.contains(&p) {
+            return Err(USAGE);
+        }
+        pilots.push(p);
     }
+    Ok(pilots)
+}
+async fn open_store(path: &Path, registry: Registry<'static>) -> Result<Store, Box<dyn std::error::Error>> {
+    Store::open_with_registry(path, registry)
+        .await
+        .map_err(|_| "local flow database unavailable".into())
+}
+
+/// Private operator command. No upstream values are printed or exposed to the web UI.
+async fn import_once(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let [_, source, start, end, path] = args else {
+        return Err(USAGE.into());
+    };
     let pilot = source.to_str().and_then(Pilot::from_id).ok_or(USAGE)?;
     let interval = Interval::new(
         start.to_str().ok_or(USAGE)?.parse()?,
         end.to_str().ok_or(USAGE)?.parse()?,
     )?;
     pilot.validate_window(interval)?;
-    let store =
-        Store::open_with_registry(std::path::Path::new(path), physical_flow_ingest_registry())
-            .await
-            .map_err(|_| "local flow database unavailable")?;
+    let store = open_store(Path::new(path), physical_flow_ingest_registry()).await?;
     let changed = PilotClient::new()?
         .import(&store, pilot, Purpose::OneOff, interval)
         .await?;
@@ -78,11 +133,81 @@ async fn import_once(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The writer and opt-in reader must refer to the exact same configured path.
+/// Reject ambiguity before opening or creating any database.
+fn scheduled_registry(mode: &ReadMode, path: &Path) -> Result<Registry<'static>, StartupError> {
+    match mode {
+        ReadMode::Demo => Ok(physical_flow_ingest_registry()),
+        ReadMode::PublicFlowHistory { database } if path.is_absolute() && database == path => {
+            Ok(physical_flow_public_registry())
+        }
+        ReadMode::PublicFlowHistory { .. } => Err(StartupError::Configuration),
+    }
+}
+
+async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let [_, source, start, path] = args else {
+        return Err(USAGE.into());
+    };
+    let pilots = pilot_list(source.to_str().ok_or(USAGE)?)?;
+    let start = start.to_str().ok_or(USAGE)?.parse()?;
+    let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
+    let registry = scheduled_registry(&mode, Path::new(path)).map_err(|_| {
+        "scheduled database must exactly match the absolute public history path when public flows are enabled"
+    })?;
+    let store = open_store(Path::new(path), registry).await?;
+    let client = Arc::new(PilotClient::new()?);
+    // Two origins, three reviewed pilots. Explicitly share both Svk jobs'
+    // budget, and a distinct budget for Energinet.
+    let svk = Arc::new(ProviderBudget::new(Pilot::SvkSe3Se4));
+    let energinet = Arc::new(ProviderBudget::new(Pilot::EnerginetDk2Se4));
+    let mut jobs = Vec::new();
+    for pilot in pilots {
+        let budget = match pilot {
+            Pilot::SvkSe3Se4 | Pilot::SvkDk2Se4 => svk.clone(),
+            Pilot::EnerginetDk2Se4 => energinet.clone(),
+        };
+        // Finish validating every job before starting any I/O.
+        jobs.push(
+            ScheduledFlow::prepare(store.clone(), pilot, start, budget, client.clone()).await?,
+        );
+    }
+    let basemap = Basemap::from_environment();
+    let (application, private_store) = match mode {
+        ReadMode::Demo => (Application::build_with_basemap(&ReadMode::Demo, basemap).await?, Some(store)),
+        ReadMode::PublicFlowHistory { .. } => (Application::from_public_flow_store_with_basemap(store, basemap)?, None),
+    };
+    serve(application, jobs, private_store).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
-
+    #[test]
+    fn public_scheduler_requires_exact_same_absolute_store_and_explicit_flag() {
+        let path = Path::new("/data/flows.sqlite");
+        let mode = ReadMode::PublicFlowHistory { database: path.to_path_buf() };
+        assert!(scheduled_registry(&mode, path).is_ok());
+        assert!(scheduled_registry(&mode, Path::new("/data/other.sqlite")).is_err());
+        assert!(scheduled_registry(&mode, Path::new("flows.sqlite")).is_err());
+        assert!(scheduled_registry(&ReadMode::Demo, Path::new("flows.sqlite")).is_ok());
+    }
+    #[test]
+    fn only_explicit_distinct_fixed_sources_allowed() {
+        assert_eq!(
+            pilot_list("svk-se3-se4,energinet-dk2-se4").unwrap(),
+            vec![Pilot::SvkSe3Se4, Pilot::EnerginetDk2Se4]
+        );
+        for invalid in [
+            "",
+            "svk-se3-se4,svk-se3-se4",
+            "https://example.org",
+            "svk-se3-se4,",
+            "anything",
+        ] {
+            assert!(pilot_list(invalid).is_err());
+        }
+    }
     #[tokio::test]
     async fn invalid_import_windows_do_not_create_database() {
         let dir = tempfile::tempdir().unwrap();
