@@ -74,8 +74,9 @@ restricted or expired series returns the same generic 404, and denied catalog
 members disappear from snapshot results. Rights are evaluated again after
 database reads and immediately before response construction.
 
-Remaining work: real frontend selection,
-real source status and coverage, durable ingestion and retention policy,
+A separate [historical observations view](historical-frontend.md) is implemented
+for explicitly authorized capabilities. Remaining work: real source status
+and coverage, durable ingestion and retention policy,
 end-to-end tests with the opt-in transport and server, and any separate
 authenticated or derivative/export functionality. No live data are fetched or
 deployed by this module; tests use invented provider values and fake grants.
@@ -102,10 +103,12 @@ credentials are built into the image. Populate it before starting the server;
 do not run a separate writer concurrently. This mode selects only the reviewed
 three-series CC BY physical-flow public registry. A rights expiry still
 blocks the values and restricted metadata. It adds no automatic collection,
-price permissions, or authenticated audience. The main dashboard and its
-original routes remain visibly synthetic until an explicit, reviewed live
-frontend selection is provided. Missing/invalid configuration fails closed
-with a static startup message, not fallback to invented observations.
+price permissions, or authenticated audience. The default dashboard and its original routes remain visibly synthetic. When
+authorized capabilities are available, select **Historical observations** to
+open a separate read-only view of retained past physical flows. The historical
+view does not show live status or invented data; it keeps missing and denied
+observations unavailable. Missing/invalid configuration fails closed with a
+static startup message, not fallback to invented observations.
 
 The optional local PMTiles configuration remains independent; setting
 CONTROL_ROOM_BASEMAP to a reviewed, publicly shareable archive adds map

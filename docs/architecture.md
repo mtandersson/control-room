@@ -1,6 +1,6 @@
 # Architecture
 
-Status: proposed, initial design under review. Scope: a small, single-instance application, not a distributed platform.
+Status: partial implementation. Scope: a small, single-instance application, not a distributed platform. The default executable serves synthetic observations and bundled zone geometry, with optional local PMTiles geographic context. The bundled demonstration contains 53 approximate regional geometries, 50 independently generated price series and 100 representative named area relationships with fictional flow values; it is not operational grid topology. The typed domain, SQLite store, reviewed pilot adapters, one-off importer, scheduler foundation and separate persisted history router exist. The scheduler is not activated by the executable; the persisted history router can be mounted explicitly with an existing initialized read-only SQLite file and a current reviewed public-flow registry. The default dashboard remains synthetic; a separate historical observations view uses only authorized persisted capabilities, snapshots and bounded series, without synthetic value substitution. The disconnected Rebase parser has no transport, ingestion, persistence or rights grant. This is the intended architecture, not a claim that all providers or live-data paths have been activated.
 
 ## System boundary
 
@@ -36,24 +36,25 @@ Provider registry carries explicit display, retention, derivative and export per
 
 ## Persistence
 
-Use SQLite WAL, one serialized writer, short transactions, bounded readers, foreign keys, embedded migrations, validated constraints and indexes on series/interval/revision. Core tables: `zones`, `zone_mappings`, `borders`, `sources`, `series`, `observations`, `ingest_state`; rights and source versions logged. Add data retention explicitly per provider; backup using SQLite online backup, not only copying a live database file. NDJSON is useful for synthetic fixtures, permitted exports and replay/import. See [ADR](adr/0001-single-process-sqlite.md).
+Use SQLite WAL, one serialized writer, short transactions, bounded readers, foreign keys, embedded migrations, validated constraints and indexes on series/interval/revision. The intended schema includes zone and provider mappings; the current SQLite schema and persisted validation are described in [storage](storage.md). Rights and source versions are recorded with observations. Add data retention explicitly per provider; backup using SQLite online backup, not only copying a live database file. NDJSON is useful for synthetic fixtures, permitted exports and replay/import. See [ADR](adr/0001-single-process-sqlite.md).
 
-## API (initial draft)
+## API (implemented and planned)
 
-| Route | Meaning |
+| Route | Current behavior |
 |---|---|
-| GET /api/v1/zones | Registry, labels, applicable geometry version |
-| GET /api/v1/borders | Canonical pairs and available series |
-| GET /api/v1/sources | Provenance, coverage, age, terms and status |
-| GET /api/v1/snapshot?at=...&as_of=... | Observations for selected interval; explicit timestamps per series |
-| GET /api/v1/series?series_id=...&from=...&to=...&as_of=... | Bounded UTC interval query, native periods and pagination |
-| GET /health/live | Process running |
-| GET /health/ready | Local storage and startup ready; provider outage is degraded data status, not crash loop |
+| `GET /api/v1/zones`, `/borders`, `/sources` | Synthetic registry, zone anchors, canonical pairs, source status |
+| `GET /api/v1/snapshot?at=...` | Explicitly synthetic snapshot, UTC intervals |
+| `GET /api/v1/series?series_id=...&from=...&to=...` | Synthetic readings, at most seven days |
+| `GET /api/v1/basemap`, `/assets/basemap.pmtiles` | Local archive availability, optional fixed-path byte-range delivery; see [local basemap](local-basemap.md) |
+| `GET /health/live`, `/health/ready` | Demo process status; these are not provider or database readiness reports |
+| `GET /api/v1/persisted/capabilities` | Optional authorized catalog with retained interval bounds, not a coverage or freshness guarantee |
+| `GET /api/v1/persisted/snapshot?at=...&as_of=...` | Implemented in a separate rights-gated router; not mounted by default |
+| `GET /api/v1/persisted/series?series_id=...&from=...&to=...&as_of=...&limit=...` | Implemented bounded, aligned native-period history with pagination and knowledge-time cutoff; not mounted by default |
 
-The optional `as_of` parameter is a Phase 2 feature; without it the API returns latest known revisions. Snapshot and history include source, quality, unit, interval, last observation age, data coverage, source permission and missing reason as appropriate. Don't include restricted values in error payloads or metadata. No exact simultaneous measurement assumption. Use ISO 8601 UTC plus local timezone formatting in the client. A simple frontend poll with ETag/cache headers is enough initially; SSE only if measured need. Bound query size, validate IDs and dates, prevent unreasonable fanout, and cap responses. No scraping or API keys in the browser.
+`at` is delivery time; `as_of` is an optional knowledge time for the persisted API. Without `as_of`, the persisted adapter returns the latest known revision. The separate synthetic contract intentionally has no `as_of` parameter. A persisted response identifies source, licence, unit, interval, quality, first-seen/publication time and missing reason; last-known readings are separate from requested-interval observations. The registry independently decides whether each exact series can be retained and exported as HTTP JSON, and persisted responses disable caching. The explicit executable history mount preserves separate synthetic and persisted routes. A separate [historical observations view](historical-frontend.md) is available when authorized capabilities are usable; it never joins overlapping providers or substitutes synthetic readings for missing observations. Historical charts use aligned native intervals and a fixed knowledge cutoff. Future live-data or scheduler wiring must preserve this separation and never substitute a stale measurement for a fresh one. Provider and local storage readiness/status remain separate from process liveness. Use ISO 8601 UTC plus local timezone formatting in the client. No scraping or API keys in the browser. Bound query size, validate IDs and dates, prevent unreasonable fanout, and cap responses.
 
 ## Validation
 
-Tests include signed reversal and zero, reciprocal deduplication, 92/96/100 quarterly periods on DST days, variable interval resolutions, negative prices, missing tomorrow values, corrections, provider timeouts/429, restart/crash during backfill, migrations and backup restore. End-to-end tests use synthetic fixtures with exact expected outcomes and no external network. Live provider integration is opt-in and reports actual coverage and verification separately. CI runs formatting, Clippy, tests, frontend type/build and container smoke tests; these are planned, not yet implemented.
+Implemented automated tests cover canonical direction and zero, reciprocal deduplication, 92/96/100 quarterly periods on DST days, different native resolutions, negative prices, gaps, publication/revision cutoffs, mocked provider errors and bounded retries, transactional SQLite storage and schema handling. CI runs Rust formatting, strict Clippy, locked tests/build, frontend type checks and build, Node dashboard tests, a local executable smoke test and a Docker container build/smoke test. Optional browser regressions test the map, archive fallback and timeline request behavior. Tests use synthetic fixtures and mocked sources, not market provider requests. Real regional map-archive verification, provider coverage verification, durable scheduled gap/backfill behavior and backup/restore drills remain separate work; a passing synthetic test is not evidence that a provider is live or that public data rights are granted.
 
 References: [Axum](https://docs.rs/axum/latest/axum/), [Tokio missed tick behaviour](https://docs.rs/tokio/latest/tokio/time/enum.MissedTickBehavior.html), [SQLite WAL](https://www.sqlite.org/wal.html), [SQLite backup](https://www.sqlite.org/backup.html), [SQLx migrations](https://docs.rs/sqlx/latest/sqlx/macro.migrate.html).
