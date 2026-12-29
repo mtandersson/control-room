@@ -456,45 +456,128 @@ impl Store {
         } else {
             None
         };
-        let value: Option<i64> = r.try_get("value_milli")?;
-        let quantity = value.map(|v| match key.metric {
-            Metric::DayAheadPrice { .. } => Quantity::PriceMilliPerMwh(v),
-            Metric::DeliveredEnergy(_) => Quantity::EnergyMilliMwh(v),
-            _ => Quantity::PowerMilliMw(v),
-        });
-        let o = Observation {
-            series: key.clone(),
-            interval: Interval::new(utc_s(r.try_get("start_s")?)?, utc_s(r.try_get("end_s")?)?)?,
-            quantity,
-            quality: parse_quality(r.try_get("quality")?)?,
-            provenance: Provenance {
-                origin: match r.try_get::<&str, _>("origin")? {
-                    "synthetic" => Origin::Synthetic,
-                    "provider" => Origin::Provider,
-                    _ => return Err(StoreError::Corrupt),
-                },
-                adapter_version: Id::new(r.try_get::<String, _>("adapter_version")?)?,
-                rights_version: Id::new(r.try_get::<String, _>("rights_version")?)?,
-                source_revision: r.try_get("source_revision")?,
-                first_seen: utc_us(r.try_get("seen_us")?)?,
-                published_at: r
-                    .try_get::<Option<i64>, _>("published_us")?
-                    .map(utc_us)
-                    .transpose()?,
-            },
-        };
-        o.validate()?;
-        Ok(Some(StoredObservation {
-            local_revision: r.try_get("local_revision")?,
-            observation: o,
-            credit,
-        }))
+        Ok(Some(decode_observation(key, r, credit)?))
     }
+
+    /// The persisted HTTP catalog can expose only currently approved provider keys.
+    /// No access to synthetic storage through this path.
+    pub(crate) fn public_read_credit(&self, key: &SeriesKey) -> Option<Credit> {
+        if synthetic_provider(&key.provider) {
+            return None;
+        }
+        self.provider_read_credit(key)
+    }
+
+    /// Read a bounded aligned page of native delivery intervals in one SQL read.
+    /// The optional return distinguishes a denied key from an authorized empty
+    /// result to the catalog, without exposing restricted data. Callers must
+    /// independently check policy again before publishing metadata or values.
+    pub(crate) async fn public_history(
+        &self,
+        key: &SeriesKey,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        as_of: DateTime<Utc>,
+    ) -> Result<Option<Vec<StoredObservation>>> {
+        if self.public_read_credit(key).is_none() {
+            return Ok(None);
+        }
+        let resolution = i64::from(key.resolution_seconds.get());
+        if to <= from
+            || (to - from).num_seconds() > resolution * 576
+            || [from, to].iter().any(|t| {
+                t.timestamp_subsec_nanos() != 0 || t.timestamp().rem_euclid(resolution) != 0
+            })
+        {
+            return Err(DomainError::Interval.into());
+        }
+        let known_us = as_of.min(Utc::now()).timestamp_micros();
+        let rows = sqlx::query(
+            "SELECT o.*, s.origin FROM (
+                SELECT o.*, ROW_NUMBER() OVER (
+                    PARTITION BY start_s,end_s
+                    ORDER BY source_revision DESC,published_us DESC,seen_us DESC,local_revision DESC
+                ) AS rank
+                FROM observations o
+                WHERE series_id=? AND start_s>? AND start_s<? AND end_s>?
+                  AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
+             ) o JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
+             WHERE o.rank=1 AND s.origin='provider'
+             ORDER BY o.start_s LIMIT 577",
+        )
+        .bind(key.db_id())
+        .bind(from.timestamp() - resolution)
+        .bind(to.timestamp())
+        .bind(from.timestamp())
+        .bind(known_us)
+        .bind(known_us)
+        .fetch_all(&self.readers)
+        .await?;
+        let Some(credit) = self.public_read_credit(key) else {
+            return Ok(None);
+        };
+        if rows.len() > 576 {
+            return Err(StoreError::Corrupt);
+        }
+        let mut result = Vec::with_capacity(rows.len());
+        for r in rows {
+            let item = decode_observation(key, r, Some(credit))?;
+            let start = item.observation.interval.start().timestamp();
+            // The configured pilot adapters supply aligned intervals. Do not
+            // silently discard or shift an unexpected persisted interval.
+            if start.rem_euclid(resolution) != 0 {
+                return Err(StoreError::Corrupt);
+            }
+            result.push(item);
+        }
+        Ok(Some(result))
+    }
+
     pub async fn close(self) {
         self.readers.close().await;
         self.writer.close().await
     }
 }
+fn decode_observation(
+    key: &SeriesKey,
+    r: sqlx::sqlite::SqliteRow,
+    credit: Option<Credit>,
+) -> Result<StoredObservation> {
+    let value: Option<i64> = r.try_get("value_milli")?;
+    let quantity = value.map(|v| match key.metric {
+        Metric::DayAheadPrice { .. } => Quantity::PriceMilliPerMwh(v),
+        Metric::DeliveredEnergy(_) => Quantity::EnergyMilliMwh(v),
+        _ => Quantity::PowerMilliMw(v),
+    });
+    let o = Observation {
+        series: key.clone(),
+        interval: Interval::new(utc_s(r.try_get("start_s")?)?, utc_s(r.try_get("end_s")?)?)?,
+        quantity,
+        quality: parse_quality(r.try_get("quality")?)?,
+        provenance: Provenance {
+            origin: match r.try_get::<&str, _>("origin")? {
+                "synthetic" => Origin::Synthetic,
+                "provider" => Origin::Provider,
+                _ => return Err(StoreError::Corrupt),
+            },
+            adapter_version: Id::new(r.try_get::<String, _>("adapter_version")?)?,
+            rights_version: Id::new(r.try_get::<String, _>("rights_version")?)?,
+            source_revision: r.try_get("source_revision")?,
+            first_seen: utc_us(r.try_get("seen_us")?)?,
+            published_at: r
+                .try_get::<Option<i64>, _>("published_us")?
+                .map(utc_us)
+                .transpose()?,
+        },
+    };
+    o.validate()?;
+    Ok(StoredObservation {
+        local_revision: r.try_get("local_revision")?,
+        observation: o,
+        credit,
+    })
+}
+
 async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     let s = &o.series;
     let f = s.fields();

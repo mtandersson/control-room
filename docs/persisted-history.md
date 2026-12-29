@@ -1,0 +1,76 @@
+# Persisted history read adapter (not enabled by default)
+
+The synthetic demo remains the default. This module adds a separate, optional
+read-only router for an explicitly server-configured series catalog and a
+rights-gated Store instance. It does not open a database, activate any provider,
+send requests, replace the demo, or add a new public data grant.
+
+Example embedding (with the same Store instance as the trusted importer; never
+use a registry selected from a request parameter):
+
+```rust,ignore
+let app = control_room::http::router().merge(
+    control_room::history::router(store, control_room::history::pilot_flow_catalog())?
+);
+```
+
+The catalog includes exact approved keys for Svk's two historical flows and
+Energinet's preliminary DK2–SE4 flow. Ingest-only or expired registries return
+no data or provider-specific metadata. Only exact current display **and raw
+export** rights, with retention permission, permit an HTTP response. Prices
+are not in this catalog; they never fall back to invented or other market data.
+Credit, terms, source link and modification/informational-use notices accompany
+every allowed series. Requests cannot introduce a new series/provider. The
+database's global local revision counter is deliberately not exposed because
+it could reveal unrelated/restricted write activity.
+
+## Requests
+
+- GET `/api/v1/persisted/snapshot?at=...&as_of=...`
+  returns only the authorized members of the catalog, with their full native
+  interval at the requested instant. Both parameters default to the current
+  UTC time. A current interval may have no observation: a separately labeled,
+  bounded last-known prior value is included if one exists. Its age and stale
+  flag are evaluated at the requested time against the configured expected
+  publication delay plus one native period. Never display it as the current
+  value or convert it into a measured zero.
+- GET `/api/v1/persisted/series?series_id=...&from=...&to=...&limit=...&as_of=...`
+  returns native UTC intervals for one catalog ID. Request boundaries must be
+  aligned to the series' resolution and form a nonempty half-open window no
+  larger than 31 days. Limit defaults to 256 and may be reduced (minimum 1).
+  Follow `next_from` if present, retaining the original `to` and the response's
+  effective `as_of` for consistent knowledge-time pagination.
+- Dates are bounded to 1970–2100; a future knowledge time is rejected. Delivery
+  time may be in the future, but unavailable data are not forecast. Without
+  `as_of`, the result uses the current time, including corrections already known
+  at that time. A historical knowledge query requires both retained first-seen
+  and publication times (where supplied) to precede/equal its cutoff.
+
+Quantities are signed integer thousandths of the descriptor's unit; for price
+the currency is explicit. No binary floats are used at the API boundary.
+An available observation can have value 0 or a negative value. Missing samples,
+explicit provider-reported missing values, and not-yet-expected intervals have
+null quantities and distinct statuses. The response includes source revision,
+quality, first-seen time, publication time when supplied, adapter/rights
+version, and age of delivery interval relative to the selected knowledge time.
+The not_yet_expected status is merely cadence-based; provider outage or availability
+cannot be inferred from that flag. A five-minute Energinet bucket is
+preliminary and is not an asserted settlement average.
+
+## Limits and safety
+
+One SQL bounded range lookup selects latest applicable revisions per interval,
+using native interval indexes. At most 576 intervals are read per series
+(snapshot fallback) and 256 points emitted per history page. The trusted catalog
+contains at most 32 entries; a shared semaphore allows four active requests,
+returning a generic 503 when busy. Responses carry Cache-Control: no-store; no
+cached raw-value path or shared authenticated cache is implemented. An absent,
+restricted or expired series returns the same generic 404, and denied catalog
+members disappear from snapshot results. Rights are evaluated again after
+database reads and immediately before response construction.
+
+Remaining work: explicit process configuration and real frontend selection,
+real source status and coverage, durable ingestion and retention policy,
+end-to-end tests with the opt-in transport and server, and any separate
+authenticated or derivative/export functionality. No live data are fetched or
+deployed by this module; tests use invented provider values and fake grants.
