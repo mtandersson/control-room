@@ -11,6 +11,7 @@ use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::basemap::Basemap;
 use crate::demo::{self, BORDERS, INTERVAL_SECONDS, MODE, Metric, Reading, SOURCE, ZONES};
 
 #[derive(Embed)]
@@ -18,6 +19,10 @@ use crate::demo::{self, BORDERS, INTERVAL_SECONDS, MODE, Metric, Reading, SOURCE
 struct FrontendAssets;
 
 pub fn router() -> Router {
+    router_with_basemap(Basemap::unavailable())
+}
+
+pub fn router_with_basemap(basemap: Basemap) -> Router {
     Router::new()
         .route("/health/live", get(health))
         .route("/health/ready", get(health))
@@ -26,6 +31,7 @@ pub fn router() -> Router {
         .route("/api/v1/borders", get(|| async { Json(BORDERS) }))
         .route("/api/v1/snapshot", get(snapshot))
         .route("/api/v1/series", get(series))
+        .merge(crate::basemap::router(basemap))
         .fallback(static_asset)
 }
 

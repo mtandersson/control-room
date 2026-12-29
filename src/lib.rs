@@ -9,4 +9,5 @@ pub mod store;
 
 pub mod sources;
 
+pub mod basemap;
 pub mod ingest;
