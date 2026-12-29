@@ -12,7 +12,11 @@
   let zone = $state('SE4');
   let initialized = $state(false);
   let snapshot = $state<Snapshot | null>(null);
-  let points = $state<Reading[]>([]);
+  type ChartView = { series: string; rangeKey: string; points: Reading[] };
+  let chartView = $state<ChartView | null>(null);
+  let bootstrapSnapshot: Snapshot | null = null;
+  let firstSnapshotRequest = true;
+  const SNAPSHOT_DEBOUNCE_MS = 140;
   let snapshotError = $state('');
   let seriesError = $state('');
   let loading = $state(true);
@@ -22,15 +26,21 @@
   let range = $state<'two-days' | 'week'>('two-days');
   let sortKey = $state<'name' | 'value'>('name');
   let copied = $state(false);
-  let current = $derived(snapshot?.zones.find(z => z.id === zone));
-  let selectedGeometry = $derived(zoneList.find(item => item.id === zone));
-  let borders = $derived((snapshot?.borders ?? []).filter(b => b.a === zone || b.b === zone));
-  let listedZones = $derived([...(snapshot?.zones ?? [])].sort((a,b) => sortKey === 'name' ? a.id.localeCompare(b.id) : a.price.value == null ? b.price.value == null ? a.id.localeCompare(b.id) : 1 : b.price.value == null ? -1 : b.price.value-a.price.value));
-  let interval = $derived(rangeFor(at, range));
-  let isLatest = $derived(at === latest);
   let timestamp = $derived(Date.parse(at));
   let hasMatchingSnapshot = $derived(snapshot !== null && Date.parse(snapshot.at) === timestamp);
+  let snapshotForSelection = $derived(hasMatchingSnapshot ? snapshot : null);
+  let current = $derived(snapshotForSelection?.zones.find(z => z.id === zone));
+  let selectedGeometry = $derived(zoneList.find(item => item.id === zone));
+  let borders = $derived((snapshotForSelection?.borders ?? []).filter(b => b.a === zone || b.b === zone));
+  let listedZones = $derived([...(snapshotForSelection?.zones ?? [])].sort((a,b) => sortKey === 'name' ? a.id.localeCompare(b.id) : a.price.value == null ? b.price.value == null ? a.id.localeCompare(b.id) : 1 : b.price.value == null ? -1 : b.price.value-a.price.value));
+  // A primitive day-window key stays equal when the selected quarter changes
+  // inside the same local day. Do not fetch or rebuild the unchanged chart.
+  let intervalKey = $derived(rangeFor(at, range).join('|'));
+  let renderedInterval = $derived((chartView?.rangeKey ?? intervalKey).split('|'));
+  let points = $derived(chartView?.points ?? []);
+  let isLatest = $derived(at === latest);
   let requestedSeries = $derived(`price:${zone}`);
+  let chartMatchesSelection = $derived(chartView !== null && chartView.series === requestedSeries && chartView.rangeKey === intervalKey);
   let publishedThrough = $derived(points.filter(p => p.value !== null).reduce<number | null>((max, p) => Math.max(max ?? -Infinity, Date.parse(p.end)), null));
 
   function restoreUrl() {
@@ -46,7 +56,8 @@
   onMount(() => {
     const controller = new AbortController();
     getJson<Snapshot>('/api/v1/snapshot', {}, controller.signal).then(result => {
-      latest = iso(Date.parse(result.at)); restoreUrl(); initialized = true;
+      if (result.mode !== 'demo') throw new Error('Unexpected snapshot mode.');
+      latest = iso(Date.parse(result.at)); bootstrapSnapshot = result; restoreUrl(); initialized = true;
     }).catch(() => { if (!controller.signal.aborted) { restoreUrl(); initialized = true; } });
     window.addEventListener('popstate', restoreUrl);
     return () => { controller.abort(); window.removeEventListener('popstate', restoreUrl); };
@@ -55,28 +66,44 @@
     if (!initialized) return;
     const requested = at;
     const controller = new AbortController();
+    const bootstrap = bootstrapSnapshot;
+    bootstrapSnapshot = null;
+    if (bootstrap && Date.parse(bootstrap.at) === Date.parse(requested)) {
+      snapshot = bootstrap; loading = false; snapshotError = ''; firstSnapshotRequest = false;
+      return;
+    }
     loading = true; snapshotError = ''; snapshot = null;
-    getJson<Snapshot>('/api/v1/snapshot', { at: requested }, controller.signal).then(result => {
-      if (controller.signal.aborted || at !== requested) return;
-      if (Date.parse(result.at) !== Date.parse(requested)) throw new Error('Snapshot did not match selected interval.');
-      snapshot = result;
-    }).catch((failure:unknown) => { if (!controller.signal.aborted && at === requested) snapshotError = failure instanceof Error ? failure.message : 'Data unavailable.'; })
-      .finally(() => { if (!controller.signal.aborted && at === requested) loading = false; });
-    return () => controller.abort();
+    const delay = firstSnapshotRequest ? 0 : SNAPSHOT_DEBOUNCE_MS;
+    firstSnapshotRequest = false;
+    // Rapid timeline input cancels queued or in-flight snapshots. Never present
+    // a previous interval as the selected observation while waiting.
+    const timer = setTimeout(() => {
+      getJson<Snapshot>('/api/v1/snapshot', { at: requested }, controller.signal).then(result => {
+        if (controller.signal.aborted || at !== requested) return;
+        if (result.mode !== 'demo' || Date.parse(result.at) !== Date.parse(requested)) throw new Error('Snapshot did not match selected interval.');
+        snapshot = result;
+      }).catch((failure:unknown) => { if (!controller.signal.aborted && at === requested) snapshotError = failure instanceof Error ? failure.message : 'Data unavailable.'; })
+        .finally(() => { if (!controller.signal.aborted && at === requested) loading = false; });
+    }, delay);
+    return () => { clearTimeout(timer); controller.abort(); };
   });
   $effect(() => {
     if (!initialized) return;
     const series = requestedSeries;
-    const [from,to] = interval;
-    if (!isZoneId(zone)) { points = []; seriesLoading = false; seriesError = "No demo price series for this zone."; return; }
+    const key = intervalKey;
+    const [from,to] = key.split('|');
+    if (!isZoneId(zone)) { chartView = null; seriesLoading = false; seriesError = "No demo price series for this zone."; return; }
     const controller = new AbortController();
-    points = []; seriesLoading = true; seriesError = '';
+    // Keep an already rendered series while a different window is loading;
+    // the UI labels this as a previous result and preserves its own axes.
+    seriesLoading = true; seriesError = '';
+    const stillCurrent = () => !controller.signal.aborted && requestedSeries === series && intervalKey === key;
     getJson<Series>('/api/v1/series', { series_id: series, from, to }, controller.signal).then(result => {
-      if (controller.signal.aborted || requestedSeries !== series || interval[0] !== from || interval[1] !== to) return;
-      if (result.series_id !== series) throw new Error('Series did not match selected zone.');
-      points = result.points;
-    }).catch((failure: unknown) => { if (!controller.signal.aborted && requestedSeries === series) seriesError = failure instanceof Error ? failure.message : 'Price history unavailable.'; })
-      .finally(() => { if (!controller.signal.aborted && requestedSeries === series) seriesLoading = false; });
+      if (!stillCurrent()) return;
+      if (result.mode !== 'demo' || result.series_id !== series) throw new Error('Series did not match selected zone.');
+      chartView = {series,rangeKey:key,points:result.points};
+    }).catch((failure: unknown) => { if (stillCurrent()) seriesError = failure instanceof Error ? failure.message : 'Price history unavailable.'; })
+      .finally(() => { if (stillCurrent()) seriesLoading = false; });
     return () => controller.abort();
   });
   $effect(() => {
@@ -104,7 +131,7 @@
   <div class="panels">
     <section class="panel main-panel" aria-labelledby="map-title">
       <div class="section-header"><div><p class="eyebrow">01 / GEOGRAPHY</p><h2 id="map-title">Bidding-zone map</h2></div><div class="toggle-list"><label><input type="checkbox" bind:checked={showPrice}> Prices</label><label><input type="checkbox" bind:checked={showFlow}> Physical flows</label></div></div>
-      <EnergyMap {snapshot} selected={zone} onSelect={selectZone} {showPrice} {showFlow} />
+      <EnergyMap snapshot={snapshotForSelection} selected={zone} onSelect={selectZone} {showPrice} {showFlow} />
       <div class="map-legend" aria-label="Map legend">
         <div><strong>PRICE · EUR/MWh</strong><div class="key-items"><span><i style="background:#5479d5"></i>&lt; 0</span><span><i style="background:#296b83"></i>0–25</span><span><i style="background:#2b918f"></i>&gt;25–75</span><span><i style="background:#a18c4b"></i>&gt;75–150</span><span><i style="background:#bc6848"></i>&gt;150</span><span><i style="background:#233240"></i>No data</span></div></div>
         <div><strong>NET FLOW · MW</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div></div>
@@ -122,9 +149,10 @@
       <div class="section-header"><div><p class="eyebrow">03 / MARKET PRICE</p><h2>{zone} · day-ahead</h2></div><div class="zone-select"><label for="zone-select" class="sr-only">Select bidding zone</label><select id="zone-select" bind:value={zone}><optgroup label="Nordic pilot">{#each ZONE_IDS as id}<option value={id}>{id}</option>{/each}</optgroup><optgroup label="Geometry only">{#each zoneList.filter(item => !isZoneId(item.id)) as item (item.id)}<option value={item.id}>{item.id} · {item.label}</option>{/each}</optgroup></select></div></div>
       <div class="chart-head"><div><strong>{formatValue(current?.price.value)}</strong><span> EUR/MWh</span></div><small>Delivery interval, not retail cost</small></div>
       <div class="range-buttons"><button type="button" aria-pressed={range === 'two-days'} onclick={() => range = 'two-days'}>Day + next day</button><button type="button" aria-pressed={range === 'week'} onclick={() => range = 'week'}>6 days</button></div>
-      <PriceChart readings={points} from={interval[0]} to={interval[1]} reference={latest}/>
+      {#if chartView&&!chartMatchesSelection}<p class="notice" role="status">Previous chart · {chartView.series.replace('price:','')} · {formatDate(renderedInterval[0])} to {formatDate(renderedInterval[1])}. {seriesLoading?'Loading the selected view…':'Selected view unavailable.'}</p>{/if}
+      <PriceChart readings={points} from={renderedInterval[0]} to={renderedInterval[1]} reference={latest}/>
       {#if seriesLoading}<p role="status" class="notice">Loading price series…</p>{:else if seriesError}<p class="error" role="alert">{seriesError}</p>{:else if publishedThrough === null}<p class="notice">No published synthetic price in this window.</p>{:else}<p class="notice">Synthetic auction values available through {formatDate(iso(publishedThrough))}. Unpublished intervals remain blank; future auction results are not forecasts.</p>{/if}
-      <details class="price-table"><summary>Price values · selectable table ({points.length})</summary><div class="table-scroll"><table><caption class="sr-only">Price intervals for {zone}</caption><thead><tr><th>Local start</th><th>EUR/MWh</th><th>Quality</th></tr></thead><tbody>{#each points as point (point.start)}<tr><th scope="row">{formatDate(point.start)} {formatTime(point.start)}</th><td>{formatValue(point.value)}</td><td>{point.value === null ? 'Missing' : 'Synthetic'}</td></tr>{/each}</tbody></table></div></details>
+      <details class="price-table"><summary>Price values{chartView&&!chartMatchesSelection?` · previous ${chartView.series.replace('price:','')}`:''} · selectable table ({points.length})</summary><div class="table-scroll"><table><caption class="sr-only">Price intervals for {chartView?.series.replace('price:','')??zone}</caption><thead><tr><th>Local start</th><th>EUR/MWh</th><th>Quality</th></tr></thead><tbody>{#each points as point (point.start)}<tr><th scope="row">{formatDate(point.start)} {formatTime(point.start)}</th><td>{formatValue(point.value)}</td><td>{point.value === null ? 'Missing' : 'Synthetic'}</td></tr>{/each}</tbody></table></div></details>
       <hr>
       <div class="section-header"><div><p class="eyebrow">04 / EXCHANGES</p><h2>Adjacent physical flows</h2></div></div>
       <table class="border-table"><caption class="sr-only">Flows connected to {zone}</caption><thead><tr><th>Pair · Direction</th><th>Absolute MW</th></tr></thead><tbody>{#each borders as b (b.id)}<tr><th scope="row"><strong>{b.a} / {b.b}</strong><small>{direction(b)}</small><small>{period(b.flow)}</small></th><td>{magnitude(b)}<small>{b.flow.value === null ? 'Missing' : 'Synthetic'}</small></td></tr>{:else}<tr><td colspan="2">No adjacent flow readings.</td></tr>{/each}</tbody></table>
