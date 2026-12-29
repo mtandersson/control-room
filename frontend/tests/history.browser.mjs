@@ -3,7 +3,7 @@
 // real provider rows, interactive profile, browser extension or remote target.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,11 +18,67 @@ if(process.env.HISTORY_CHROME_NO_SANDBOX==='1') flags.push('--no-sandbox');
 // Own a separate process group on Unix so teardown can signal Chromium's
 // descendants too, without touching another browser or a shared profile.
 const ownsProcessGroup=process.platform!=='win32';
-const browser=spawn(process.env.CHROMIUM_BIN||'chromium',[...flags,'about:blank'],{detached:ownsProcessGroup,stdio:['ignore','ignore','pipe']});
-let launchError=null, browserLog='';browser.on('error',e=>{launchError=e;});browser.stderr.on('data',data=>{browserLog=(browserLog+data.toString()).slice(-8000);});
+let browser;
+try {browser=spawn(process.env.CHROMIUM_BIN||'chromium',[...flags,'about:blank'],{detached:ownsProcessGroup,stdio:['ignore','ignore','pipe']});}
+catch{await rm(profile,{recursive:true,force:true});throw new Error('Chromium failed to spawn (invalid launch configuration)');}
+// A single monotonic deadline covers the port file, target discovery and
+// WebSocket handshake. A loaded CI worker may take longer than ten seconds
+// to start Chromium; do not extend the budget on each transient probe.
+const STARTUP_MS=40_000;
+const startup=new AbortController();
+const deadline=performance.now()+STARTUP_MS;
+let stage='DevToolsActivePort', browserLog='', ready=false;
+const startupExpired=()=>startup.abort(new Error(`Chromium startup timed out after ${STARTUP_MS/1000}s (${stage})`));
+const startupTimer=setTimeout(startupExpired,STARTUP_MS);
+const stopped=(kind,code,signal)=>{
+ if(!ready)startup.abort(new Error(`Chromium ${kind} before CDP ready (${stage}; code=${code??'none'}, signal=${signal??'none'})`));
+};
+browser.on('error',error=>{
+ // A spawn error message may include an executable or local path; use its
+ // bounded OS category only, never the full command, arguments or environment.
+ const code=typeof error.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(error.code)?error.code:'unknown';
+ if(!ready)startup.abort(new Error(`Chromium failed to spawn (${code})`));
+});
+browser.once('exit',(code,signal)=>stopped('exited',code,signal));
+browser.stderr.on('data',data=>{browserLog=(browserLog+data.toString()).slice(-8000);});
 // Register close immediately; unlike exit, it also waits for stdio to close,
 // and a Promise cannot miss a close event that occurred before teardown.
-const browserClosed=new Promise(resolve=>browser.once('close',resolve));
+const browserClosed=new Promise(resolve=>browser.once('close',(code,signal)=>{stopped('closed',code,signal);resolve();}));
+async function probe(stageName,attempt) {
+ stage=stageName;
+ for(;;) {
+  if(performance.now()>=deadline)startupExpired();
+  startup.signal.throwIfAborted();
+  const value=await attempt();
+  if(performance.now()>=deadline)startupExpired();
+  startup.signal.throwIfAborted();
+  if(value)return value;
+  await delay(100,undefined,{signal:startup.signal});
+ }
+}
+function openSocket(socket) {
+ return new Promise((resolve,reject)=>{
+  const clean=()=>{socket.removeEventListener('open',opened);socket.removeEventListener('error',failed);socket.removeEventListener('close',failed);startup.signal.removeEventListener('abort',aborted);};
+  const opened=()=>{clean();resolve();};
+  const failed=()=>{clean();reject(new Error('Chromium DevTools WebSocket could not open'));};
+  const aborted=()=>{clean();reject(startup.signal.reason);};
+  socket.addEventListener('open',opened);
+  socket.addEventListener('error',failed);
+  socket.addEventListener('close',failed);
+  startup.signal.addEventListener('abort',aborted);
+  if(startup.signal.aborted)aborted();
+ });
+}
+function safeBrowserLog(){
+ // The browser has an invented-data-only profile, but diagnostics can still
+ // contain random profile names, local paths and URLs. Keep a bounded tail,
+ // remove control characters and redact those components before logging.
+ return browserLog.replaceAll(profile,'[test-profile]')
+   .replace(/(?:https?|wss?):\/\/[^\s]+/gi,'[url]')
+   .replace(/(?:\/[^\s:;,'"<>()[\]{}]+)+/g,'[path]')
+   .replace(/(?:token|secret|password|api[-_]?key|authorization)\s*[=:]\s*[^\s,;]+/gi,'[credential]')
+   .replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'?').slice(-8000);
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const browserRunning=()=>browser.exitCode===null&&browser.signalCode===null;
 function signalOwnedBrowser(signal){
@@ -52,18 +108,40 @@ async function stopBrowser(){
 }
 let ws;
 try {
- let debug;
- for(let i=0;i<100;i++) {
-  if(launchError) throw launchError;
-  if(!browserRunning()) throw new Error('Chromium exited before CDP ready');
-  try {const [port]= (await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n'); if(/^\d+$/.test(port)){debug=new URL(`http://127.0.0.1:${port}`);break;}} catch {}
-  await sleep(100);
- }
- assert.ok(debug,'Chromium CDP unavailable');
- let target;
- for(let i=0;i<100;i++){const targets=await(await fetch(new URL('/json',debug),{signal:AbortSignal.timeout(3000)})).json();target=targets.find(item=>item.type==='page' && item.url==='about:blank');if(target)break;await sleep(100);}
- assert.ok(target,'Chromium missing fresh test tab');
- ws=new WebSocket(target.webSocketDebuggerUrl);await once(ws,'open',{signal:AbortSignal.timeout(10000)});
+ const debug=await probe('DevToolsActivePort',async()=>{
+  try {
+   const [firstLine]=(await readFile(join(profile,'DevToolsActivePort'),{encoding:'utf8',signal:startup.signal})).split('\n');
+   const port=Number(firstLine);
+   return /^\d+$/.test(firstLine)&&Number.isInteger(port)&&port>=1&&port<=65535?new URL(`http://127.0.0.1:${port}`):null;
+  }catch(error){
+   startup.signal.throwIfAborted();
+   if(error.code==='ENOENT'||error.code==='EBUSY')return null;
+   throw new Error('Cannot read Chromium DevTools readiness file');
+  }
+ });
+ const targetUrl=await probe('fresh DevTools tab',async()=>{
+  try {
+   // The port file can appear before the HTTP listener is ready. Retry only
+   // this local probe until the original startup deadline, never a provider.
+   const signal=AbortSignal.any([startup.signal,AbortSignal.timeout(Math.max(1,Math.min(3000,Math.ceil(deadline-performance.now()))))]);
+   const response=await fetch(new URL('/json',debug),{signal,redirect:'error'});
+   if(!response.ok)return null;
+   const targets=await response.json();
+   if(!Array.isArray(targets))return null;
+   const target=targets.find(item=>item.type==='page' && item.url==='about:blank');
+   if(!target||typeof target.webSocketDebuggerUrl!=='string')return null;
+   const url=new URL(target.webSocketDebuggerUrl);
+   // Never connect CDP outside the profile's freshly assigned loopback port.
+   if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||url.port!==debug.port)return null;
+   return url;
+  }catch(error){startup.signal.throwIfAborted();return null;}
+ });
+ stage='DevTools WebSocket';
+ ws=new WebSocket(targetUrl);await openSocket(ws);
+ if(performance.now()>=deadline)startupExpired();
+ startup.signal.throwIfAborted();
+ ready=true;clearTimeout(startupTimer);
+ console.log(`Chromium CDP ready in ${Math.round(STARTUP_MS-(deadline-performance.now()))} ms`);
 let id=0;const pending=new Map(),requests=[],exceptions=[];
 ws.addEventListener('message',e=>{const x=JSON.parse(e.data);if(x.id){pending.get(x.id)?.(x);pending.delete(x.id);}else if(x.method==='Network.requestWillBeSent') requests.push(x.params.request.url);else if(x.method==='Runtime.exceptionThrown') exceptions.push(x.params.exceptionDetails);else if(x.method==='Fetch.requestPaused'){const url=new URL(x.params.request.url);const method= /^https?:$/.test(url.protocol)&&!origins.has(url.origin)?'Fetch.failRequest':'Fetch.continueRequest';void call(method,{requestId:x.params.requestId,...(method==='Fetch.failRequest'?{errorReason:'BlockedByClient'}:{})}).catch(error=>exceptions.push(String(error)));}});
 async function call(method,params={}){const mid=++id;let timer;const p=new Promise((resolve,reject)=>{pending.set(mid,resolve);timer=setTimeout(()=>{pending.delete(mid);reject(new Error('CDP command timeout: '+method));},15000);});ws.send(JSON.stringify({id:mid,method,params}));try{const reply=await p;if(reply.error)throw new Error(JSON.stringify(reply.error));return reply.result;}finally{clearTimeout(timer);}}
@@ -133,9 +211,9 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  await call('Fetch.disable');
  assert.ok(requests.every(u=>{const url=new URL(u);return !/^https?:$/.test(url.protocol)||origins.has(url.origin);}), 'browser attempted a non-loopback network request');
  assert.equal(exceptions.length,0);
- } catch(error) {console.error(browserLog);throw error;}
+ } catch(error) {const log=safeBrowserLog();if(log)console.error(log);throw (!ready&&startup.signal.aborted)?startup.signal.reason:error;}
  finally {
-  ws?.close();
-  await stopBrowser();
+  clearTimeout(startupTimer);
+  try{ws?.close();}finally{await stopBrowser();}
  }
  console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, no external requests; test browser and profile closed.');
