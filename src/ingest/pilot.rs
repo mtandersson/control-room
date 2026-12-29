@@ -1,8 +1,7 @@
-//! Explicit, private one-provider scheduled ingestion bridge.
+//! Explicit per-pilot scheduled ingestion bridge with shared provider budgets.
 //!
-//! Only the reviewed fixed-source client can retrieve data. The HTTP frontend
-//! remains a separately generated synthetic demo; stored flow values are not
-//! connected to its routes.
+//! Only the reviewed fixed-source client can retrieve data. The demo remains
+//! independently synthetic; public persisted read routes need a separate opt-in.
 use super::{
     Clock, FetchWindow, JobError, JobExecutor, Schedule, StopReason, SystemClock, WindowPlanner,
     run_job,
@@ -158,6 +157,26 @@ pub struct ScheduledFlow {
     planner: WindowPlanner,
 }
 impl ScheduledFlow {
+    /// Validate static start constraints before the CLI touches a database.
+    /// An existing cursor may resume from an older initial boundary; the
+    /// seven-day gap limit is checked against that cursor in `prepare`.
+    pub fn validate_start_boundary(
+        pilot: Pilot,
+        start: DateTime<Utc>,
+        now: DateTime<Utc>,
+        has_database: bool,
+    ) -> Result<(), ScheduledError> {
+        let cadence = Cadence::for_pilot(pilot);
+        cadence.planner(pilot, start)?;
+        if start > cadence.horizon(now) {
+            return Err(ScheduledError::Window);
+        }
+        if !has_database {
+            cadence.validate_start(start, None, now)?;
+        }
+        Ok(())
+    }
+
     /// This performs local rights/cursor checks only, not a network request.
     pub async fn prepare(
         store: Store,

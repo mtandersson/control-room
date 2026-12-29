@@ -17,7 +17,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().and_then(|s| s.to_str()) {
         None if args.is_empty() => {
             let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
-            let application = Application::build_with_basemap(&mode, Basemap::from_environment()).await.map_err(|error| error.to_string())?;
+            let application = Application::build_with_basemap(&mode, Basemap::from_environment())
+                .await
+                .map_err(|error| error.to_string())?;
             serve(application, Vec::new(), None).await
         }
         Some("import-flow") => import_once(&args).await,
@@ -158,6 +160,11 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
     let registry = scheduled_registry(&mode, Path::new(path)).map_err(|_| {
         "scheduled database must exactly match the absolute public history path when public flows are enabled"
     })?;
+    let has_database = Path::new(path).is_file();
+    let now = chrono::Utc::now();
+    for &pilot in &pilots {
+        ScheduledFlow::validate_start_boundary(pilot, start, now, has_database)?;
+    }
     let store = open_store(Path::new(path), registry).await?;
     let client = Arc::new(PilotClient::new()?);
     // Two origins, three reviewed pilots. Explicitly share both Svk jobs'
@@ -177,8 +184,14 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
     }
     let basemap = Basemap::from_environment();
     let (application, private_store) = match mode {
-        ReadMode::Demo => (Application::build_with_basemap(&ReadMode::Demo, basemap).await?, Some(store)),
-        ReadMode::PublicFlowHistory { .. } => (Application::from_public_flow_store_with_basemap(store, basemap)?, None),
+        ReadMode::Demo => (
+            Application::build_with_basemap(&ReadMode::Demo, basemap).await?,
+            Some(store),
+        ),
+        ReadMode::PublicFlowHistory { .. } => (
+            Application::from_public_flow_store_with_basemap(store, basemap)?,
+            None,
+        ),
     };
     serve(application, jobs, private_store).await
 }
@@ -231,6 +244,26 @@ mod tests {
                 path.as_os_str().to_owned(),
             ];
             assert!(import_once(&args).await.is_err());
+            assert!(!path.exists());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    #[tokio::test]
+    async fn invalid_scheduled_boundaries_do_not_create_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("must-not-be-created.sqlite");
+        for start in [
+            "2025-01-03T11:01:00Z",
+            "2300-01-03T11:00:00Z",
+            "1970-01-01T00:00:00Z",
+        ] {
+            let args = [
+                OsString::from("scheduled-flow"),
+                OsString::from("svk-se3-se4"),
+                OsString::from(start),
+                path.as_os_str().to_owned(),
+            ];
+            assert!(scheduled(&args).await.is_err());
             assert!(!path.exists());
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);

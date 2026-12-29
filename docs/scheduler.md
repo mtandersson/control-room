@@ -55,12 +55,17 @@ upstream request. Their durable cursors use a scheduled-purpose namespace,
 separate from explicit historical one-off imports. A new job or a stale
 cursor cannot skip more than seven days of history; resolve longer gaps
 explicitly, rather than silently moving a checkpoint to the present.
-A source-reported null counts as a missing reading; an omitted interval
-stalls its scheduled cursor and retries with backoff.
+A source-reported null counts as a missing reading; an unknown omitted
+interval stalls its scheduled cursor and retries with backoff. Only a narrowly
+reviewed [documented gap disposition](documented-gaps.md) can acknowledge a
+verified permanent source omission after a successful validated response. It
+never creates a measured value. Older backfill beyond the recent pilot window
+needs separate tooling; the seven-day guard is intentionally not bypassed.
 
 Svk requests up to one day of 15-minute data per twelve-hour tick, with one hour
 of overlap and a conservative one-day publication lag. Twice-daily polling
-ensures each bounded window can still advance more than elapsed time even with overlap. Energinet requests
+ensures each bounded window can still advance more than elapsed time even with
+overlap. Energinet requests
 up to one hour of five-minute data every five minutes, with 15 minutes
 of overlap and conservative 15-minute publication lag. The first request
 is immediate after explicit startup, and catch-up is intentionally slow.
