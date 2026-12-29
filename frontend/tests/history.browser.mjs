@@ -15,15 +15,47 @@ const profile=await mkdtemp(join(tmpdir(),'control-room-invented-browser-'));
 const flags=['--headless=new','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'];
 // Isolated CI runner/local sandbox only, never the owner's browser profile.
 if(process.env.HISTORY_CHROME_NO_SANDBOX==='1') flags.push('--no-sandbox');
-const browser=spawn(process.env.CHROMIUM_BIN||'chromium',[...flags,'about:blank'],{stdio:['ignore','ignore','pipe']});
+// Own a separate process group on Unix so teardown can signal Chromium's
+// descendants too, without touching another browser or a shared profile.
+const ownsProcessGroup=process.platform!=='win32';
+const browser=spawn(process.env.CHROMIUM_BIN||'chromium',[...flags,'about:blank'],{detached:ownsProcessGroup,stdio:['ignore','ignore','pipe']});
 let launchError=null, browserLog='';browser.on('error',e=>{launchError=e;});browser.stderr.on('data',data=>{browserLog=(browserLog+data.toString()).slice(-8000);});
+// Register close immediately; unlike exit, it also waits for stdio to close,
+// and a Promise cannot miss a close event that occurred before teardown.
+const browserClosed=new Promise(resolve=>browser.once('close',resolve));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const browserRunning=()=>browser.exitCode===null&&browser.signalCode===null;
+function signalOwnedBrowser(signal){
+ if(!browser.pid)return;
+ try {
+  if(ownsProcessGroup)process.kill(-browser.pid,signal);
+  else if(browserRunning())browser.kill(signal);
+ }catch(error){if(error.code!=='ESRCH')throw error;}
+}
+async function waitForBrowserClose(ms){
+ let timer;
+ try{return await Promise.race([browserClosed.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}
+ finally{clearTimeout(timer);}
+}
+async function stopBrowser(){
+ if(browser.pid&&browserRunning())signalOwnedBrowser('SIGTERM');
+ if(!await waitForBrowserClose(3000)){
+  // The group is ours; terminate descendants holding inherited stdio only
+  // if graceful shutdown failed to close it within the bounded wait.
+  signalOwnedBrowser('SIGKILL');
+  if(!await waitForBrowserClose(3000))throw new Error('Chromium test process did not close');
+ }
+ // Detached helpers can finish filesystem cleanup just after stdio closes.
+ // Retry transient ENOTEMPTY/EBUSY/EPERM only on this unique test profile;
+ // a persistent cleanup error still fails CI rather than being ignored.
+ await rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+}
 let ws;
 try {
  let debug;
  for(let i=0;i<100;i++) {
   if(launchError) throw launchError;
-  if(browser.exitCode!==null) throw new Error('Chromium exited before CDP ready');
+  if(!browserRunning()) throw new Error('Chromium exited before CDP ready');
   try {const [port]= (await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n'); if(/^\d+$/.test(port)){debug=new URL(`http://127.0.0.1:${port}`);break;}} catch {}
   await sleep(100);
  }
@@ -101,10 +133,9 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  await call('Fetch.disable');
  assert.ok(requests.every(u=>{const url=new URL(u);return !/^https?:$/.test(url.protocol)||origins.has(url.origin);}), 'browser attempted a non-loopback network request');
  assert.equal(exceptions.length,0);
- console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, no external requests.');
  } catch(error) {console.error(browserLog);throw error;}
  finally {
   ws?.close();
-  if(browser.exitCode===null&&!launchError){browser.kill('SIGTERM');await Promise.race([once(browser,'exit'),sleep(3000)]);if(browser.exitCode===null){browser.kill('SIGKILL');await Promise.race([once(browser,'exit'),sleep(3000)]);}}
-  await rm(profile,{recursive:true,force:true});
+  await stopBrowser();
  }
+ console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, no external requests; test browser and profile closed.');
