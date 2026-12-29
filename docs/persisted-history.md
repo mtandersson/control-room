@@ -26,6 +26,11 @@ it could reveal unrelated/restricted write activity.
 
 ## Requests
 
+- GET `/api/v1/persisted/capabilities` lists the currently authorized catalog
+  with fixed current knowledge time, per-series credit, and earliest_start /
+  latest_end retained interval bounds (nullable). Bounds describe reported
+  intervals, including explicit missing rows, not gap-free coverage or the
+  availability of the value. No unauthorized metadata or data values appear.
 - GET `/api/v1/persisted/snapshot?at=...&as_of=...`
   returns only the authorized members of the catalog, with their full native
   interval at the requested instant. Both parameters default to the current
@@ -69,8 +74,42 @@ restricted or expired series returns the same generic 404, and denied catalog
 members disappear from snapshot results. Rights are evaluated again after
 database reads and immediately before response construction.
 
-Remaining work: explicit process configuration and real frontend selection,
+Remaining work: real frontend selection,
 real source status and coverage, durable ingestion and retention policy,
 end-to-end tests with the opt-in transport and server, and any separate
 authenticated or derivative/export functionality. No live data are fetched or
 deployed by this module; tests use invented provider values and fake grants.
+
+## Optional executable mount
+
+The executable also supports a deliberate paired environment opt-in. With
+neither setting present, it serves the unchanged synthetic demo. To mount real
+physical-flow history read routes, set both:
+
+```sh
+CONTROL_ROOM_ENABLE_PUBLIC_FLOWS=1 \
+CONTROL_ROOM_PERSISTED_DB=/data/control-room.sqlite \
+control-room
+```
+
+The operator must supply an existing, initialized absolute local SQLite file populated by
+an approved importer. This standalone read mount opens SQLite in read-only mode,
+validates the known schema version and read schema, and never creates/migrates or
+opens a writer pool. A later combined scheduler may explicitly share its one
+Store with Application::from_public_flow_store after selecting the reviewed
+registry, without creating another writer. Mount its data directory in Docker; no private paths or
+credentials are built into the image. Populate it before starting the server;
+do not run a separate writer concurrently. This mode selects only the reviewed
+three-series CC BY physical-flow public registry. A rights expiry still
+blocks the values and restricted metadata. It adds no automatic collection,
+price permissions, or authenticated audience. The main dashboard and its
+original routes remain visibly synthetic until an explicit, reviewed live
+frontend selection is provided. Missing/invalid configuration fails closed
+with a static startup message, not fallback to invented observations.
+
+The optional local PMTiles configuration remains independent; setting
+CONTROL_ROOM_BASEMAP to a reviewed, publicly shareable archive adds map
+context in either mode, using the existing local basemap rules. No archive or
+history route is enabled implicitly. The combined in-process constructor can
+reuse the same Store and an explicitly selected Basemap, avoiding additional
+database writers or duplicate archive initialization.

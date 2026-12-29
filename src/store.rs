@@ -32,6 +32,8 @@ pub enum StoreError {
     Coverage,
     #[error("local database unavailable")]
     Database,
+    #[error("read-only storage")]
+    ReadOnly,
 }
 type Result<T> = std::result::Result<T, StoreError>;
 type Tx<'a> = Transaction<'a, Sqlite>;
@@ -39,7 +41,7 @@ type Tx<'a> = Transaction<'a, Sqlite>;
 /// One instance per process. Every writer uses the same one-connection pool.
 #[derive(Clone)]
 pub struct Store {
-    writer: SqlitePool,
+    writer: Option<SqlitePool>,
     readers: SqlitePool,
     registry: Registry<'static>,
 }
@@ -399,10 +401,40 @@ impl Store {
             .connect_with(options.read_only(true).pragma("query_only", "ON"))
             .await?;
         Ok(Self {
-            writer,
+            writer: Some(writer),
             readers,
             registry,
         })
+    }
+
+    /// Dedicated reader for an existing initialized database. Reuse exactly
+    /// the same audit schema validator and per-connection READONLY pool setup,
+    /// never initialize, migrate, change journal mode or open a writer.
+    pub async fn open_read_only_with_registry(
+        path: impl AsRef<Path>,
+        registry: Registry<'static>,
+    ) -> Result<Self> {
+        let options = SqliteConnectOptions::new()
+            .filename(path.as_ref())
+            .create_if_missing(false)
+            .read_only(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5))
+            .pragma("query_only", "ON")
+            .pragma("trusted_schema", "OFF");
+        let expected = std::sync::Arc::new(expected_v1_schema().await?);
+        let mut probe = SqliteConnection::connect_with(&options).await?;
+        validate_v1_against(&mut probe, &expected).await?;
+        probe.close().await?;
+        let readers = reader_pool_options(expected).connect_with(options).await?;
+        Ok(Self {
+            writer: None,
+            readers,
+            registry,
+        })
+    }
+    fn writer(&self) -> Result<&SqlitePool> {
+        self.writer.as_ref().ok_or(StoreError::ReadOnly)
     }
 
     /// Install a date-effective external alias; conflicting overlapping mappings
@@ -420,7 +452,7 @@ impl Store {
         if origin != Origin::Synthetic || !synthetic_provider(provider) {
             return Err(StoreError::Unavailable);
         }
-        let mut tx = self.writer.begin().await?;
+        let mut tx = self.writer()?.begin().await?;
         source(&mut tx, provider, origin).await?;
         zone(&mut tx, zone_id).await?;
         sqlx::query("INSERT INTO zone_mappings(provider,alias,zone,valid_from,valid_until) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM zone_mappings WHERE provider=? AND alias=? AND zone=? AND valid_from=? AND valid_until=?)")
@@ -563,7 +595,7 @@ impl Store {
         if checkpoint.through.timestamp_subsec_nanos() != 0 {
             return Err(DomainError::Interval.into());
         }
-        let mut tx = self.writer.begin().await?;
+        let mut tx = self.writer()?.begin().await?;
         source(&mut tx, &checkpoint.provider, checkpoint.origin).await?;
         let stream = match plan {
             Some((purpose, keys, _)) => planned_stream(&checkpoint.stream, purpose, keys),
@@ -784,9 +816,59 @@ impl Store {
         Ok(Some(result))
     }
 
+    /// Earliest/latest retained delivery boundaries for an authorized, exact
+    /// persisted identity. Bounds include explicit missing samples; they do
+    /// not imply continuous coverage or values in every reported interval.
+    pub(crate) async fn public_coverage(
+        &self,
+        key: &SeriesKey,
+        as_of: DateTime<Utc>,
+    ) -> Result<Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)>> {
+        if self.public_read_credit(key).is_none() {
+            return Ok(None);
+        }
+        let known = as_of.min(Utc::now()).timestamp_micros();
+        let sql = format!(
+            "SELECT
+                (SELECT start_s FROM observations WHERE series_id=k.id
+                 AND end_s-start_s=k.resolution_seconds AND start_s%k.resolution_seconds=0
+                 AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
+                 ORDER BY start_s ASC LIMIT 1) AS earliest,
+                (SELECT end_s FROM observations WHERE series_id=k.id
+                 AND end_s-start_s=k.resolution_seconds AND start_s%k.resolution_seconds=0
+                 AND seen_us<=? AND (published_us IS NULL OR published_us<=?)
+                 ORDER BY start_s DESC LIMIT 1) AS latest
+             FROM series k JOIN sources s ON s.id=k.provider
+             WHERE {EXACT_SERIES} AND s.origin='provider'"
+        );
+        let q = sqlx::query(&sql)
+            .bind(known)
+            .bind(known)
+            .bind(known)
+            .bind(known);
+        let row = bind_series(q, key).fetch_optional(&self.readers).await?;
+        if self.public_read_credit(key).is_none() {
+            return Ok(None);
+        }
+        let Some(row) = row else {
+            return Ok(Some((None, None)));
+        };
+        let earliest = row
+            .try_get::<Option<i64>, _>("earliest")?
+            .map(utc_s)
+            .transpose()?;
+        let latest = row
+            .try_get::<Option<i64>, _>("latest")?
+            .map(utc_s)
+            .transpose()?;
+        Ok(Some((earliest, latest)))
+    }
+
     pub async fn close(self) {
         self.readers.close().await;
-        self.writer.close().await
+        if let Some(writer) = self.writer {
+            writer.close().await
+        }
     }
 }
 fn decode_observation(

@@ -379,4 +379,49 @@ async fn corrupt_provider_identity_matching_an_allowed_id_never_reaches_history_
     assert_eq!(snap["readings"].as_array().unwrap().len(), 1);
     assert!(snap["readings"][0]["reading"]["value_milli"].is_null());
     assert!(snap["readings"][0]["last_known"].is_null());
+    // Authorized configured metadata can remain visible, but a corrupted
+    // stored identity must not supply bounds (a different scope's history).
+    let (_, coverage) = request(&app, "/api/v1/persisted/capabilities").await;
+    let entry = &coverage["series"][0];
+    assert_eq!(coverage["series"].as_array().unwrap().len(), 1);
+    assert_eq!(entry["series"]["id"], "BB");
+    assert!(entry["earliest_start"].is_null());
+    assert!(entry["latest_end"].is_null());
+}
+
+#[tokio::test]
+async fn coverage_only_reports_authorized_catalog_bounds_not_raw_or_restricted_values() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let store = Store::open_with_registry(&path, Registry::new(&FULL))
+        .await
+        .unwrap();
+    populate(&store).await;
+    store.close().await;
+    let store = Store::open_with_registry(&path, Registry::new(&RESTRICTED))
+        .await
+        .unwrap();
+    let app = history::router(store, vec![series("BB"), series("CC"), series("DD")]).unwrap();
+    let (status, body) = request(&app, "/api/v1/persisted/capabilities").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["mode"], "persisted");
+    let allowed = body["series"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0]["series"]["id"], "BB");
+    assert_eq!(
+        allowed[0]["earliest_start"],
+        t(900).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    );
+    assert_eq!(
+        allowed[0]["latest_end"],
+        t(4500).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    );
+    assert!(!body.to_string().contains("99999"));
+    assert!(!body.to_string().contains("value_milli"));
+    assert_eq!(
+        request(&app, "/api/v1/persisted/capabilities?unexpected=sensitive")
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 }

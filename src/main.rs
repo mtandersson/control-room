@@ -9,15 +9,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind: SocketAddr = std::env::var("CONTROL_ROOM_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
         .parse()?;
+    let mode =
+        control_room::runtime::ReadMode::from_environment().map_err(|error| error.to_string())?;
+    let basemap = control_room::basemap::Basemap::from_environment();
+    let application = control_room::runtime::Application::build_with_basemap(&mode, basemap)
+        .await
+        .map_err(|error| error.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
-        "Control Room (synthetic demo): http://{}",
+        "Control Room ({}): http://{}",
+        application.startup_label(),
         listener.local_addr()?
     );
-    let basemap = control_room::basemap::Basemap::from_environment();
-    axum::serve(listener, control_room::http::router_with_basemap(basemap))
+    let result = axum::serve(listener, application.router.clone())
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
+    application.close().await;
+    result?;
     Ok(())
 }
 

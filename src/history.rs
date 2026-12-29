@@ -98,6 +98,7 @@ pub fn router(store: Store, catalog: Vec<PublishedSeries>) -> Result<Router, Cat
     Ok(Router::new()
         .route("/api/v1/persisted/snapshot", get(snapshot))
         .route("/api/v1/persisted/series", get(series))
+        .route("/api/v1/persisted/capabilities", get(capabilities))
         .layer(middleware::from_fn(no_store))
         .with_state(state))
 }
@@ -457,6 +458,66 @@ async fn snapshot(
             at,
             as_of: known,
             readings,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapabilitiesQuery {}
+#[derive(Serialize)]
+struct Coverage {
+    series: Descriptor,
+    earliest_start: Option<DateTime<Utc>>,
+    latest_end: Option<DateTime<Utc>>,
+}
+#[derive(Serialize)]
+struct Capabilities {
+    mode: &'static str,
+    as_of: DateTime<Utc>,
+    series: Vec<Coverage>,
+}
+async fn capabilities(
+    State(state): State<ReadState>,
+    query: Result<Query<CapabilitiesQuery>, QueryRejection>,
+) -> Response {
+    if query.is_err() {
+        return invalid();
+    }
+    let known = Utc::now();
+    let Ok(_permit) = state.slots.try_acquire() else {
+        return busy();
+    };
+    let mut coverage = Vec::new();
+    for series in state.catalog.values() {
+        if state.store.public_read_credit(&series.key).is_none() {
+            continue;
+        }
+        match state.store.public_coverage(&series.key, known).await {
+            Ok(Some((start, end))) => coverage.push((series, start, end)),
+            Ok(None) => continue,
+            Err(_) => return busy(),
+        }
+    }
+    let series = coverage
+        .into_iter()
+        .filter_map(|(series, earliest_start, latest_end)| {
+            state
+                .store
+                .public_read_credit(&series.key)
+                .map(|credit| Coverage {
+                    series: descriptor(series, credit),
+                    earliest_start,
+                    latest_end,
+                })
+        })
+        .collect();
+    json_response(
+        StatusCode::OK,
+        Capabilities {
+            mode: "persisted",
+            as_of: known,
+            series,
         },
     )
 }
