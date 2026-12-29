@@ -41,7 +41,7 @@ paths, enforce applicable data-retention periods and deletion/revocation
 (including backups), bind source rights/attribution to all returned rows,
 and avoid shared caches for restricted data. No restricted audience is
 usable absent a real authenticated-entitlement implementation. No real
-provider grant or credential is shipped here. No actual provider-data
+provider grant is active by default; no credentials are shipped. No actual provider-data
 export, cache or network path is added by the registry/store work.
 
 ## Reviewed opt-in physical-flow import and display
