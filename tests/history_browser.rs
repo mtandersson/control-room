@@ -6,13 +6,17 @@ use axum::Router;
 use chrono::{DateTime, TimeDelta, Utc};
 use control_room::{
     documented_gaps::{DocumentedGap, GapNotice},
-    domain::{Id, Interval, Observation, Origin, Provenance, Quality, Quantity},
+    domain::{
+        BorderId, Id, Interval, Metric, NamedLink, Observation, Origin, Provenance, Quality,
+        Quantity, SeriesKey, ZoneId,
+    },
+    history::{self, NamedLinkPresentation, ProductKind, PublishedSeries},
     rights::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey},
     runtime::{Application, ReadMode},
     sources::pilot::Pilot,
     store::{Checkpoint, ProviderPurpose, Store},
 };
-use std::{path::Path, process::Command};
+use std::{num::NonZeroU32, path::Path, process::Command};
 use tokio::{net::TcpListener, task::JoinHandle};
 
 const fn grant(provider: &'static str, series: &'static str, scope: &'static str) -> ReviewedGrant {
@@ -41,7 +45,7 @@ const fn grant(provider: &'static str, series: &'static str, scope: &'static str
     }
 }
 const SVK: &str = "net-cross-border-physical-flows";
-static GRANTS: [ReviewedGrant; 3] = [
+static GRANTS: [ReviewedGrant; 9] = [
     grant("svk", SVK, "physical-flow|DK2|SE4|900s"),
     grant("svk", SVK, "physical-flow|SE3|SE4|900s"),
     grant(
@@ -49,7 +53,190 @@ static GRANTS: [ReviewedGrant; 3] = [
         "electricity-prodex-5-min-realtime-exchange-sweden",
         "physical-flow|DK2|SE4|300s",
     ),
+    // Structural named-product IDs only. All link labels, upstream keys,
+    // rights and observed values are invented test fixtures; never public.
+    grant(
+        "neso",
+        "fixture-archive-one",
+        "physical-named-link|fixture-one|BE|GB|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-archive-two",
+        "physical-named-link|fixture-two|BE|GB|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-archive-dk",
+        "physical-named-link|fixture-dk|DK1|GB|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-archive-no",
+        "physical-named-link|fixture-no|GB|NO2|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-archive-nl",
+        "physical-named-link|fixture-nl|GB|NL|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-daily-one",
+        "physical-named-link|fixture-one|BE|GB|GB|1800s",
+    ),
 ];
+fn named_fixture_catalog() -> Vec<PublishedSeries> {
+    [
+        (
+            "fixture-one",
+            "Invented Link A",
+            "BE",
+            "GB",
+            "fixture-archive-one",
+            true,
+        ),
+        (
+            "fixture-two",
+            "Invented Link B",
+            "BE",
+            "GB",
+            "fixture-archive-two",
+            true,
+        ),
+        (
+            "fixture-dk",
+            "Invented Denmark Link",
+            "DK1",
+            "GB",
+            "fixture-archive-dk",
+            true,
+        ),
+        (
+            "fixture-no",
+            "Invented Norway Link",
+            "GB",
+            "NO2",
+            "fixture-archive-no",
+            true,
+        ),
+        (
+            "fixture-nl",
+            "Invented Netherlands Link",
+            "GB",
+            "NL",
+            "fixture-archive-nl",
+            true,
+        ),
+        (
+            "fixture-one",
+            "Invented Link A",
+            "BE",
+            "GB",
+            "fixture-daily-one",
+            false,
+        ),
+    ]
+    .into_iter()
+    .map(|(link, label, a, b, upstream, archive)| {
+        let product_id = if archive {
+            "neso-archive2026"
+        } else {
+            "neso-daily"
+        };
+        PublishedSeries {
+            id: id(&format!("{product_id}-{link}")),
+            key: SeriesKey {
+                provider: id("neso"),
+                upstream_series: id(upstream),
+                metric: Metric::ActualNamedLinkFlow(
+                    NamedLink::new(
+                        id(link),
+                        BorderId::new(ZoneId::new(a).unwrap(), ZoneId::new(b).unwrap()).unwrap(),
+                        ZoneId::new("GB").unwrap(),
+                    )
+                    .unwrap(),
+                ),
+                resolution_seconds: NonZeroU32::new(1800).unwrap(),
+            },
+            expected_delay_seconds: if archive { 21 * 86400 } else { 86400 },
+            last_known_periods: 48,
+            named_link_presentation: Some(NamedLinkPresentation {
+                label,
+                product_id: id(product_id),
+                product_label: if archive {
+                    "NESO Historic Demand (2026 archive)"
+                } else {
+                    "NESO Daily Demand Update"
+                },
+                product_kind: if archive {
+                    ProductKind::Archive
+                } else {
+                    ProductKind::Rolling
+                },
+            }),
+        }
+    })
+    .collect()
+}
+async fn populate_named(store: &Store) {
+    let period = window("2026-09-10T00:00:00Z", "2026-09-10T12:30:00Z");
+    for series in named_fixture_catalog() {
+        let is_daily = series.id.as_str().starts_with("neso-daily-");
+        let value = match series.key.upstream_series.as_str() {
+            "fixture-archive-one" => Some(-1001),
+            "fixture-archive-two" => Some(0),
+            "fixture-archive-dk" => None,
+            "fixture-archive-no" => Some(123456),
+            "fixture-archive-nl" => Some(-98765),
+            "fixture-daily-one" => Some(5000),
+            _ => unreachable!(),
+        };
+        let row = |start: &str, value: Option<i64>| {
+            let at = t(start);
+            Observation {
+                series: series.key.clone(),
+                interval: Interval::new(at, at + TimeDelta::minutes(30)).unwrap(),
+                quantity: value.map(Quantity::PowerMilliMw),
+                quality: if value.is_none() {
+                    Quality::Missing
+                } else if is_daily {
+                    Quality::Preliminary
+                } else {
+                    Quality::Reported
+                },
+                provenance: Provenance {
+                    origin: Origin::Provider,
+                    adapter_version: id("invented-named-ui-fixture"),
+                    rights_version: id("test-only"),
+                    source_revision: None,
+                    published_at: None,
+                    first_seen: t("2026-10-25T01:00:00Z"),
+                },
+            }
+        };
+        let rows = [
+            row("2026-09-10T11:00:00Z", Some(0)),
+            row("2026-09-10T11:30:00Z", None),
+            row("2026-09-10T12:00:00Z", value),
+        ];
+        store
+            .ingest_provider_window(
+                &Checkpoint {
+                    provider: series.key.provider.clone(),
+                    origin: Origin::Provider,
+                    stream: id("named-fixture-oneoff"),
+                    through: period.end(),
+                },
+                ProviderPurpose::OneOff,
+                std::slice::from_ref(&series.key),
+                period,
+                &rows,
+            )
+            .await
+            .unwrap();
+    }
+}
 fn id(s: &str) -> Id {
     Id::new(s).unwrap()
 }
@@ -172,6 +359,7 @@ async fn reproducible_history_browser() {
         .await
         .unwrap();
     populate(&writer).await;
+    populate_named(&writer).await;
     writer.close().await;
     // Same database, distinct authorized and denied read-only pools. No fake
     // grant or fixture is accepted by the executable, Docker, or actual CLI.
@@ -187,25 +375,40 @@ async fn reproducible_history_browser() {
             .unwrap(),
     )
     .unwrap();
+    // Invented named and union catalogs, composed through the actual history
+    // API metadata contract. They use the same test-only read-only registry,
+    // never the production NESO catalog or provider transport.
+    let named_reader = Store::open_read_only_with_registry(&path, Registry::new(&GRANTS))
+        .await
+        .unwrap();
+    let mut union_catalog = history::pilot_flow_catalog();
+    union_catalog.extend(named_fixture_catalog());
+    let union = control_room::http::router()
+        .merge(history::router(named_reader.clone(), union_catalog).unwrap());
+    let named_only = control_room::http::router()
+        .merge(history::router(named_reader.clone(), named_fixture_catalog()).unwrap());
     let demo = Application::build(&ReadMode::Demo).await.unwrap();
     let (a, a_task) = loopback(allowed.router.clone()).await;
     let (b, b_task) = loopback(demo.router.clone()).await;
     let (c, c_task) = loopback(denied.router.clone()).await;
+    let (d, d_task) = loopback(union).await;
+    let (e, e_task) = loopback(named_only).await;
     let result = tokio::task::spawn_blocking(move || {
         Command::new("node")
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .args(["frontend/tests/history.browser.mjs", &a, &b, &c])
+            .args(["frontend/tests/history.browser.mjs", &a, &b, &c, &d, &e])
             .output()
     })
     .await
     .unwrap();
-    for task in [a_task, b_task, c_task] {
+    for task in [a_task, b_task, c_task, d_task, e_task] {
         task.abort();
         let _ = task.await;
     }
     allowed.close().await;
     denied.close().await;
     demo.close().await;
+    named_reader.close().await;
     let output = result.expect("start Node browser runner");
     println!("{}", String::from_utf8_lossy(&output.stdout));
     assert!(

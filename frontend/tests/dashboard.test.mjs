@@ -177,3 +177,5 @@ test('offline context label avoids horizontal/vertical/diagonal physical lines a
  assert.equal(labelCrossesFlow(box,{ax:0,ay:100,bx:60,by:100}),false);
  assert.equal(labelCrossesFlow(box,{ax:200,ay:0,bx:200,by:200}),false);
 });
+
+import "./named-link.test.mjs";

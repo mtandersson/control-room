@@ -1,4 +1,4 @@
-// Browser regression launched only against the integration test's three
+// Browser regression launched only against the integration test's isolated
 // ephemeral loopback servers with invented observations. No deployed instance,
 // real provider rows, interactive profile, browser extension or remote target.
 import assert from 'node:assert/strict';
@@ -7,10 +7,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const [configured, unconfigured, denied] = process.argv.slice(2).map(value=>new URL(value));
-assert.ok(configured&&unconfigured&&denied);
-for(const url of [configured,unconfigured,denied]) assert.equal(url.hostname,'127.0.0.1');
-const origins=new Set([configured.origin,unconfigured.origin,denied.origin]);
+const [configured, unconfigured, denied, union, namedOnly] = process.argv.slice(2).map(value=>new URL(value));
+assert.ok(configured&&unconfigured&&denied&&union&&namedOnly);
+for(const url of [configured,unconfigured,denied,union,namedOnly]) assert.equal(url.hostname,'127.0.0.1');
+const origins=new Set([configured.origin,unconfigured.origin,denied.origin,union.origin,namedOnly.origin]);
 const profile=await mkdtemp(join(tmpdir(),'control-room-invented-browser-'));
 const flags=['--headless=new','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'];
 // Isolated CI runner/local sandbox only, never the owner's browser profile.
@@ -208,6 +208,58 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.equal(await evaluate(`document.querySelector('.chart')!==null`),false);
  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Open synthetic demo').click()`);await until(`document.querySelector('.demo-chip')!==null`);
  assert.ok(!await evaluate(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Historical observations')`));
+ // Named-only source products: default geography covers Europe, not Nordic
+ // placeholders. All quantities and parallel link names below are invented.
+ await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+ const namedUrl=new URL(namedOnly);namedUrl.search=new URLSearchParams({mode:'persisted',series:'neso-archive2026-fixture-one',at:'2026-09-10T12:00:00Z'}).toString();
+ const namedStart=requests.length;
+ await call('Page.navigate',{url:namedUrl.href});
+ await until(`document.querySelector('#map-title')?.textContent.includes('named-link') && document.querySelector('[data-zone=GB]')!==null && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelectorAll('.zones-panel tbody tr[data-series]').length===5`);
+ assert.equal(await evaluate(`document.querySelector('.demo-chip')!==null || document.querySelector('[data-zone=SE4]')!==null`),false);
+ assert.ok(await evaluate(`document.querySelector('.metrics').textContent.includes('21 d') && document.querySelector('.metrics').textContent.includes('NAMED LINK SERIES') && document.querySelector('.inspector').textContent.includes('Not a border total') && document.querySelector('.inspector').textContent.includes('GB') && document.querySelector('.inspector').textContent.includes('Invented browser fixture (TEST ONLY; not provider readings)')`));
+ assert.equal(await evaluate(`document.querySelector('.history-input input').step`),'1800');
+ const extractRows=()=>evaluate(`Object.fromEntries([...document.querySelectorAll('.zones-panel tbody tr[data-series]')].map(tr=>[tr.dataset.series,tr.cells[1].textContent.trim()]))`);
+ assert.deepEqual(await extractRows(),{'neso-archive2026-fixture-dk':'Unavailable','neso-archive2026-fixture-nl':'-98.765','neso-archive2026-fixture-no':'123.456','neso-archive2026-fixture-one':'-1.001','neso-archive2026-fixture-two':'0'});
+ assert.ok(await evaluate(`document.querySelector('.zones-panel tr[data-series="neso-archive2026-fixture-one"]').textContent.includes('GB → BE') && document.querySelector('.zones-panel tr[data-series="neso-archive2026-fixture-two"]').textContent.includes('No net flow') && document.querySelector('.zones-panel').textContent.includes('GB metered')`));
+ assert.deepEqual(await evaluate(`[...document.querySelectorAll('.history-input optgroup')].map(g=>g.label).sort()`),['NESO Daily Demand Update','NESO Historic Demand (2026 archive)']);
+ assert.ok(!await evaluate(`document.querySelector('[data-zone="DK1"],[data-zone="NO2"]')`),'history-only geometry aliases retain source geometry IDs');
+ await until(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]')?.dataset.lane==='-0.5'`);
+ assert.ok(await evaluate(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]').textContent.includes('Invented Link A')`));
+ async function chooseSeries(id){
+   await evaluate(`(()=>{const el=document.querySelector('.history-input select');el.value=${JSON.stringify(id)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ }
+ await chooseSeries('neso-archive2026-fixture-two');
+ try { await until(`document.querySelector('.inspector h2')?.textContent.includes('Invented Link B') && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]')?.dataset.lane==='0.5'`);}catch(error){console.error('Invented named fixture marker diagnostics',JSON.stringify(await evaluate(`({heading:document.querySelector('.inspector h2')?.textContent,series:document.querySelector('.history-input select')?.value,points:document.querySelector('.price-table summary')?.textContent,markers:[...document.querySelectorAll('.flow-marker')].map(e=>[e.dataset.border,e.dataset.lane,e.textContent]),zones:[...document.querySelectorAll('.zone-marker')].map(e=>e.dataset.zone)})`)));throw error;}
+ assert.equal((await extractRows())['neso-archive2026-fixture-two'],'0');
+ const dailyStart=requests.length;
+ await chooseSeries('neso-daily-fixture-one');
+ await until(`document.querySelector('.inspector').textContent.includes('NESO Daily Demand Update') && document.querySelector('.inspector').textContent.includes('preliminary rolling product') && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelectorAll('.zones-panel tbody tr[data-series]').length===1`);
+ assert.deepEqual(await extractRows(),{'neso-daily-fixture-one':'5'});
+ assert.ok(await evaluate(`document.querySelector('.zones-panel').textContent.includes('preliminary') && document.querySelector('.metrics').textContent.includes('1 d')`));
+ const dailyRequests=requests.slice(dailyStart).map(u=>new URL(u)).filter(u=>u.pathname==='/api/v1/persisted/series');
+ assert.equal(dailyRequests.length,1);assert.equal(dailyRequests[0].searchParams.get('series_id'),'neso-daily-fixture-one');
+ await evaluate(`document.querySelector('.maplibregl-ctrl-zoom-in').click()`);await new Promise(r=>setTimeout(r,500));
+ await evaluate(`document.querySelector('.map canvas').focus({preventScroll:true})`);
+ await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39,nativeVirtualKeyCode:39,modifiers:0});
+ await call('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39,nativeVirtualKeyCode:39,modifiers:0});
+ await new Promise(r=>setTimeout(r,800));
+ assert.equal(await evaluate(`document.querySelector('.map canvas')===document.activeElement`),true);
+ await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await new Promise(r=>setTimeout(r,500));
+ assert.equal(await evaluate(`document.documentElement.scrollWidth>innerWidth`),false);
+ // Union server supports both catalogs and region changes without merging
+ // their rows. Same selected interval is preserved, rather than filled.
+ const combined=new URL(union);combined.search=namedUrl.search;
+ await call('Page.navigate',{url:combined.href});
+ await until(`document.querySelector('#map-title')?.textContent.includes('named-link') && document.querySelector('.history-input select')?.value==='neso-archive2026-fixture-one' && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
+ await chooseSeries('svk-se3-se4');
+ await until(`document.querySelector('#map-title')?.textContent.includes('bidding-zone') && document.querySelector('.inspector h2')?.textContent.includes('SE3') && document.querySelector('[data-zone=SE4]')!==null && document.querySelector('.price-table summary')?.textContent.includes('(96)')`);
+ assert.equal(await evaluate(`document.querySelector('.zones-panel tbody tr[data-series^="neso-"]')!==null`),false);
+ await chooseSeries('neso-daily-fixture-one');
+ await until(`document.querySelector('#map-title')?.textContent.includes('named-link') && document.querySelector('.inspector').textContent.includes('NESO Daily Demand Update') && document.querySelector('[data-zone=GB]')!==null && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
+ assert.deepEqual(await extractRows(),{'neso-daily-fixture-one':'5'});
+ const namedHref=await evaluate(`location.href`);assert.equal(new URL(namedHref).searchParams.get('series'),'neso-daily-fixture-one');
+ await call('Page.navigate',{url:namedHref});await until(`document.querySelector('.history-input select')?.value==='neso-daily-fixture-one' && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
+ assert.ok(!requests.slice(namedStart).some(u=>['/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)),'named-only and union historical interactions never request demo readings');
  await call('Fetch.disable');
  assert.ok(requests.every(u=>{const url=new URL(u);return !/^https?:$/.test(url.protocol)||origins.has(url.origin);}), 'browser attempted a non-loopback network request');
  assert.equal(exceptions.length,0);
@@ -216,4 +268,4 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
   clearTimeout(startupTimer);
   try{ws?.close();}finally{await stopBrowser();}
  }
- console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, no external requests; test browser and profile closed.');
+ console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, named-only/union products, separate parallel link lanes/signs, GB measurement end, mobile/keyboard and no external requests; test browser and profile closed.');
