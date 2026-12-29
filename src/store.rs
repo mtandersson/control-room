@@ -2,6 +2,7 @@
 //! as an HTTP/export interface. Provider data is denied unless reviewed exact
 //! series rights cover its acquisition, retention and intended output.
 //! Synthetic writes are private trusted generators only, never HTTP inputs.
+use crate::documented_gaps::{DocumentedGap, GapNotice};
 use crate::domain::*;
 use crate::rights::{Credit, Operation, Registry, RightsKey, Viewer, series_scope};
 use chrono::{DateTime, Utc};
@@ -90,6 +91,13 @@ impl fmt::Debug for StoredObservation {
         out.debug_struct("StoredObservation")
             .finish_non_exhaustive()
     }
+}
+
+/// Documentary absence, not an observation. Historical values remain separate.
+#[derive(Clone, Copy, Debug)]
+pub struct StoredDocumentedGap {
+    pub disposition: DocumentedGap,
+    pub recorded_at: DateTime<Utc>,
 }
 
 struct SeriesFields<'a> {
@@ -264,6 +272,7 @@ async fn zone(tx: &mut Tx<'_>, id: &ZoneId) -> Result<()> {
     Ok(())
 }
 const MIGRATION_V1: &str = include_str!("../migrations/0001_domain.sql");
+const MIGRATION_V2: &str = include_str!("../migrations/0002_documented_gaps.sql");
 
 async fn schema_objects(
     connection: &mut SqliteConnection,
@@ -275,34 +284,53 @@ async fn schema_objects(
     .await?)
 }
 
-type SchemaSignature = Vec<(String, String, Option<String>)>;
+pub(crate) struct SchemaSignature {
+    version: i64,
+    objects: Vec<(String, String, Option<String>)>,
+}
 
 /// Derive the expected schema from the migration exclusively in memory.
-pub(crate) async fn expected_v1_schema() -> Result<SchemaSignature> {
-    let mut reference =
-        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
+pub(crate) async fn expected_schema(version: i64) -> Result<SchemaSignature> {
+    if !matches!(version, 1 | 2) {
+        return Err(StoreError::Schema(version));
+    }
+    let mut reference = SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true)).await?;
     sqlx::raw_sql(MIGRATION_V1).execute(&mut reference).await?;
-    let expected = schema_objects(&mut reference).await?;
+    if version == 2 {
+        sqlx::raw_sql(MIGRATION_V2).execute(&mut reference).await?;
+    }
+    let objects = schema_objects(&mut reference).await?;
     reference.close().await?;
-    Ok(expected)
+    Ok(SchemaSignature { version, objects })
 }
 
 /// Validate the app schema, not merely an easily-colliding SQLite user_version.
 /// Additional unknown schema objects (including triggers) are not accepted.
-pub(crate) async fn validate_v1_against(
+pub(crate) async fn validate_schema_against(
     connection: &mut SqliteConnection,
     expected: &SchemaSignature,
 ) -> Result<()> {
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *connection)
-        .await?;
-    if version != 1 {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut *connection).await?;
+    if version != expected.version {
         return Err(StoreError::Schema(version));
     }
-    if schema_objects(&mut *connection).await? != *expected {
+    if schema_objects(&mut *connection).await? != expected.objects {
         return Err(StoreError::Corrupt);
     }
     Ok(())
+}
+
+pub(crate) async fn validate_known_schema(
+    connection: &mut SqliteConnection, expected_v1: &SchemaSignature, expected_v2: &SchemaSignature,
+) -> Result<i64> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&mut *connection).await?;
+    let expected = match version {
+        1 => expected_v1,
+        2 => expected_v2,
+        _ => return Err(StoreError::Schema(version)),
+    };
+    validate_schema_against(connection, expected).await?;
+    Ok(version)
 }
 
 fn writer_pool_options(schema: std::sync::Arc<SchemaSignature>) -> SqlitePoolOptions {
@@ -312,7 +340,7 @@ fn writer_pool_options(schema: std::sync::Arc<SchemaSignature>) -> SqlitePoolOpt
         .after_connect(move |connection, _| {
             let schema = schema.clone();
             Box::pin(async move {
-                validate_v1_against(connection, &schema)
+                validate_schema_against(connection, &schema)
                     .await
                     .map_err(|_| {
                         sqlx::Error::Protocol("unrecognized Control Room schema".into())
@@ -335,7 +363,7 @@ pub(crate) fn reader_pool_options(schema: std::sync::Arc<SchemaSignature>) -> Sq
         .after_connect(move |connection, _| {
             let schema = schema.clone();
             Box::pin(async move {
-                validate_v1_against(connection, &schema)
+                validate_schema_against(connection, &schema)
                     .await
                     .map_err(|_| sqlx::Error::Protocol("unrecognized Control Room schema".into()))
             })
@@ -374,7 +402,8 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(_) => return Err(StoreError::Database),
         };
-        let expected = std::sync::Arc::new(expected_v1_schema().await?);
+        let expected_v1 = expected_schema(1).await?;
+        let expected = std::sync::Arc::new(expected_schema(2).await?);
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
@@ -384,7 +413,7 @@ impl Store {
         if !created {
             let ro = options.clone().read_only(true).pragma("query_only", "ON");
             let mut probe = SqliteConnection::connect_with(&ro).await?;
-            validate_v1_against(&mut probe, &expected).await?;
+            validate_known_schema(&mut probe, &expected_v1, &expected).await?;
             probe.close().await?;
         }
         // Revalidate on the actual writer before changing journal mode as well,
@@ -399,12 +428,22 @@ impl Store {
             }
             let mut migration = connection.begin().await?;
             sqlx::raw_sql(MIGRATION_V1).execute(&mut *migration).await?;
-            sqlx::query("PRAGMA user_version=1")
+            sqlx::raw_sql(MIGRATION_V2).execute(&mut *migration).await?;
+            sqlx::query("PRAGMA user_version=2")
+                .execute(&mut *migration)
+                .await?;
+            migration.commit().await?;
+        } else if validate_known_schema(&mut connection, &expected_v1, &expected).await? == 1 {
+            let mut migration = connection.begin().await?;
+            // Validate inside the same transaction before upgrading an exact v1 schema.
+            validate_schema_against(&mut migration, &expected_v1).await?;
+            sqlx::raw_sql(MIGRATION_V2).execute(&mut *migration).await?;
+            sqlx::query("PRAGMA user_version=2")
                 .execute(&mut *migration)
                 .await?;
             migration.commit().await?;
         }
-        validate_v1_against(&mut connection, &expected).await?;
+        validate_schema_against(&mut connection, &expected).await?;
         connection.close().await?;
         // Connections can be replaced during the pool's life. Check each
         // actual connection before requesting WAL, not only the startup probe.
@@ -536,7 +575,7 @@ impl Store {
         if checkpoint.origin != Origin::Synthetic || !synthetic_provider(&checkpoint.provider) {
             return Err(StoreError::Unavailable);
         }
-        self.ingest_batch(checkpoint, observations, None).await
+        self.ingest_batch(checkpoint, observations, None, &[]).await
     }
 
     /// The caller supplies the exact successful bounded window, including any
@@ -549,6 +588,29 @@ impl Store {
         planned: &[SeriesKey],
         window: Interval,
         observations: &[Observation],
+    ) -> Result<usize> {
+        self.ingest_provider_window_with_gaps(
+            checkpoint,
+            purpose,
+            planned,
+            window,
+            observations,
+            &[],
+        )
+        .await
+    }
+
+    /// The caller explicitly supplies typed, reviewed source omissions only after
+    /// a successful authorized provider response. Omitted periods remain unknown
+    /// unless represented here. No fabricated observation can advance coverage.
+    pub async fn ingest_provider_window_with_gaps(
+        &self,
+        checkpoint: &Checkpoint,
+        purpose: ProviderPurpose,
+        planned: &[SeriesKey],
+        window: Interval,
+        observations: &[Observation],
+        documented: &[DocumentedGap],
     ) -> Result<usize> {
         if checkpoint.origin != Origin::Provider {
             return Err(StoreError::Unavailable);
@@ -584,19 +646,48 @@ impl Store {
                 return Err(StoreError::Revision);
             }
         }
+        let mut gaps = Vec::new();
+        let mut seen_gaps = std::collections::HashSet::new();
+        if !documented.is_empty() && purpose != ProviderPurpose::Scheduled {
+            return Err(StoreError::Coverage);
+        }
+        for &gap in documented {
+            let key = planned
+                .iter()
+                .find(|key| gap.covers(key))
+                .ok_or(StoreError::Coverage)?;
+            let key_id = key.db_id();
+            let interval = gap.interval();
+            let start = interval.start().timestamp();
+            if interval.start() < window.start()
+                || interval.end() > window.end()
+                || distinct
+                    .get(&key_id)
+                    .is_some_and(|rows| rows.contains_key(&start))
+                || !seen_gaps.insert((key_id, start))
+            {
+                return Err(StoreError::Coverage);
+            }
+            gaps.push((key, gap));
+        }
         if purpose == ProviderPurpose::Scheduled {
             for key in planned {
                 let expected = window.seconds() / i64::from(key.resolution_seconds.get());
-                if !distinct
-                    .get(&key.db_id())
-                    .is_some_and(|rows| i64::try_from(rows.len()).ok() == Some(expected))
-                {
+                let key_id = key.db_id();
+                let observed = distinct.get(&key_id).map_or(0, |rows| rows.len());
+                let acknowledged = gaps.iter().filter(|(k, _)| *k == key).count();
+                if i64::try_from(observed + acknowledged).ok() != Some(expected) {
                     return Err(StoreError::Coverage);
                 }
             }
         }
-        self.ingest_batch(checkpoint, observations, Some((purpose, planned, window)))
-            .await
+        self.ingest_batch(
+            checkpoint,
+            observations,
+            Some((purpose, planned, window)),
+            &gaps,
+        )
+        .await
     }
 
     /// All samples and the monotonic checkpoint are committed together.
@@ -605,6 +696,7 @@ impl Store {
         checkpoint: &Checkpoint,
         observations: &[Observation],
         plan: Option<(ProviderPurpose, &[SeriesKey], Interval)>,
+        documented: &[(&SeriesKey, DocumentedGap)],
     ) -> Result<usize> {
         if checkpoint.through.timestamp_subsec_nanos() != 0 {
             return Err(DomainError::Interval.into());
@@ -646,6 +738,9 @@ impl Store {
                 return Err(StoreError::Source);
             }
             inserted += usize::from(insert(&mut tx, o).await?);
+        }
+        for &(key, gap) in documented {
+            insert_documented_gap(&mut tx, key, gap).await?;
         }
         sqlx::query("INSERT INTO ingest_state(provider,stream,through_s) VALUES(?,?,?) ON CONFLICT(provider,stream) DO UPDATE SET through_s=MAX(through_s,excluded.through_s)")
             .bind(checkpoint.provider.as_str()).bind(stream).bind(checkpoint.through.timestamp()).execute(&mut *tx).await?;
@@ -878,6 +973,79 @@ impl Store {
         Ok(Some((earliest, latest)))
     }
 
+    /// Bounded rights-gated documented gaps, separate from observations.
+    /// A later visible actual observation always supersedes the disposition.
+    pub(crate) async fn public_documented_gaps(
+        &self,
+        key: &SeriesKey,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        as_of: DateTime<Utc>,
+    ) -> Result<Option<Vec<StoredDocumentedGap>>> {
+        if self.public_read_credit(key).is_none() {
+            return Ok(None);
+        }
+        let resolution = i64::from(key.resolution_seconds.get());
+        if to <= from
+            || (to - from).num_seconds() > resolution * 576
+            || [from, to].iter().any(|t| {
+                t.timestamp_subsec_nanos() != 0 || t.timestamp().rem_euclid(resolution) != 0
+            })
+        {
+            return Err(DomainError::Interval.into());
+        }
+        let known = as_of.min(Utc::now()).timestamp_micros();
+        let sql = format!(
+            "SELECT g.* FROM documented_gaps g
+            JOIN series k ON k.id=g.series_id JOIN sources s ON s.id=k.provider
+            WHERE {EXACT_SERIES} AND s.origin='provider' AND g.start_s>=? AND g.end_s<=?
+              AND g.recorded_us<=? AND NOT EXISTS (
+                 SELECT 1 FROM observations o WHERE o.series_id=g.series_id
+                   AND o.start_s=g.start_s AND o.end_s=g.end_s
+                   AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
+              ) ORDER BY g.start_s LIMIT 577"
+        );
+        let rows = bind_series(sqlx::query(&sql), key)
+            .bind(from.timestamp())
+            .bind(to.timestamp())
+            .bind(known)
+            .bind(known)
+            .bind(known)
+            .fetch_all(&self.readers)
+            .await?;
+        if self.public_read_credit(key).is_none() {
+            return Ok(None);
+        }
+        if rows.len() > 576 {
+            return Err(StoreError::Corrupt);
+        }
+        let mut gaps = Vec::with_capacity(rows.len());
+        let mut previous = None;
+        for row in rows {
+            let interval = Interval::new(
+                utc_s(row.try_get("start_s")?)?,
+                utc_s(row.try_get("end_s")?)?,
+            )?;
+            let disposition =
+                DocumentedGap::for_interval(key, interval).ok_or(StoreError::Corrupt)?;
+            let notice =
+                GapNotice::from_id(row.try_get("notice_id")?).ok_or(StoreError::Corrupt)?;
+            if notice != disposition.notice()
+                || row.try_get::<&str, _>("evidence_url")? != notice.evidence_url()
+                || row.try_get::<&str, _>("reviewed_on")? != notice.reviewed_on()
+                || previous == Some(interval.start())
+            {
+                return Err(StoreError::Corrupt);
+            }
+            previous = Some(interval.start());
+            gaps.push(StoredDocumentedGap {
+                disposition,
+                recorded_at: utc_us(row.try_get("recorded_us")?)?,
+            });
+        }
+        Ok(Some(gaps))
+    }
+
     pub async fn close(self) {
         self.readers.close().await;
         if let Some(writer) = self.writer {
@@ -943,8 +1111,7 @@ async fn preserve_earliest_receipt(
     Ok(())
 }
 
-async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
-    let s = &o.series;
+async fn ensure_series(tx: &mut Tx<'_>, s: &SeriesKey) -> Result<()> {
     let f = s.fields();
     let id = s.db_id();
     if let Some(z) = f.zone {
@@ -971,6 +1138,36 @@ async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
     {
         return Err(StoreError::Corrupt);
     }
+    Ok(())
+}
+
+async fn insert_documented_gap(tx: &mut Tx<'_>, key: &SeriesKey, gap: DocumentedGap) -> Result<()> {
+    if !gap.covers(key) {
+        return Err(StoreError::Coverage);
+    }
+    ensure_series(tx, key).await?;
+    let notice = gap.notice();
+    sqlx::query("INSERT INTO documented_gaps(series_id,start_s,end_s,notice_id,evidence_url,reviewed_on,recorded_us)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(series_id,start_s,end_s,notice_id) DO NOTHING")
+        .bind(key.db_id()).bind(gap.interval().start().timestamp()).bind(gap.interval().end().timestamp())
+        .bind(notice.id()).bind(notice.evidence_url()).bind(notice.reviewed_on()).bind(Utc::now().timestamp_micros())
+        .execute(&mut **tx).await?;
+    let existing = sqlx::query("SELECT evidence_url,reviewed_on,recorded_us FROM documented_gaps
+        WHERE series_id=? AND start_s=? AND end_s=? AND notice_id=?")
+        .bind(key.db_id()).bind(gap.interval().start().timestamp()).bind(gap.interval().end().timestamp())
+        .bind(notice.id()).fetch_one(&mut **tx).await?;
+    if existing.try_get::<&str,_>("evidence_url")? != notice.evidence_url()
+        || existing.try_get::<&str,_>("reviewed_on")? != notice.reviewed_on() {
+        return Err(StoreError::Corrupt);
+    }
+    utc_us(existing.try_get("recorded_us")?)?;
+    Ok(())
+}
+
+async fn insert(tx: &mut Tx<'_>, o: &Observation) -> Result<bool> {
+    let s = &o.series;
+    ensure_series(tx, s).await?;
+    let id = s.db_id();
     let p = &o.provenance;
     let start = o.interval.start().timestamp();
     let end = o.interval.end().timestamp();
@@ -1077,7 +1274,7 @@ mod pool_audit_tests {
     async fn replaced_file_at_pool_reconnect_is_rejected_before_wal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store.sqlite");
-        let expected = std::sync::Arc::new(expected_v1_schema().await.unwrap());
+        let expected = std::sync::Arc::new(expected_schema(1).await.unwrap());
         let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(false);
@@ -1094,7 +1291,7 @@ mod pool_audit_tests {
             .execute(&mut valid)
             .await
             .unwrap();
-        validate_v1_against(&mut valid, &expected).await.unwrap();
+        validate_schema_against(&mut valid, &expected).await.unwrap();
         valid.close().await.unwrap();
         let writer = writer_pool_options(expected)
             .acquire_timeout(Duration::from_secs(1))

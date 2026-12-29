@@ -299,19 +299,23 @@ async fn run(
         return Err(ImportError::InvalidPage);
     }
     rows.retain(|o| interval.contains(o.interval.start()));
-    if rows.is_empty() {
-        return Err(ImportError::Empty);
-    }
-    if purpose == Purpose::Scheduled {
-        // Rows have a single planned key, UTC alignment, exact native resolution,
-        // unique starts, and are within this window. Equal cardinality therefore
-        // proves coverage. An explicit provider null covers a missing reading;
-        // silence never does. Leave the durable cursor unchanged on any hole.
-        let expected = interval.seconds() / i64::from(key.resolution_seconds.get());
-        if rows.len() as i64 != expected {
-            return Err(ImportError::Incomplete);
+    let documented = if purpose == Purpose::Scheduled {
+        // A successful scoped response can acknowledge only the exact reviewed
+        // provider omission. Unknown holes (including a failed tail) still
+        // block the entire scheduled transaction.
+        crate::documented_gaps::dispositions_for_window(&key, interval, &rows).map_err(|_| {
+            if rows.is_empty() {
+                ImportError::Empty
+            } else {
+                ImportError::Incomplete
+            }
+        })?
+    } else {
+        if rows.is_empty() {
+            return Err(ImportError::Empty);
         }
-    }
+        Vec::new()
+    };
     let checkpoint = Checkpoint {
         provider: key.provider.clone(),
         stream: pilot.stream(purpose),
@@ -319,7 +323,7 @@ async fn run(
         through: interval.end(),
     };
     store
-        .ingest_provider_window(&checkpoint, purpose, keys, interval, &rows)
+        .ingest_provider_window_with_gaps(&checkpoint, purpose, keys, interval, &rows, &documented)
         .await
         .map_err(|_| ImportError::Unavailable)
 }
@@ -374,6 +378,36 @@ mod tests {
     }
     fn row(t: &str, v: f64) -> serde_json::Value {
         json!({"Minutes5UTC":t,"PriceArea":"DK2","ExchangeSweden":v})
+    }
+
+    #[tokio::test]
+    async fn only_successful_scoped_documented_empty_window_advances() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Store::open_with_registry(d.path().join("store.sqlite"), Registry::new(&GRANTS))
+            .await
+            .unwrap();
+        let p = Pilot::EnerginetDk2Se4;
+        let known = iv("2026-10-25T00:00:00Z", "2026-10-25T01:00:00Z");
+        let empty = sample(json!([]));
+        assert_eq!(run(&empty, &db, p, Purpose::Scheduled, known).await, Ok(0));
+        assert_eq!(
+            p.checkpoint(&db, Purpose::Scheduled).await.unwrap(),
+            Some(known.end())
+        );
+        let extended = iv("2026-10-25T00:00:00Z", "2026-10-25T01:05:00Z");
+        assert_eq!(
+            run(&empty, &db, p, Purpose::Scheduled, extended).await,
+            Err(ImportError::Empty)
+        );
+        assert_eq!(
+            p.checkpoint(&db, Purpose::Scheduled).await.unwrap(),
+            Some(known.end())
+        );
+        assert_eq!(
+            run(&empty, &db, p, Purpose::OneOff, known).await,
+            Err(ImportError::Empty)
+        );
+        assert_eq!(p.checkpoint(&db, Purpose::OneOff).await.unwrap(), None);
     }
 
     #[test]
