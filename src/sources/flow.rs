@@ -1,10 +1,10 @@
 //! Shared normalization for the two electricity-flow sources; deliberately no I/O.
 //! Receiving code must check ingestion/retention rights before parsing or storing rows.
-use std::{collections::HashMap, fmt, num::NonZeroU32};
+use super::pilot_spec::Pilot;
+use std::{collections::HashMap, fmt};
 
 use crate::domain::{
-    BorderId, Id, Interval, Metric, Observation, Origin, Provenance, Quality, Quantity, SeriesKey,
-    ZoneId,
+    Id, Interval, Metric, Observation, Origin, Provenance, Quality, Quantity, ZoneId,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 
@@ -45,80 +45,74 @@ pub struct ReadContext {
     pub origin: Origin,
 }
 
-pub(super) struct Source {
-    pub provider: &'static str,
-    pub series: &'static str,
-    pub step: NonZeroU32,
-    pub quality: Quality,
-}
-
-impl Source {
-    pub(super) fn measurement(
-        &self,
-        ctx: &ReadContext,
-        start: &str,
-        from: &str,
-        to: &str,
-        power: Option<f64>,
-    ) -> Result<Observation, FlowError> {
-        // Both provider UTC columns have a naive ISO timestamp; never use their local-time columns.
-        let start = NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M:%S")
-            .map_err(|_| FlowError::InvalidTimestamp)?
-            .and_utc();
-        if start.timestamp().rem_euclid(i64::from(self.step.get())) != 0 {
-            return Err(FlowError::InvalidTimestamp);
-        }
-        let end = start
-            .checked_add_signed(TimeDelta::seconds(self.step.get().into()))
-            .ok_or(FlowError::InvalidTimestamp)?;
-        let from = ZoneId::new(from).map_err(|_| FlowError::InvalidZone)?;
-        let to = ZoneId::new(to).map_err(|_| FlowError::InvalidZone)?;
-        let border = BorderId::new(from.clone(), to).map_err(|_| FlowError::InvalidZone)?;
-        let value = power
-            .map(|mw| {
-                // Fixed-point precision is 0.001 MW. Reject impossibly large values rather
-                // than saturating a float-to-integer cast or silently recording bad telemetry.
-                if !mw.is_finite() || mw.abs() > 10_000_000.0 {
-                    return Err(FlowError::InvalidPower);
-                }
-                border
-                    .orient(&from, (mw * 1000.0).round() as i64)
-                    .map(Quantity::PowerMilliMw)
-                    .map_err(|_| FlowError::InvalidPower)
-            })
-            .transpose()?;
-        let id = |s: &str| Id::new(s).map_err(|_| FlowError::InvalidObservation);
-        let observation = Observation {
-            series: SeriesKey {
-                provider: match ctx.origin {
-                    Origin::Provider => id(self.provider)?,
-                    Origin::Synthetic => id(&format!("synthetic:{}", self.provider))?,
-                },
-                upstream_series: id(self.series)?,
-                metric: Metric::ActualPhysicalFlow(border),
-                resolution_seconds: self.step,
-            },
-            interval: Interval::new(start, end).map_err(|_| FlowError::InvalidTimestamp)?,
-            quality: if value.is_none() {
-                Quality::Missing
-            } else {
-                self.quality
-            },
-            quantity: value,
-            provenance: Provenance {
-                origin: ctx.origin,
-                rights_version: ctx.rights_version.clone(),
-                first_seen: ctx.first_seen,
-                published_at: None,
-                adapter_version: id("v1")?,
-                source_revision: None,
-            },
-        };
-        observation
-            .validate()
-            .map_err(|_| FlowError::InvalidObservation)?;
-        Ok(observation)
+pub(super) fn measurement(
+    pilot: Pilot,
+    ctx: &ReadContext,
+    start: &str,
+    from: &str,
+    power: Option<f64>,
+) -> Result<Observation, FlowError> {
+    let mut series = pilot.key();
+    let Metric::ActualPhysicalFlow(border) = &series.metric else {
+        unreachable!("pilot identities are physical flows");
+    };
+    // Both provider UTC columns have a naive ISO timestamp; never use their local-time columns.
+    let start = NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M:%S")
+        .map_err(|_| FlowError::InvalidTimestamp)?
+        .and_utc();
+    if start
+        .timestamp()
+        .rem_euclid(i64::from(series.resolution_seconds.get()))
+        != 0
+    {
+        return Err(FlowError::InvalidTimestamp);
     }
+    let end = start
+        .checked_add_signed(TimeDelta::seconds(series.resolution_seconds.get().into()))
+        .ok_or(FlowError::InvalidTimestamp)?;
+    let from = ZoneId::new(from).map_err(|_| FlowError::InvalidZone)?;
+    if &from != border.a() && &from != border.b() {
+        return Err(FlowError::InvalidZone);
+    }
+    let value = power
+        .map(|mw| {
+            // Fixed-point precision is 0.001 MW. Reject impossibly large values rather
+            // than saturating a float-to-integer cast or silently recording bad telemetry.
+            if !mw.is_finite() || mw.abs() > 10_000_000.0 {
+                return Err(FlowError::InvalidPower);
+            }
+            border
+                .orient(&from, (mw * 1000.0).round() as i64)
+                .map(Quantity::PowerMilliMw)
+                .map_err(|_| FlowError::InvalidPower)
+        })
+        .transpose()?;
+    let id = |s: &str| Id::new(s).map_err(|_| FlowError::InvalidObservation);
+    if ctx.origin == Origin::Synthetic {
+        series.provider = id(&format!("synthetic:{}", series.provider.as_str()))?;
+    }
+    let observation = Observation {
+        series,
+        interval: Interval::new(start, end).map_err(|_| FlowError::InvalidTimestamp)?,
+        quality: if value.is_none() {
+            Quality::Missing
+        } else {
+            pilot.spec().quality
+        },
+        quantity: value,
+        provenance: Provenance {
+            origin: ctx.origin,
+            rights_version: ctx.rights_version.clone(),
+            first_seen: ctx.first_seen,
+            published_at: None,
+            adapter_version: id("v1")?,
+            source_revision: None,
+        },
+    };
+    observation
+        .validate()
+        .map_err(|_| FlowError::InvalidObservation)?;
+    Ok(observation)
 }
 
 /// Reconcile a single fetch window before storage, including multiple pages read

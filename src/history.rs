@@ -2,8 +2,9 @@
 //! The existing demo router does not mount these routes and stays synthetic.
 //! A caller must supply a trusted catalog and the rights-checked store.
 use crate::{
-    domain::{BorderId, Id, Metric, Quality, Quantity, SeriesKey, ZoneId},
+    domain::{Id, Metric, Quality, Quantity, SeriesKey},
     rights::{Credit, series_scope},
+    sources::pilot::Pilot,
     store::{Store, StoredObservation},
 };
 use axum::{
@@ -39,59 +40,21 @@ pub struct PublishedSeries {
 /// The verified pilot catalog has three physical series and no price series.
 /// The registry still independently authorizes these exact keys at read time.
 pub fn pilot_flow_catalog() -> Vec<PublishedSeries> {
-    [
-        (
-            "svk-dk2-se4",
-            "svk",
-            "net-cross-border-physical-flows",
-            "DK2",
-            "SE4",
-            900,
-            86_400,
-            192,
-        ),
-        (
-            "svk-se3-se4",
-            "svk",
-            "net-cross-border-physical-flows",
-            "SE3",
-            "SE4",
-            900,
-            86_400,
-            192,
-        ),
-        (
-            "energinet-dk2-se4",
-            "energinet",
-            "electricity-prodex-5-min-realtime-exchange-sweden",
-            "DK2",
-            "SE4",
-            300,
-            300,
-            12,
-        ),
-    ]
-    .into_iter()
-    .map(
-        |(id, provider, series, a, b, seconds, delay, lookback)| PublishedSeries {
-            id: Id::new(id).expect("static series identifier"),
-            key: SeriesKey {
-                provider: Id::new(provider).expect("static provider"),
-                upstream_series: Id::new(series).expect("static upstream series"),
-                metric: Metric::ActualPhysicalFlow(
-                    BorderId::new(
-                        ZoneId::new(a).expect("static zone"),
-                        ZoneId::new(b).expect("static zone"),
-                    )
-                    .expect("distinct zones"),
-                ),
-                resolution_seconds: seconds.try_into().expect("positive static resolution"),
-            },
-            expected_delay_seconds: delay,
-            last_known_periods: lookback,
-        },
-    )
-    .collect()
+    Pilot::ALL
+        .into_iter()
+        .map(|pilot| {
+            let (delay, lookback) = match pilot {
+                Pilot::SvkSe3Se4 | Pilot::SvkDk2Se4 => (86_400, 192),
+                Pilot::EnerginetDk2Se4 => (300, 12),
+            };
+            PublishedSeries {
+                id: Id::new(pilot.id()).expect("static series identifier"),
+                key: pilot.key(),
+                expected_delay_seconds: delay,
+                last_known_periods: lookback,
+            }
+        })
+        .collect()
 }
 #[derive(Debug, thiserror::Error)]
 #[error("invalid persisted series catalog")]

@@ -1,11 +1,12 @@
 //! Optional, read-only pilot imports. No scheduler is enabled by default.
 //! Every network request is planned for one provider, exact metric, and verified border.
+pub use super::pilot_spec::Pilot;
 use super::{
     energinet,
     flow::{FlowError, MAX_PAGE_BYTES, ReadContext},
     svk,
 };
-use crate::domain::{BorderId, Id, Interval, Metric, Origin, SeriesKey, ZoneId};
+use crate::domain::{Id, Interval, Origin};
 use crate::store::{Checkpoint, Store};
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Europe::Copenhagen;
@@ -13,7 +14,6 @@ use reqwest::{Client, StatusCode, Url};
 use serde_json::json;
 use std::{
     future::Future,
-    num::NonZeroU32,
     time::{Duration, SystemTime},
 };
 use thiserror::Error;
@@ -23,13 +23,6 @@ use thiserror::Error;
 pub enum Purpose {
     OneOff,
     Scheduled,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Pilot {
-    SvkSe3Se4,
-    SvkDk2Se4,
-    EnerginetDk2Se4,
 }
 
 /// All upstream errors are opaque, including bodies, source values and URLs.
@@ -57,38 +50,14 @@ impl From<FlowError> for ImportError {
 }
 
 impl Pilot {
-    fn spec(self) -> (&'static str, &'static str, &'static str, &'static str, u32) {
-        match self {
-            Self::SvkSe3Se4 => ("svk", "net-cross-border-physical-flows", "SE3", "SE4", 900),
-            Self::SvkDk2Se4 => ("svk", "net-cross-border-physical-flows", "DK2", "SE4", 900),
-            Self::EnerginetDk2Se4 => (
-                "energinet",
-                "electricity-prodex-5-min-realtime-exchange-sweden",
-                "DK2",
-                "SE4",
-                300,
-            ),
-        }
-    }
-    pub fn key(self) -> SeriesKey {
-        let (p, s, a, b, step) = self.spec();
-        SeriesKey {
-            provider: Id::new(p).expect("static provider"),
-            upstream_series: Id::new(s).expect("static series"),
-            metric: Metric::ActualPhysicalFlow(
-                BorderId::new(ZoneId::new(a).unwrap(), ZoneId::new(b).unwrap()).unwrap(),
-            ),
-            resolution_seconds: NonZeroU32::new(step).unwrap(),
-        }
-    }
     /// Checkpoint names are per border, so importing DK2 cannot skip SE3 history.
     pub fn stream(self, purpose: Purpose) -> Id {
-        let (_, _, a, b, _) = self.spec();
+        let s = self.spec();
         let prefix = match purpose {
             Purpose::OneOff => "manual",
             Purpose::Scheduled => "scheduled",
         };
-        Id::new(format!("{prefix}-{a}-{b}")).unwrap()
+        Id::new(format!("{prefix}-{}-{}", s.a, s.b)).unwrap()
     }
     pub async fn checkpoint(
         self,
@@ -131,18 +100,35 @@ fn unambiguous_local(utc: DateTime<Utc>, step: TimeDelta) -> Result<NaiveDateTim
     Err(ImportError::Window)
 }
 
-fn plan(pilot: Pilot, interval: Interval) -> Result<PageRequest, ImportError> {
-    let (_, _, a, b, step) = pilot.spec();
-    let seconds = i64::from(step);
-    let len = interval.seconds();
-    if len <= 0
-        || len > 86400
+impl Pilot {
+    /// Reject invalid historical requests before opening a database or making
+    /// a provider request. The transport repeats this at the point of use.
+    pub fn validate_window(self, interval: Interval) -> Result<(), ImportError> {
+        if interval.end() > Utc::now() {
+            return Err(ImportError::Window);
+        }
+        validate_shape(self, interval)
+    }
+}
+
+fn validate_shape(pilot: Pilot, interval: Interval) -> Result<(), ImportError> {
+    let seconds = i64::from(pilot.spec().seconds);
+    if interval.seconds() > 86400
         || [interval.start(), interval.end()]
             .iter()
             .any(|t| t.timestamp().rem_euclid(seconds) != 0)
     {
         return Err(ImportError::Window);
     }
+    Ok(())
+}
+
+fn plan(pilot: Pilot, interval: Interval) -> Result<PageRequest, ImportError> {
+    validate_shape(pilot, interval)?;
+    let spec = pilot.spec();
+    let (a, b) = (spec.a, spec.b);
+    let seconds = i64::from(spec.seconds);
+    let len = interval.seconds();
     if pilot == Pilot::EnerginetDk2Se4 {
         let mut u = url(energinet::ENDPOINT);
         let start = unambiguous_local(interval.start(), TimeDelta::hours(-1))?;
@@ -287,9 +273,7 @@ async fn run(
     purpose: Purpose,
     interval: Interval,
 ) -> Result<usize, ImportError> {
-    if interval.end() > Utc::now() {
-        return Err(ImportError::Window);
-    }
+    pilot.validate_window(interval)?;
     let req = plan(pilot, interval)?;
     let key = pilot.key();
     let keys = std::slice::from_ref(&key);

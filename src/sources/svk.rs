@@ -1,19 +1,14 @@
 //! Svenska kraftnät quarter-hour physical flows. These data are published daily, not live.
 //! [Dataset](https://data.svk.se/dataset/net_cross_border_physical_flows).
-use super::flow::{FlowError, ReadContext, Source, page, reconcile_window};
-use crate::domain::{Observation, Quality};
+use super::{
+    flow::{FlowError, ReadContext, measurement, page, reconcile_window},
+    pilot_spec::Pilot,
+};
+use crate::domain::Observation;
 use serde::Deserialize;
-use std::num::NonZeroU32;
 
 pub const RESOURCE_ID: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
 pub const DATASTORE: &str = "https://data.svk.se/api/3/action/datastore_search";
-const SOURCE: Source = Source {
-    provider: "svk",
-    series: "net-cross-border-physical-flows",
-    step: NonZeroU32::new(900).unwrap(),
-    quality: Quality::Reported,
-};
-
 #[derive(Deserialize)]
 struct Envelope {
     success: bool,
@@ -62,25 +57,15 @@ pub(super) fn parse_page_limited(
             // Only the two pilot borders have reviewed provider-to-domain mappings.
             // Fetch in both directions. An unfiltered unrelated border is a caller error,
             // not permission to promote an arbitrary source code to a canonical zone.
-            if !matches!(
-                (r.from_bidding_zone.as_str(), r.to_bidding_zone.as_str()),
-                ("SE3", "SE4") | ("SE4", "SE3") | ("DK2", "SE4") | ("SE4", "DK2")
-            ) {
-                return Err(FlowError::InvalidZone);
-            }
+            let pilot = Pilot::svk_border(&r.from_bidding_zone, &r.to_bidding_zone)
+                .ok_or(FlowError::InvalidZone)?;
             if r.power_unit != "MW" {
                 return Err(FlowError::InvalidUnit);
             }
             if r.power.is_some_and(|x| x < 0.0) {
                 return Err(FlowError::InvalidPower);
             }
-            SOURCE.measurement(
-                ctx,
-                &r.start_time_utc,
-                &r.from_bidding_zone,
-                &r.to_bidding_zone,
-                r.power,
-            )
+            measurement(pilot, ctx, &r.start_time_utc, &r.from_bidding_zone, r.power)
         })
         .collect::<Result<Vec<_>, FlowError>>()
         .and_then(reconcile_window)
@@ -89,7 +74,7 @@ pub(super) fn parse_page_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Id, Origin, Quantity};
+    use crate::domain::{Id, Origin, Quality, Quantity};
     use chrono::DateTime;
     use serde_json::{Value, json};
 
