@@ -44,6 +44,8 @@ docker run --rm -p 127.0.0.1:8080:8080 control-room:demo
 
 Build from a clean source checkout. The build context includes only compile-time inputs; local databases, archives, credentials and nested environment files are excluded. Keep those files outside the checkout anyway. The final image has one non-root executable and a writable `/data` directory for optional local storage. No database or credentials are necessary for the demo. See [demo API](docs/demo-api.md) for the routes actually served by default.
 
+For optional persistent imports or scheduled collection, follow [container persistence and non-root ownership](docs/container-persistence.md). The demo does not need a volume.
+
 ### Optional local geographic context
 
 The default map uses bundled approximate bidding-zone geometry, not an external map service. A compatible PMTiles archive can be configured locally for richer context. Only an archive explicitly cleared for **entire-file public download** may be used. Follow [local basemap](docs/local-basemap.md) for the configuration, licence obligations and fallback behavior. No archive is downloaded automatically.
@@ -95,6 +97,7 @@ for explicit startup syntax, conservative polling, gap behavior and limits.
 - [Persisted history API](docs/persisted-history.md)
 - [Historical observations view](docs/historical-frontend.md)
 - [Optional in-process scheduler](docs/scheduler.md)
+- [Container persistence and ownership](docs/container-persistence.md)
 - [Rebase flow candidate (disconnected)](docs/rebase-flow-candidate.md)
 - [Price-source release decision](docs/price-source-decision.md)
 - [Implementation roadmap](docs/roadmap.md)
