@@ -14,7 +14,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Control Room (synthetic demo): http://{}",
         listener.local_addr()?
     );
-    axum::serve(listener, control_room::http::router())
+    let basemap = control_room::basemap::Basemap::from_environment();
+    axum::serve(listener, control_room::http::router_with_basemap(basemap))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

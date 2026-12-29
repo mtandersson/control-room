@@ -7,12 +7,15 @@
   import { zones, isGeometryZone } from './geometry';
   import { direction, flowWidth, formatValue, priceColor, isZoneId } from './model';
   import type { Snapshot } from './model';
+  import { attachBasemap, removeBasemap } from './basemap';
+  import type { ContextStatus } from './basemap';
 
   let { snapshot, selected, onSelect, showPrice, showFlow }: { snapshot: Snapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
   let unavailable = $state(false);
+  let contextStatus = $state<ContextStatus>('zones');
   let markers: Marker[] = [];
   const empty: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
   const style: StyleSpecification = {
@@ -86,13 +89,19 @@
   }
   $effect(() => { if (loaded) updateMap(snapshot, selected, showPrice, showFlow); });
   onMount(() => {
+    const controller = new AbortController();
     try {
       map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, maxBounds: [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
       // Keep keyboard pan/zoom accessible, but lock orientation so physical arrow bearings remain valid.
       map.keyboard.disableRotation();
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
-      map.on('load', () => { loaded = true; zoom('nordic'); });
+      map.on('load', () => {
+        loaded = true; zoom('nordic');
+        if (map && !controller.signal.aborted) void attachBasemap(map, controller.signal).then(status => {
+          if (!controller.signal.aborted) contextStatus = status === 'context' && !map?.getSource('osm-context') ? 'unavailable' : status;
+        });
+      });
       map.on('click', 'zones-fill', event => {
         const zoneId = event.features?.[0]?.properties?.internalId;
         if (typeof zoneId === 'string' && isGeometryZone(zoneId)) onSelect(zoneId);
@@ -102,11 +111,18 @@
         if (typeof zoneId === 'string' && isGeometryZone(zoneId) && map) map.getCanvas().style.cursor = 'pointer';
       });
       map.on('mouseleave', 'zones-fill', () => { if (map) map.getCanvas().style.cursor = ''; });
-      map.on('error', event => { if (!loaded) { console.warn('Map unavailable', event.error); unavailable = true; } });
+      map.on('error', event => {
+        if (!loaded) { console.warn('Map unavailable', event.error); unavailable = true; }
+        else if (map?.getSource('osm-context')) {
+          const currentMap = map;
+          contextStatus = 'unavailable';
+          queueMicrotask(() => { if (!controller.signal.aborted) removeBasemap(currentMap); });
+        }
+      });
       map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true; });
     } catch { unavailable = true; }
     const observer = new ResizeObserver(() => map?.resize()); observer.observe(container);
-    return () => { observer.disconnect(); discardMarkers(); map?.remove(); };
+    return () => { controller.abort(); observer.disconnect(); discardMarkers(); map?.remove(); };
   });
 </script>
 
@@ -117,15 +133,21 @@
   {:else}
     <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
     <span class="map-reference">SCHEMATIC FLOW · NOT CABLE ROUTES</span>
+    <span class="context-label" role="status">{contextStatus === 'context' ? 'LOCAL OSM CONTEXT' : contextStatus === 'unavailable' ? 'CONTEXT UNAVAILABLE · ZONES ONLY' : 'APPROXIMATE ZONES'}</span>
   {/if}
 </div>
+{#if contextStatus === 'context' && !unavailable}
+  <div class="context-credit">Map context: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · <a href="https://docs.protomaps.com/basemaps/downloads">Protomaps</a> · <a href="https://opendatacommons.org/licenses/odbl/">ODbL</a> · Natural Earth. Coverage depends on the archive.</div>
+{/if}
 <style>
+  .context-credit { font-size:11px; color:#bcd3de; padding:6px 0 0; }
   .map-wrap { position:relative; min-height: 430px; height: clamp(430px, 60vh, 690px); overflow: hidden; background:#0a1a29; border-radius: 12px; }
   .map { width:100%; height:100%; }
   .map.unavailable { visibility:hidden; }
   .map-fallback { position:absolute; inset:0; display:grid; place-content:center; text-align:center; padding:24px; color:#d5e0ea; }
   .map-buttons { position:absolute; left:12px; top:12px; display:flex; gap:5px; }
   .map-buttons button { padding: 7px 10px; }
+  .context-label { position:absolute; top:51px; left:12px; font-size:10px; font-weight:700; letter-spacing:.08em; color:#d5e5e9; background:#071624e8; padding:5px 7px; border-radius:4px; pointer-events:none; }
   .map-reference { position:absolute; bottom:34px; left:12px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
   :global(.zone-marker) { padding: 6px 9px; display:grid; text-align:center; min-width:64px; background:#102333e8; border:1px solid #698394; color:#f0f8ff; box-shadow:0 3px 8px #0006; border-radius:8px; cursor:pointer; }
   :global(.zone-marker.active) { outline:2px solid #f3e1a3; }
