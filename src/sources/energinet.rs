@@ -35,9 +35,19 @@ struct Row {
 /// accidental DK1 record as a DK2 observation. A missing row is not a zero flow.
 /// This deliberately never deserializes BornholmSE4 or any price series.
 pub fn parse_dk2_page(bytes: &[u8], ctx: &ReadContext) -> Result<Vec<Observation>, FlowError> {
+    parse_dk2_page_limited(bytes, ctx, usize::MAX)
+}
+pub(super) fn parse_dk2_page_limited(
+    bytes: &[u8],
+    ctx: &ReadContext,
+    cap: usize,
+) -> Result<Vec<Observation>, FlowError> {
     let resp: Envelope = page(bytes)?;
     if resp.dataset != DATASET {
         return Err(FlowError::InvalidResponse);
+    }
+    if resp.records.len() >= cap {
+        return Err(FlowError::OversizedPage);
     }
     resp.records
         .into_iter()

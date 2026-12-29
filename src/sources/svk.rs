@@ -38,6 +38,13 @@ struct Row {
 /// unreported observation). Null is an explicit gap, while numeric zero is a reading.
 /// The CKAN request must select the native columns, including power (even if null).
 pub fn parse_page(bytes: &[u8], ctx: &ReadContext) -> Result<Vec<Observation>, FlowError> {
+    parse_page_limited(bytes, ctx, usize::MAX)
+}
+pub(super) fn parse_page_limited(
+    bytes: &[u8],
+    ctx: &ReadContext,
+    cap: usize,
+) -> Result<Vec<Observation>, FlowError> {
     let resp: Envelope = page(bytes)?;
     if !resp.success {
         return Err(FlowError::ProviderRejected);
@@ -46,6 +53,9 @@ pub fn parse_page(bytes: &[u8], ctx: &ReadContext) -> Result<Vec<Observation>, F
         .result
         .filter(|p| p.resource_id == RESOURCE_ID)
         .ok_or(FlowError::InvalidResponse)?;
+    if page.records.len() >= cap {
+        return Err(FlowError::OversizedPage);
+    }
     page.records
         .into_iter()
         .map(|r| {

@@ -50,3 +50,32 @@ than guessing the zone identity or reversing direction. Support for other pairs
 requires reviewing their historical provider-to-zone mappings. Within one fetch
 window duplicate equal observations collapse, but conflicting duplicates fail
 closed; without ordered upstream revisions there is no defensible tie-break.
+
+## Explicit one-window import (optional)
+
+The normal executable still runs the synthetic web demo, with no background
+upstream connections. To retrieve a completed historical window locally using
+the same binary and the narrowly reviewed ingestion/retention grants:
+
+```sh
+umask 077
+mkdir -p data
+cargo run --locked -- import-flow svk-se3-se4 2026-12-27T12:00:00Z 2026-12-27T12:15:00Z data/control-room-sample.sqlite
+cargo run --locked -- import-flow energinet-dk2-se4 2026-12-27T12:00:00Z 2026-12-27T12:15:00Z data/control-room-sample.sqlite
+```
+
+No keys required. Accepted sources: Svk SE3–SE4, Svk DK2–SE4 and Energinet DK2–SE4.
+Use a database path under your control; do not commit it. The tool permits one
+aligned UTC window, at most 24 hours, per invocation. A repeated request only
+inserts genuine revisions. Missing periods are not filled. An empty, truncated,
+failed, or unauthorized request cannot advance a checkpoint. Throughput is not
+a license: this opt-in **does not** publish values, prices, or exports. A manual checkpoint means "this range was queried" and can include gaps; it cannot move
+a scheduled cursor. Recurring jobs require a row for every expected native UTC interval
+(including explicit nulls) before advancing. An omitted native period remains an unknown
+gap for retry. Neither path commits a truncated provider response. Keep local databases
+private; ingest/retain is not a licence to redistribute them.
+
+Svk takes a list of UTC starts and both ends of a single verified border. Energinet
+takes Danish local query bounds; on either occurrence of an ambiguous fall-back
+hour the request widens to unambiguous civil times and discards all padding using
+the returned UTC timestamps. Only the needed exchange series is requested.
