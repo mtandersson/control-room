@@ -275,7 +275,7 @@ async fn run(
     let key = pilot.key();
     let keys = std::slice::from_ref(&key);
     store
-        .authorize_fetch(&key.provider, keys)
+        .authorize_import(&key.provider, keys)
         .map_err(|_| ImportError::Unavailable)?;
     let body = transport.get(&req).await?;
     if body.len() > MAX_PAGE_BYTES {
@@ -378,6 +378,46 @@ mod tests {
     }
     fn row(t: &str, v: f64) -> serde_json::Value {
         json!({"Minutes5UTC":t,"PriceArea":"DK2","ExchangeSweden":v})
+    }
+
+    #[tokio::test]
+    async fn matching_grant_in_read_only_store_denies_before_mock_transport() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("reader.sqlite");
+        Store::open(&path).await.unwrap().close().await;
+        let reader = Store::open_read_only_with_registry(&path, Registry::new(&GRANTS))
+            .await
+            .unwrap();
+        let pilot = Pilot::EnerginetDk2Se4;
+        let key = pilot.key();
+        // The exact grant still permits internal read-only checkpoint access.
+        assert!(
+            reader
+                .authorize_fetch(&key.provider, std::slice::from_ref(&key))
+                .is_ok()
+        );
+        assert!(matches!(
+            reader.authorize_import(&key.provider, std::slice::from_ref(&key)),
+            Err(crate::store::StoreError::ReadOnly)
+        ));
+        assert_eq!(
+            pilot.checkpoint(&reader, Purpose::OneOff).await.unwrap(),
+            None
+        );
+        let fake = sample(json!([row("2025-01-03T11:00:00", 1.0)]));
+        assert_eq!(
+            run(
+                &fake,
+                &reader,
+                pilot,
+                Purpose::OneOff,
+                iv("2025-01-03T11:00:00Z", "2025-01-03T11:05:00Z")
+            )
+            .await,
+            Err(ImportError::Unavailable)
+        );
+        assert_eq!(fake.1.load(Ordering::Relaxed), 0);
+        reader.close().await;
     }
 
     #[tokio::test]

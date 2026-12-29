@@ -647,6 +647,15 @@ impl Store {
         Ok(())
     }
 
+    /// Preflight for any provider transport that intends to retain observations.
+    /// A matching grant is not enough on a reader-only Store: fail before the
+    /// caller makes a network request. `authorize_fetch` remains the pure
+    /// exact-plan grant check for internal read-only checkpoint access.
+    pub fn authorize_import(&self, provider: &Id, planned: &[SeriesKey]) -> Result<()> {
+        self.writer()?;
+        self.authorize_fetch(provider, planned)
+    }
+
     /// Internal deterministic generators only. Provider adapters cannot use
     /// this path; the explicit planned-series gate is required for real data.
     pub async fn ingest(
@@ -697,7 +706,7 @@ impl Store {
         if checkpoint.origin != Origin::Provider {
             return Err(StoreError::Unavailable);
         }
-        self.authorize_fetch(&checkpoint.provider, planned)?;
+        self.authorize_import(&checkpoint.provider, planned)?;
         if checkpoint.through != window.end()
             || planned
                 .iter()
