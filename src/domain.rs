@@ -3,6 +3,7 @@
 //! Delivery intervals are UTC, left-closed and right-open. Quantities use
 //! signed thousandths of the named unit; the store never uses binary floats.
 use chrono::{DateTime, Utc};
+use std::fmt;
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -162,11 +163,21 @@ pub enum Direction {
     AtoB,
     BtoA,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Quantity {
     PowerMilliMw(i64),
     EnergyMilliMwh(i64),
     PriceMilliPerMwh(i64),
+}
+impl fmt::Debug for Quantity {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::PowerMilliMw(_) => "PowerMilliMw",
+            Self::EnergyMilliMwh(_) => "EnergyMilliMwh",
+            Self::PriceMilliPerMwh(_) => "PriceMilliPerMwh",
+        };
+        out.debug_tuple(kind).field(&"redacted").finish()
+    }
 }
 impl Quantity {
     pub fn scaled(self) -> i64 {
@@ -197,7 +208,7 @@ pub enum Origin {
     Provider,
     Synthetic,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Provenance {
     pub origin: Origin,
     pub adapter_version: Id,
@@ -207,13 +218,23 @@ pub struct Provenance {
     pub published_at: Option<DateTime<Utc>>,
     pub first_seen: DateTime<Utc>,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+impl fmt::Debug for Provenance {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Provenance").finish_non_exhaustive()
+    }
+}
+#[derive(Clone, Eq, PartialEq)]
 pub struct Observation {
     pub series: SeriesKey,
     pub interval: Interval,
     pub quantity: Option<Quantity>,
     pub quality: Quality,
     pub provenance: Provenance,
+}
+impl fmt::Debug for Observation {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Observation").finish_non_exhaustive()
+    }
 }
 impl Observation {
     pub fn validate(&self) -> Result<(), DomainError> {
