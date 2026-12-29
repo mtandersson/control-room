@@ -23,8 +23,16 @@ geographic anchors, not measurements or network infrastructure.
 
 The synthetic endpoints intentionally have no `as_of` query or access to
 provider ingestion, storage or historical boundary geometry. The separate
-persisted API must not be substituted by synthetic values. Unsupported and
-malformed queries are rejected rather than silently interpreted.
+persisted API is rights-gated and can be mounted only through explicit operator
+configuration of an existing local database; it must not be substituted by
+synthetic values. The default executable mounts only demo routes. Unsupported
+and malformed queries are rejected rather than silently interpreted. See
+[persisted history](persisted-history.md), [architecture](architecture.md) and
+[local basemap](local-basemap.md) for the optional paths. The default
+dashboard probes only the same-origin capability endpoint; where authorized
+capabilities are available, an explicit [historical observations view](historical-frontend.md)
+may be selected. It never uses the synthetic series as historical provider
+observations.
 
 ## European demonstration catalog
 

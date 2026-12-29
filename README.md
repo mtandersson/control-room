@@ -1,6 +1,6 @@
 # Control Room
 
-A planned European electricity dashboard with interactive bidding-zone maps, cross-border physical power flows, wholesale electricity prices and historical exploration.
+A developing European electricity dashboard with interactive bidding-zone maps, cross-border physical power flows, wholesale electricity prices and historical exploration.
 
 The aim is the clarity of a grid control room, with a modern, responsive interface and transparent data provenance. This is an independent project, not affiliated with any transmission system operator. It is for information and analysis only, not for operational grid control, safety-critical functions, or time-critical decisions.
 
@@ -12,7 +12,7 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 - Run a single Rust executable in a single Docker container, with embedded SQLite and bundled web assets. No separate database server, worker or cron service.
 - Use accessible HTML controls and charts alongside an interactive geographic map.
 
-**Status:** the initial single-process foundation runs a clearly labeled synthetic demo. It does not retrieve real electricity data, store history in SQLite or require provider credentials yet. Real data remains disabled until applicable display, retention and redistribution permissions are verified.
+**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 100 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler is not started by the executable. The separate persisted history routes can be mounted through an explicit, read-only operator opt-in; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. A disconnected Rebase parser candidate exists but has no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
 
 ## Run the synthetic demo
 
@@ -42,13 +42,50 @@ docker build -t control-room:demo .
 docker run --rm -p 127.0.0.1:8080:8080 control-room:demo
 ```
 
-The final image has one non-root executable and a writable `/data` directory reserved for future embedded SQLite storage. No database or credentials are necessary for the demo. For the current route contract see [demo API](docs/demo-api.md).
+The final image has one non-root executable and a writable `/data` directory for optional local storage. No database or credentials are necessary for the demo. See [demo API](docs/demo-api.md) for the routes actually served by default.
+
+### Optional local geographic context
+
+The default map uses bundled approximate bidding-zone geometry, not an external map service. A compatible PMTiles archive can be configured locally for richer context. Only an archive explicitly cleared for **entire-file public download** may be used. Follow [local basemap](docs/local-basemap.md) for the configuration, licence obligations and fallback behavior. No archive is downloaded automatically.
+
+### Optional one-off flow import (operator only)
+
+The `import-flow` subcommand is separate from the demo server. It makes a real provider request and writes to a caller-specified local SQLite file after checking the exact reviewed ingest and retention grants. It accepts only the three configured physical-flow pilot series; the operator must confirm the currently applicable source terms. In particular, Svenska kraftnät publishes daily data, not a live feed, and Energinet's five-minute readings are preliminary, not settlement data.
+
+```sh
+# Example: one completed, aligned 15-minute delivery interval.
+# Keep downloaded provider observations outside the source checkout.
+umask 077
+mkdir -m 700 -p "$HOME/.local/share/control-room"
+cargo run --locked -- import-flow svk-se3-se4 \
+  2025-01-03T11:00:00Z 2025-01-03T11:15:00Z \
+  "$HOME/.local/share/control-room/flow-history.sqlite"
+```
+
+Accepted source identifiers: `svk-se3-se4`, `svk-dk2-se4` (15 minutes) and `energinet-dk2-se4` (5 minutes). A window is UTC, half-open, aligned to the native resolution, already completed and no longer than 24 hours. An absent observation is not a measured zero. A one-off import may contain gaps and reports only a count, never upstream values. Keep the database local, outside the public repository and accessible only to its owner. Import success does not itself enable public display, mount the persisted routes or schedule recurring polling. No provider token is required for these specific anonymous sources; no other provider is enabled by this command.
+
+### Optional attributed physical-flow history API (operator only)
+
+After importing approved data and stopping all writers, the executable can open an existing initialized database read-only and mount a separate, rights-gated history API. Both environment settings are required. The selected three pilot series must have current retention, public display and raw-export permission; expired or unreviewed sources remain denied. This option deliberately makes eligible retained observations available to anonymous HTTP clients, with source credit and modification notices. It is not a private/authenticated server mode. The default dashboard and its original demo routes remain visibly synthetic. With authorized capabilities available, select **Historical observations** to open the separate historical physical-flow view; it never includes synthetic substitutes for missing provider observations or market prices. This shows retained past observations with source, quality, selected delivery time and knowledge cutoff, not a live feed. No provider request or scheduler is triggered. Do not serve the database file itself.
+
+```sh
+CONTROL_ROOM_ENABLE_PUBLIC_FLOWS=1 \
+CONTROL_ROOM_PERSISTED_DB="$HOME/.local/share/control-room/flow-history.sqlite" \
+cargo run --locked
+```
+
+See [persisted history](docs/persisted-history.md) for precise request limits, configuration and security constraints. Invalid or incomplete paired configuration fails closed; ordinary demo mode requires neither setting.
 
 ## Project documents
 
 - [Architecture](docs/architecture.md)
 - [Data sources and rights](docs/data-sources.md)
 - [Frontend and visual design](docs/frontend.md)
+- [Optional local basemap](docs/local-basemap.md)
+- [Persisted history API](docs/persisted-history.md)
+- [Historical observations view](docs/historical-frontend.md)
+- [Rebase flow candidate (disconnected)](docs/rebase-flow-candidate.md)
+- [Price-source release decision](docs/price-source-decision.md)
 - [Implementation roadmap](docs/roadmap.md)
 - [ADR 0001 – one process, SQLite](docs/adr/0001-single-process-sqlite.md)
 - [ADR 0002 – browser rendering](docs/adr/0002-web-rendering.md)

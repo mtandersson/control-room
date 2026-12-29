@@ -1,8 +1,9 @@
 # In-process job scheduling (foundation)
 
-`ingest` provides unactivated scheduling building blocks. The executable still
-serves only synthetic data. A later source integration explicitly constructs
-a job supervisor with approved provider configurations, data permissions,
+`ingest` provides unactivated scheduling building blocks. The executable serves
+a synthetic dashboard by default and supports a separate, explicit read-only
+persisted history mount. Neither mode activates the scheduler. A later source
+integration explicitly constructs a job supervisor with approved provider configurations, data permissions,
 checkpoint-backed storage and source-status reporting.
 
 - `WindowPlanner` calculates finite, UTC-aligned half-open windows from an
