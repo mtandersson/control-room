@@ -45,7 +45,7 @@ const fn grant(provider: &'static str, series: &'static str, scope: &'static str
     }
 }
 const SVK: &str = "net-cross-border-physical-flows";
-static GRANTS: [ReviewedGrant; 9] = [
+static GRANTS: [ReviewedGrant; 11] = [
     grant("svk", SVK, "physical-flow|DK2|SE4|900s"),
     grant("svk", SVK, "physical-flow|SE3|SE4|900s"),
     grant(
@@ -84,6 +84,18 @@ static GRANTS: [ReviewedGrant; 9] = [
         "neso",
         "fixture-daily-one",
         "physical-named-link|fixture-one|BE|GB|GB|1800s",
+    ),
+    // Authorized but genuinely empty daily series: archive values must
+    // never fill these products after the first partial import.
+    grant(
+        "neso",
+        "fixture-daily-two",
+        "physical-named-link|fixture-two|BE|GB|GB|1800s",
+    ),
+    grant(
+        "neso",
+        "fixture-daily-dk",
+        "physical-named-link|fixture-dk|DK1|GB|GB|1800s",
     ),
 ];
 fn named_fixture_catalog() -> Vec<PublishedSeries> {
@@ -136,6 +148,22 @@ fn named_fixture_catalog() -> Vec<PublishedSeries> {
             "fixture-daily-one",
             false,
         ),
+        (
+            "fixture-two",
+            "Invented Link B",
+            "BE",
+            "GB",
+            "fixture-daily-two",
+            false,
+        ),
+        (
+            "fixture-dk",
+            "Invented Denmark Link",
+            "DK1",
+            "GB",
+            "fixture-daily-dk",
+            false,
+        ),
     ]
     .into_iter()
     .map(|(link, label, a, b, upstream, archive)| {
@@ -182,6 +210,12 @@ fn named_fixture_catalog() -> Vec<PublishedSeries> {
 async fn populate_named(store: &Store) {
     let period = window("2026-09-10T00:00:00Z", "2026-09-10T12:30:00Z");
     for series in named_fixture_catalog() {
+        if matches!(
+            series.key.upstream_series.as_str(),
+            "fixture-daily-two" | "fixture-daily-dk"
+        ) {
+            continue;
+        }
         let is_daily = series.id.as_str().starts_with("neso-daily-");
         let value = match series.key.upstream_series.as_str() {
             "fixture-archive-one" => Some(-1001),

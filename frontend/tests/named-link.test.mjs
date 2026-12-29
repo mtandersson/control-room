@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {geometryAliasForHistory,namedPresentation,sameNamedDescriptor,parallelLanes} from '../src/dashboard/named-link-model.ts';
-import {acceptedSnapshot,historyIdentity,historyMap,usableCoverage,validHistoryPage} from '../src/dashboard/history-model.ts';
+import {acceptedSnapshot,defaultCoverage,historyIdentity,historyMap,usableCoverage,validHistoryPage} from '../src/dashboard/history-model.ts';
 import {direction} from '../src/dashboard/model.ts';
 
 const archive={id:'neso-archive2026',label:'NESO Historic Demand (2026 archive)',kind:'archive'};
@@ -57,4 +57,11 @@ test('parallel links preserve exact series identities, same link other product n
  assert.equal(validHistoryPage({...seriesPage,series:descriptor(aDaily)},descriptor(a),at,seriesPage.to,as_of),false);
  assert.equal(validHistoryPage({...seriesPage,series:{...seriesPage.series,upstream_series:'wrong'}},descriptor(a),at,seriesPage.to,as_of),false);
  assert.equal(validHistoryPage({...seriesPage,points:[{...point(1),end:'2026-01-15T12:15:00Z'}]},descriptor(a),at,seriesPage.to,as_of),false);
+});
+
+test('first sparse named import chooses the single reported interval, not an authorized empty product',()=>{
+ const cap={mode:'persisted',as_of,series:coverage.map(entry=>entry.series.id===aDaily.id?entry:{...entry,earliest_start:null,latest_end:null})};
+ assert.equal(usableCoverage(cap).length,5);
+ assert.equal(defaultCoverage(cap,null).series.id,aDaily.id);
+ assert.equal(defaultCoverage(cap,a.id).series.id,a.id,'explicit empty source remains visible rather than substitution');
 });

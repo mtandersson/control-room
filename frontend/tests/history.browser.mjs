@@ -233,9 +233,15 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.equal((await extractRows())['neso-archive2026-fixture-two'],'0');
  const dailyStart=requests.length;
  await chooseSeries('neso-daily-fixture-one');
- await until(`document.querySelector('.inspector').textContent.includes('NESO Daily Demand Update') && document.querySelector('.inspector').textContent.includes('preliminary rolling product') && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelectorAll('.zones-panel tbody tr[data-series]').length===1`);
- assert.deepEqual(await extractRows(),{'neso-daily-fixture-one':'5'});
+ await until(`document.querySelector('.inspector').textContent.includes('NESO Daily Demand Update') && document.querySelector('.inspector').textContent.includes('preliminary rolling product') && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelectorAll('.zones-panel tbody tr[data-series]').length===3`);
+ assert.deepEqual(await extractRows(),{'neso-daily-fixture-dk':'Unavailable','neso-daily-fixture-one':'5','neso-daily-fixture-two':'Unavailable'});
  assert.ok(await evaluate(`document.querySelector('.zones-panel').textContent.includes('preliminary') && document.querySelector('.metrics').textContent.includes('1 d')`));
+ const typedCoverage=await(await fetch(new URL('/api/v1/persisted/capabilities',namedOnly))).json();
+ for(const id of ['neso-daily-fixture-two','neso-daily-fixture-dk']){
+   const entry=typedCoverage.series.find(item=>item.series.id===id);
+   assert.ok(entry&&entry.earliest_start===null&&entry.latest_end===null,'authorized empty named product remains visible as no observations');
+ }
+ assert.ok(await evaluate(`document.querySelector('.metrics').textContent.includes('1 / 3')`),'first partial import is one measured individual link, not all links');
  const dailyRequests=requests.slice(dailyStart).map(u=>new URL(u)).filter(u=>u.pathname==='/api/v1/persisted/series');
  assert.equal(dailyRequests.length,1);assert.equal(dailyRequests[0].searchParams.get('series_id'),'neso-daily-fixture-one');
  await evaluate(`document.querySelector('.maplibregl-ctrl-zoom-in').click()`);await new Promise(r=>setTimeout(r,500));
@@ -256,7 +262,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.equal(await evaluate(`document.querySelector('.zones-panel tbody tr[data-series^="neso-"]')!==null`),false);
  await chooseSeries('neso-daily-fixture-one');
  await until(`document.querySelector('#map-title')?.textContent.includes('named-link') && document.querySelector('.inspector').textContent.includes('NESO Daily Demand Update') && document.querySelector('[data-zone=GB]')!==null && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
- assert.deepEqual(await extractRows(),{'neso-daily-fixture-one':'5'});
+ assert.deepEqual(await extractRows(),{'neso-daily-fixture-dk':'Unavailable','neso-daily-fixture-one':'5','neso-daily-fixture-two':'Unavailable'});
  const namedHref=await evaluate(`location.href`);assert.equal(new URL(namedHref).searchParams.get('series'),'neso-daily-fixture-one');
  await call('Page.navigate',{url:namedHref});await until(`document.querySelector('.history-input select')?.value==='neso-daily-fixture-one' && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
  assert.ok(!requests.slice(namedStart).some(u=>['/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)),'named-only and union historical interactions never request demo readings');
