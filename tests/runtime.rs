@@ -306,13 +306,68 @@ async fn optional_basemap_and_explicit_history_cohabit_without_activating_defaul
 
 #[tokio::test]
 async fn shared_writer_and_http_readers_observe_atomic_commit_without_second_store() {
-    use chrono::DateTime;
+    use chrono::{DateTime, Utc};
     use control_room::{
         domain::{Id, Interval, Observation, Origin, Provenance, Quality, Quantity},
+        ingest::{
+            Clock, FetchWindow, JobError, JobExecutor, Schedule, StopReason, WindowPlanner, run_job,
+        },
         rights::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey},
         sources::pilot::{Pilot, Purpose},
         store::Checkpoint,
     };
+    use std::{num::NonZeroU32, sync::Arc, time::Duration};
+    use tokio::sync::{Notify, Semaphore, watch};
+
+    struct FakeClock(DateTime<Utc>);
+    impl Clock for FakeClock {
+        fn now(&self) -> DateTime<Utc> {
+            self.0
+        }
+    }
+    struct FakeProvider {
+        store: Store,
+        pilot: Pilot,
+        observation: Observation,
+        committed: Arc<Notify>,
+    }
+    impl JobExecutor for FakeProvider {
+        fn horizon(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+            now
+        }
+        async fn checkpoint(
+            &self,
+            provider: &Id,
+            stream: &Id,
+        ) -> Result<Option<DateTime<Utc>>, JobError> {
+            assert_eq!(provider, &self.pilot.key().provider);
+            assert_eq!(stream, &self.pilot.stream(Purpose::Scheduled));
+            self.pilot
+                .checkpoint(&self.store, Purpose::Scheduled)
+                .await
+                .map_err(|_| JobError::Permanent)
+        }
+        async fn fetch_and_commit(&self, window: FetchWindow) -> Result<(), JobError> {
+            assert_eq!(window.interval(), self.observation.interval);
+            self.store
+                .ingest_provider_window(
+                    &Checkpoint {
+                        provider: window.provider().clone(),
+                        stream: window.stream().clone(),
+                        origin: Origin::Provider,
+                        through: window.interval().end(),
+                    },
+                    Purpose::Scheduled,
+                    std::slice::from_ref(&self.observation.series),
+                    window.interval(),
+                    std::slice::from_ref(&self.observation),
+                )
+                .await
+                .map_err(|_| JobError::Permanent)?;
+            self.committed.notify_one();
+            Ok(())
+        }
+    }
     // Invented value and test-only grant, never fetched from a provider.
     static GRANTS: [ReviewedGrant; 1] = [ReviewedGrant {
         key: RightsKey {
@@ -366,19 +421,43 @@ async fn shared_writer_and_http_readers_observe_atomic_commit_without_second_sto
         },
     };
     let stream = pilot.stream(Purpose::Scheduled);
-    writer
-        .ingest_provider_window(
-            &Checkpoint {
-                provider: key.provider.clone(),
-                stream: stream.clone(),
-                origin: Origin::Provider,
-                through: t(1800),
-            },
-            Purpose::Scheduled,
-            std::slice::from_ref(&key),
-            Interval::new(t(900), t(1800)).unwrap(),
-            &[row],
+    let committed = Arc::new(Notify::new());
+    let provider = FakeProvider {
+        store: writer.clone(),
+        pilot,
+        observation: row,
+        committed: committed.clone(),
+    };
+    let planner = WindowPlanner::new(
+        key.provider,
+        stream,
+        t(900),
+        NonZeroU32::new(900).unwrap(),
+        0,
+        NonZeroU32::new(1).unwrap(),
+    )
+    .unwrap();
+    let schedule = Schedule::new(
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let (stop, receiver) = watch::channel(false);
+    let task = tokio::spawn(async move {
+        run_job(
+            &provider,
+            &FakeClock(t(1800)),
+            &planner,
+            schedule,
+            Arc::new(Semaphore::new(2)),
+            receiver,
+            1,
         )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), committed.notified())
         .await
         .unwrap();
     assert_eq!(
@@ -396,5 +475,7 @@ async fn shared_writer_and_http_readers_observe_atomic_commit_without_second_sto
         serde_json::from_slice(&to_bytes(demo.into_body(), 1024 * 1024).await.unwrap()).unwrap();
     assert_eq!(demo["mode"], "demo");
     assert!(!demo.to_string().contains("987654"));
+    stop.send(true).unwrap();
+    assert_eq!(task.await.unwrap(), StopReason::Shutdown);
     app.close().await;
 }

@@ -1,10 +1,10 @@
-# In-process job scheduling (foundation)
+# In-process job scheduling
 
-`ingest` provides unactivated scheduling building blocks. The executable serves
-a synthetic dashboard by default and supports a separate, explicit read-only
-persisted history mount. Neither mode activates the scheduler. A later source
-integration explicitly constructs a job supervisor with approved provider configurations, data permissions,
-checkpoint-backed storage and source-status reporting.
+`ingest` provides scheduling primitives and an explicit Nordic pilot supervisor.
+The executable serves a synthetic dashboard by default and supports a separate,
+explicit read-only persisted history mount. Neither mode activates the scheduler.
+Only the `scheduled-flow` subcommand below constructs its reviewed bounded
+provider jobs, current data permissions and checkpoint-backed storage.
 
 - `WindowPlanner` calculates finite, UTC-aligned half-open windows from an
   explicit history start and durable successful checkpoint. Native-period
@@ -32,9 +32,10 @@ checkpoint-backed storage and source-status reporting.
   The scheduler receives only opaque failure categories, not URLs or credentials.
 
 The tests use paused Tokio time and an artificial checkpoint/fetch executor.
-Real providers, status endpoints, prioritized scheduling and durable backfill
-integration will be wired in subsequent reviewed changes. History API, coverage,
-and rights-gated egress are not supplied by this module.
+A separate integration test exercises the actual scheduler and shared SQLite
+history router with an invented observation. Broader source activation, source
+status endpoints, prioritized historic backfill and retention tooling remain
+separate work. No test establishes operational availability of a provider.
 
 ## Optional Nordic pilot supervisor
 
@@ -102,6 +103,7 @@ rejected before opening any database or starting collection. The selected
 public registry enables only the reviewed physical series for which current
 rights permit display and export. The scheduler and versioned persisted
 history API share one Store, not a second connection pool or process. The
-dashboard and demo API remain synthetic and the real data stays on the
-explicit `/api/v1/persisted/*` routes until a reviewed frontend switches mode.
+synthetic demo and its API remain independent. Choose **Historical observations**
+when authorized retained coverage is available; this separate read-only view
+uses the `/api/v1/persisted/*` routes and labels historical data as not live.
 No price data or credentials are enabled by this opt-in.

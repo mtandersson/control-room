@@ -44,7 +44,7 @@ async fn serve(
     );
     if !jobs.is_empty() {
         eprintln!(
-            "Scheduled flow import enabled for {} explicitly selected pilot(s); dashboard remains visibly synthetic.",
+            "Scheduled flow import enabled for {} explicitly selected pilot(s); synthetic demo remains independent.",
             jobs.len()
         );
     }
