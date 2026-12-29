@@ -14,7 +14,7 @@
   import { attachBasemap, removeBasemap } from './basemap';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', selectedSeries }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';selectedSeries?:string } = $props();
+  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -79,9 +79,10 @@
     markers.push(new maplibregl.Marker({element,anchor:'bottom',offset:zoneOffset(id)}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
     if(focused===id) element.focus({preventScroll:true});
   }
-  function createFlowMarker(currentMap:GLMap,border:Border,link:ReturnType<typeof projectedLink>,dense:boolean) {
+  function createFlowMarker(currentMap:GLMap,border:Border,link:ReturnType<typeof projectedLink>,dense:boolean,activeSeries:string|undefined,focused:string|null) {
     const reading=border.flow.value;
-    const wrapper=document.createElement('div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;if(border.label!==undefined){wrapper.dataset.link=border.label;wrapper.dataset.lane=String(border.parallelLane??0);}wrapper.setAttribute('aria-hidden','true');
+    const wrapper=document.createElement(onSelectBorder?'button':'div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;if(border.label!==undefined){wrapper.dataset.link=border.label;wrapper.dataset.lane=String(border.parallelLane??0);}
+    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',`Inspect ${border.label??`${border.a} ↔ ${border.b}`} physical flow`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
     if(!dense) {
       const arrow=document.createElement('span');arrow.className='flow-arrow';arrow.textContent=reading===null?'?':reading===0?'●':'➤';
       if(reading!==null&&reading!==0) arrow.style.transform=`rotate(${link.bearing}deg)`;
@@ -95,6 +96,7 @@
     }else label.textContent=value;
     wrapper.title=border.label?`${border.label} · ${direction(border)}`:direction(border);wrapper.append(label);
     markers.push(new maplibregl.Marker({element:wrapper,anchor:dense?'top':'center',offset:dense?[0,5]:[0,0]}).setLngLat(link.midpoint).addTo(currentMap));
+    if(focused===border.id)wrapper.focus({preventScroll:true});
   }
   function renderContextLabels(currentMap:GLMap) {
     const zoom=currentMap.getZoom(), view=lastView;
@@ -169,6 +171,7 @@
   function renderMarkers(currentMap:GLMap,view:View) {
     const {data,active,withPrice,withFlow,activeSeries}=view;
     const focused=document.activeElement?.getAttribute('data-zone')??null;
+    const focusedFlow=document.activeElement?.getAttribute('data-border')??null;
     discardMarkers();discardContextMarkers();
     const dense=isDense(data);
     const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
@@ -185,7 +188,7 @@
     // just a border between two zone tags. Reserve its label before nearby
     // context/zone tags (the selected zone polygon remains highlighted).
     let reserved:LabelCandidate[]=[];
-    const selectedLink=withFlow?data?.borders.find(border=>border.label!==undefined&&border.id===activeSeries):undefined;
+    const selectedLink=withFlow?data?.borders.find(border=>border.id===activeSeries):undefined;
     if(selectedLink){const a=byId.get(selectedLink.a),b=byId.get(selectedLink.b);
       if(a&&b)reserved=selectLabels([flowLabelCandidate(selectedLink,projectedLink(currentMap,a,b,selectedLink.flow.value,selectedLink.parallelLane),true)],width,height,1);
     }
@@ -197,12 +200,13 @@
     for(const border of data?.borders??[]) {
       const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
       const link=projectedLink(currentMap,a,b,border.flow.value,border.parallelLane);projected.set(border.id,link);
-      const selectedPair=border.label!==undefined?border.id===activeSeries:border.a===active||border.b===active;
-      borderCandidates.push(flowLabelCandidate(border,link,selectedPair));
+      const selectedPair=activeSeries!==undefined?border.id===activeSeries:border.a===active||border.b===active;
+      const candidate=flowLabelCandidate(border,link,selectedPair);if(border.id===focusedFlow&&border.id!==activeSeries)candidate.priority+=900000;
+      borderCandidates.push(candidate);
     }
     const visibleFlows=dense?selectLabels(borderCandidates,width,height,Math.min(currentMap.getZoom()<4.5?5:12,count),visibleZones):borderCandidates;
     const byBorder=new Map((data?.borders??[]).map(border=>[border.id,border]));
-    for(const marker of visibleFlows) {const border=byBorder.get(marker.id),link=projected.get(marker.id);if(border&&link)createFlowMarker(currentMap,border,link,dense);}
+    for(const marker of visibleFlows) {const border=byBorder.get(marker.id),link=projected.get(marker.id);if(border&&link)createFlowMarker(currentMap,border,link,dense,activeSeries,focusedFlow);}
   }
   function updateMap(data: MapSnapshot | null, active: string, withPrice: boolean, withFlow: boolean,activeSeries?:string) {
     const currentMap=map;if(!currentMap)return;
@@ -223,9 +227,9 @@
     const arrows:FeatureCollection<GeoPoint>={type:'FeatureCollection',features:[]};
     if(withFlow)for(const border of data?.borders??[]) {
       const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
-      const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading,border.parallelLane),selectedPair=border.label!==undefined?border.id===activeSeries:border.a===active||border.b===active;
+      const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading,border.parallelLane),selectedPair=activeSeries!==undefined?border.id===activeSeries:border.a===active||border.b===active;
       const opacity=dense&&!selectedPair?0.53:1;
-      const color=reading===null?'#91a5b7':reading===0?'#a7b6c4':'#6ff0dc';
+      const color=reading===null?'#91a5b7':reading===0?'#a7b6c4':border.id===activeSeries?'#f3e1a3':'#6ff0dc';
       links.features.push({type:'Feature',properties:{id:border.id,width:flowWidth(reading),color,opacity,missing:reading===null},geometry:{type:'LineString',coordinates:link.path}});
       if(dense&&reading!==null)arrows.features.push({type:'Feature',properties:{kind:reading===0?'zero':'arrow',rotation:link.bearing,opacity:selectedPair?1:0.76,priority:selectedPair?0:Math.max(1,100000-Math.abs(reading))},geometry:{type:'Point',coordinates:link.midpoint.toArray()}});
     }
@@ -241,6 +245,16 @@
     ctx.beginPath();ctx.moveTo(3,3);ctx.lineTo(17,10);ctx.lineTo(3,17);ctx.lineTo(6,10);ctx.closePath();
     ctx.fillStyle='#b3fff2';ctx.strokeStyle='#061421';ctx.lineWidth=2;ctx.stroke();ctx.fill();
     currentMap.addImage('direction-arrow',ctx.getImageData(0,0,20,20));
+  }
+  // Select an unambiguous nearby rendered path, not an arbitrary link at
+  // shared endpoints or crossings. Markers and table buttons always retain the
+  // exact series identity even when paths overlap.
+  function pickFlow(currentMap:GLMap,point:{x:number;y:number}):string|undefined {
+    if(!onSelectBorder||!lastView?.withFlow)return;
+    const hits=currentMap.queryRenderedFeatures([[point.x-4,point.y-4],[point.x+4,point.y+4]],{layers:['flows-outline']});
+    const ids=[...new Set(hits.map(hit=>hit.properties?.id).filter((id):id is string=>typeof id==='string'))];
+    if(ids.length===1)return ids[0];
+    return undefined;
   }
   $effect(() => { if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
   onMount(() => {
@@ -267,15 +281,19 @@
         else renderMarkers(map,lastView);
       }});
       map.on('idle',()=>{if(map)renderContextLabels(map);});
-      map.on('click', 'zones-fill', event => {
-        const zoneId = event.features?.[0]?.properties?.internalId;
+      map.on('click', event => {
+        if(!map||!loaded)return;
+        const borderId=pickFlow(map,event.point);
+        if(borderId){onSelectBorder?.(borderId);return;}
+        const zoneId=map.queryRenderedFeatures(event.point,{layers:['zones-fill']})[0]?.properties?.internalId;
         if (typeof zoneId === 'string' && isGeometryZone(zoneId)) onSelect(zoneId);
       });
-      map.on('mouseenter', 'zones-fill', event => {
-        const zoneId = event.features?.[0]?.properties?.internalId;
-        if (typeof zoneId === 'string' && isGeometryZone(zoneId) && map) map.getCanvas().style.cursor = 'pointer';
+      map.on('mousemove',event=>{
+        if(!map||!loaded)return;
+        const hasZone=map.queryRenderedFeatures(event.point,{layers:['zones-fill']}).some(feature=>isGeometryZone(feature.properties?.internalId));
+        map.getCanvas().style.cursor=pickFlow(map,event.point)||hasZone?'pointer':'';
       });
-      map.on('mouseleave', 'zones-fill', () => { if (map) map.getCanvas().style.cursor = ''; });
+      map.on('mouseout',()=>{if(map)map.getCanvas().style.cursor='';});
       map.on('error', event => {
         if (!loaded) { console.warn('Map unavailable', event.error); unavailable = true; }
         else if (map?.getSource('osm-context')) {
@@ -294,7 +312,7 @@
 <div class="map-wrap">
   <div class={ ["map", unavailable && "unavailable"] } bind:this={container} aria-label="Approximate European electricity bidding zones" role="region"></div>
   {#if unavailable}
-    <div class="map-fallback" role="status"><strong>Map unavailable</strong><p>WebGL could not be opened. Every demo reading remains available in the zone and border tables.</p></div>
+    <div class="map-fallback" role="status"><strong>Map unavailable</strong><p>WebGL could not be opened. All readings remain available in the text tables.</p></div>
   {:else}
     <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
     <span class="map-reference">SCHEMATIC FLOW · NOT CABLE ROUTES</span>
@@ -322,6 +340,8 @@
   :global(.place-marker.country) {letter-spacing:.065em;text-transform:uppercase;color:#b1c2cb;}
   :global(.place-marker.city)::before {content:'·';margin-right:4px;color:#c2d0d5;}
   :global(.flow-marker) { pointer-events:none; display:grid; justify-items:center; gap:0; color:#b3fff2; }
+  :global(.selectable-flow) { pointer-events:auto; background:transparent!important; border:0!important; padding:0; cursor:pointer; border-radius:4px; }
+  :global(.selectable-flow[aria-pressed=true] .flow-label) { outline:2px solid #f3e1a3; }
   :global(.flow-arrow) { display:inline-block; font-size:23px; line-height:22px; text-shadow:0 0 3px #001c24, 0 0 6px #001c24; }
   :global(.named-flow-label) {display:grid;justify-items:center;max-width:144px;white-space:nowrap;}
   :global(.named-flow-label strong) {font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;max-width:134px;}

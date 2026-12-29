@@ -43,3 +43,25 @@ References: [MapLibre style spec](https://maplibre.org/maplibre-style-spec/layer
 ## Frontend acceptance
 
 Verify 390px mobile and 1440px desktop, keyboard navigation, selection/copy, reduced motion, disabled WebGL table fallback. Test synthetic SE3↔SE4 and SE4↔DK2 signed flow reversal, zero vs missing, old data, negative day-ahead price, unpublished tomorrow, 23/25-hour local days, historical replay URL roundtrip, stale response not overwriting selection, PMTiles 206/416 and fallback/attribution. Compare actual provider data only after permissions and semantics have been verified.
+
+### Physical-flow selection and acceptance checks
+
+Select an unambiguous schematic path or a visible flow-label button, or use the
+keyboard-accessible pair/readings table if paths cross, labels are crowded,
+or WebGL is unavailable. The synthetic flow inspector shows one signed physical
+pair in MW, its step chart and selectable readings. Zone-price selection returns
+to the EUR/MWh chart; changing the metric never reuses a chart of the other
+unit. Copy view link preserves the exact selected synthetic pair and UTC
+interval. In separate persisted views, selecting a map path or table row uses
+the exact authorized physical series in the current provider/product group;
+parallel individually measured links retain their identities. No scheduled
+exchanges or aggregate named-link totals are synthesized.
+
+The local browser acceptance script `frontend/tests/dashboard-acceptance.browser.mjs`
+checks 1440/390 layouts, reduced motion, actual keyboard and clipboard selection,
+flow marker and line clicks, signed-MW chart/replay, and a delayed older snapshot
+that resolves after the newer selection. Run against an isolated loopback demo
+and a fresh Chromium debug profile; repeat with `--no-webgl` to deterministically
+deny the WebGL contexts before application initialization and verify the full
+text table and keyboard flow inspector still work. The native invented history
+browser fixture separately checks named products and parallel-link identities.

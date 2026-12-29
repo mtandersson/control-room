@@ -12,7 +12,7 @@
   const restore = () => { mode = new URLSearchParams(location.search).get('mode')==='persisted'?'persisted':'demo'; initialized=true; };
   function switchMode(next:'demo'|'persisted') {
     const url=new URL(location.href);
-    for(const key of ['at','series','zone','as_of']) url.searchParams.delete(key);
+    for(const key of ['at','series','zone','border','as_of']) url.searchParams.delete(key);
     if(next==='persisted') url.searchParams.set('mode','persisted'); else url.searchParams.delete('mode');
     history.pushState(null,'',url); mode=next;
   }
