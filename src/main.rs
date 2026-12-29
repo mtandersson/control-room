@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
             let application = Application::build_with_basemap(&mode, Basemap::from_environment()).await.map_err(|error| error.to_string())?;
             serve(application, Vec::new(), None).await
-        },
+        }
         Some("import-flow") => import_once(&args).await,
         Some("scheduled-flow") => scheduled(&args).await,
         _ => Err(USAGE.into()),
@@ -107,7 +107,10 @@ fn pilot_list(input: &str) -> Result<Vec<Pilot>, &'static str> {
     }
     Ok(pilots)
 }
-async fn open_store(path: &Path, registry: Registry<'static>) -> Result<Store, Box<dyn std::error::Error>> {
+async fn open_store(
+    path: &Path,
+    registry: Registry<'static>,
+) -> Result<Store, Box<dyn std::error::Error>> {
     Store::open_with_registry(path, registry)
         .await
         .map_err(|_| "local flow database unavailable".into())
@@ -186,7 +189,9 @@ mod tests {
     #[test]
     fn public_scheduler_requires_exact_same_absolute_store_and_explicit_flag() {
         let path = Path::new("/data/flows.sqlite");
-        let mode = ReadMode::PublicFlowHistory { database: path.to_path_buf() };
+        let mode = ReadMode::PublicFlowHistory {
+            database: path.to_path_buf(),
+        };
         assert!(scheduled_registry(&mode, path).is_ok());
         assert!(scheduled_registry(&mode, Path::new("/data/other.sqlite")).is_err());
         assert!(scheduled_registry(&mode, Path::new("flows.sqlite")).is_err());

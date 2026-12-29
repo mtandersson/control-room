@@ -72,6 +72,31 @@ Use only one process for a given local pilot database.
 
 Permanent errors stop only the affected job and report a safe category.
 Shutdown cancels waits and requests, joins all runners and closes storage.
-No source values, restricted content, credentials, or raw provider errors
-are returned by the web UI. The web endpoints and visible demo still use
-synthetic data; a separate rights-gated read API will integrate imported flows.
+Private-ingestion mode does not return source values, restricted content,
+credentials or raw provider errors through HTTP. The demo remains synthetic.
+The optional public read mode below is separate and explicit.
+
+### Explicitly combine collection and public read routes
+
+The scheduled command above is private-ingestion only unless the operator also
+chooses both existing public history environment settings. To enable the three
+reviewed public physical-flow series in the **same running process**, use one
+identical absolute database path for the CLI and the read setting:
+
+```sh
+umask 077
+mkdir -p data
+DATABASE="$(pwd)/data/control-room.sqlite"
+CONTROL_ROOM_ENABLE_PUBLIC_FLOWS=1 CONTROL_ROOM_PERSISTED_DB="$DATABASE" \
+  cargo run --locked -- scheduled-flow svk-se3-se4,svk-dk2-se4,energinet-dk2-se4 "$START" "$DATABASE"
+```
+
+Unlike standalone read-only mode, the explicit scheduled command may initialize
+its configured local database. A mismatched or incomplete public setting is
+rejected before opening any database or starting collection. The selected
+public registry enables only the reviewed physical series for which current
+rights permit display and export. The scheduler and versioned persisted
+history API share one Store, not a second connection pool or process. The
+dashboard and demo API remain synthetic and the real data stays on the
+explicit `/api/v1/persisted/*` routes until a reviewed frontend switches mode.
+No price data or credentials are enabled by this opt-in.
