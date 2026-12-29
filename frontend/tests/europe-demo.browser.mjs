@@ -25,6 +25,7 @@ try {
  await select('FR');await until(`document.querySelector('.inspector h2')?.textContent.includes('FR · day-ahead') && document.querySelector('[data-zone=FR]')!==null && !document.body.textContent.includes('Previous chart') && document.querySelector('.price-table summary')?.textContent.includes('192')`);
  const url=await evaluate(`location.href`);assert.equal(new URL(url).searchParams.get('zone'),'FR');
  await call('Page.navigate',{url});await until(`document.querySelector('#zone-select')?.value==='FR' && document.querySelector('[data-zone=FR]')!==null`);
+ assert.ok(requests.every(value=>!/^https?:/.test(value)||new URL(value).origin===app.origin),'no external requests before CY selection');
  requests.length=0;await select('CY');await until(`document.querySelector('.inspector h2')?.textContent.includes('CY · no demo price') && document.querySelector('.price-table summary')?.textContent.includes('(0)')`);
  assert.ok(!requests.some(value=>new URL(value).searchParams.get('series_id')==='price:CY'));
  assert.ok(await evaluate(`document.body.textContent.includes('No demo price series for this zone')`));

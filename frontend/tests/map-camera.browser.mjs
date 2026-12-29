@@ -59,6 +59,9 @@ try {
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: appUrl.href });
   await until(`document.querySelector('[data-zone=SE4]') !== null`);
+  // Whole-Europe fit may be constrained by geographic maxBounds. Test panning
+  // inside the closer Nordic view where ordinary pan has room to move.
+  await evaluate(`[...document.querySelectorAll('.map-buttons button')].find(button=>button.textContent==='Nordics').click()`);
   await delay(500);
   await evaluate(`document.querySelector('.map canvas').focus({preventScroll:true})`);
   const northUp = await positions();
