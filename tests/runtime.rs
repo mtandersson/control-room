@@ -303,3 +303,98 @@ async fn optional_basemap_and_explicit_history_cohabit_without_activating_defaul
         app.close().await;
     }
 }
+
+#[tokio::test]
+async fn shared_writer_and_http_readers_observe_atomic_commit_without_second_store() {
+    use chrono::DateTime;
+    use control_room::{
+        domain::{Id, Interval, Observation, Origin, Provenance, Quality, Quantity},
+        rights::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey},
+        sources::pilot::{Pilot, Purpose},
+        store::Checkpoint,
+    };
+    // Invented value and test-only grant, never fetched from a provider.
+    static GRANTS: [ReviewedGrant; 1] = [ReviewedGrant {
+        key: RightsKey {
+            provider: "svk",
+            series: "net-cross-border-physical-flows",
+            scope: "physical-flow|SE3|SE4|900s",
+        },
+        permissions: Permissions {
+            ingest: true,
+            retain: true,
+            display: true,
+            export: true,
+            derive: false,
+        },
+        audience: AudiencePolicy::Public,
+        credit: Credit {
+            attribution: "Invented test measurement",
+            source: "https://example.invalid/test",
+            terms: "test only",
+        },
+        evidence: "synthetic fixture only",
+        reviewed_at: 1,
+        review_expires_at: i64::MAX,
+    }];
+    let dir = tempdir().unwrap();
+    let writer = Store::open_with_registry(dir.path().join("store.sqlite"), Registry::new(&GRANTS))
+        .await
+        .unwrap();
+    let app = Application::from_public_flow_store(writer.clone()).unwrap();
+    let route = "/api/v1/persisted/snapshot?at=1970-01-01T00:16:00Z&as_of=1970-01-01T00:40:00Z";
+    let before = get(&app, route).await;
+    let before: Value =
+        serde_json::from_slice(&to_bytes(before.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(before["mode"], "persisted");
+    assert!(before["readings"][0]["reading"]["value_milli"].is_null());
+    let pilot = Pilot::SvkSe3Se4;
+    let key = pilot.key();
+    let t = |s| DateTime::from_timestamp(s, 0).unwrap();
+    let row = Observation {
+        series: key.clone(),
+        interval: Interval::new(t(900), t(1800)).unwrap(),
+        quantity: Some(Quantity::PowerMilliMw(-987654)),
+        quality: Quality::Reported,
+        provenance: Provenance {
+            origin: Origin::Provider,
+            adapter_version: Id::new("test").unwrap(),
+            rights_version: Id::new("test-only").unwrap(),
+            source_revision: None,
+            published_at: None,
+            first_seen: t(1801),
+        },
+    };
+    let stream = pilot.stream(Purpose::Scheduled);
+    writer
+        .ingest_provider_window(
+            &Checkpoint {
+                provider: key.provider.clone(),
+                stream: stream.clone(),
+                origin: Origin::Provider,
+                through: t(1800),
+            },
+            Purpose::Scheduled,
+            std::slice::from_ref(&key),
+            Interval::new(t(900), t(1800)).unwrap(),
+            &[row],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        pilot.checkpoint(&writer, Purpose::Scheduled).await.unwrap(),
+        Some(t(1800))
+    );
+    let after = get(&app, route).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert_eq!(after.headers()["cache-control"], "no-store");
+    let after: Value =
+        serde_json::from_slice(&to_bytes(after.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(after["readings"][0]["reading"]["value_milli"], -987654);
+    let demo = get(&app, "/api/v1/snapshot").await;
+    let demo: Value =
+        serde_json::from_slice(&to_bytes(demo.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+    assert_eq!(demo["mode"], "demo");
+    assert!(!demo.to_string().contains("987654"));
+    app.close().await;
+}

@@ -96,9 +96,9 @@ control-room
 The operator must supply an existing, initialized absolute local SQLite file populated by
 an approved importer. This standalone read mount opens SQLite in read-only mode,
 validates the known schema version and read schema, and never creates/migrates or
-opens a writer pool. A later combined scheduler may explicitly share its one
-Store with Application::from_public_flow_store after selecting the reviewed
-registry, without creating another writer. Mount its data directory in Docker; no private paths or
+opens a writer pool. The explicit scheduled mode in [scheduler.md](scheduler.md) shares its single
+write-capable Store when both public flow settings match the same absolute
+database path; standalone read-only mode remains separate. Mount its data directory in Docker; no private paths or
 credentials are built into the image. Populate it before starting the server;
 do not run a separate writer concurrently. This mode selects only the reviewed
 three-series CC BY physical-flow public registry. A rights expiry still
