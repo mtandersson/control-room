@@ -308,3 +308,55 @@ async fn concurrent_writers_share_cursor_and_deduplicate_the_same_sample() {
         Some(t(1800))
     );
 }
+
+#[tokio::test]
+async fn tagged_replays_under_superseded_adapter_and_rights_versions_are_idempotent() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path().join("store.sqlite")).await.unwrap();
+    for tagged_by_revision in [true, false] {
+        let mut v1 = flow("DK2", "SE4", 100);
+        v1.interval = if tagged_by_revision {
+            interval(900, 1800)
+        } else {
+            interval(0, 900)
+        };
+        v1.provenance.source_revision = tagged_by_revision.then_some(1);
+        v1.provenance.published_at = Some(t(1799));
+        let mut v2 = v1.clone();
+        v2.provenance.adapter_version = id("v2");
+        v2.provenance.first_seen = t(1900);
+        v2.quantity = Some(Quantity::PowerMilliMw(110));
+        let mut v3 = v2.clone();
+        v3.provenance.rights_version = id("synthetic-v2");
+        v3.provenance.first_seen = t(2000);
+        assert_eq!(
+            db.ingest(&checkpoint(1800), &[v1.clone(), v2.clone(), v3.clone()])
+                .await
+                .unwrap(),
+            3
+        );
+        v1.provenance.first_seen = t(2100);
+        v2.provenance.first_seen = t(2200);
+        assert_eq!(
+            db.ingest(&checkpoint(1800), &[v1.clone(), v2.clone()])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.at(&v3.series, v3.interval.start(), None)
+                .await
+                .unwrap()
+                .unwrap()
+                .observation,
+            v3
+        );
+        if tagged_by_revision {
+            v1.quantity = Some(Quantity::PowerMilliMw(99));
+            assert!(matches!(
+                db.ingest(&checkpoint(1800), &[v1]).await,
+                Err(StoreError::Revision)
+            ));
+        }
+    }
+}
