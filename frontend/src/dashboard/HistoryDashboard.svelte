@@ -5,7 +5,7 @@
   import { formatDay, formatInstant, formatClockRange, period, getJson, iso, direction } from './model';
   import type { Reading } from './model';
   import { zoneList, isGeometryZone } from './geometry';
-  import { acceptedSnapshot, ageLabel, align, borderOf, defaultCoverage, formatPoint, historyMap, inputTime, latestReported, pointReading, providerName, sourceLink, usableCoverage, utcInput, validHistoryPage, validTime, windowFor } from './history-model';
+  import { acceptedSnapshot, ageLabel, align, borderOf, defaultCoverage, formatPoint, historyMap, HISTORY_EPOCH, inputTime, latestReported, pointReading, providerName, sourceLink, usableCoverage, utcInput, validHistoryPage, validTime, windowFor } from './history-model';
   import type { Capabilities, HistoryPage, HistorySnapshot, Point } from './history-model';
   import './dashboard.css';
   let {capabilities, openDemo}: {capabilities:Capabilities;openDemo:()=>void}=$props();
@@ -31,7 +31,7 @@
   let window = $derived(at?windowFor(at,nativeSeconds,hours):['',''] as [string,string]);
   let chart = $derived(selected?points.map(p=>pointReading(p,selected!.series)):[] as Reading[]);
   let latest = $derived(selected?latestReported(selected):null);
-  const timeAcceptable = (value:string) => validTime(value) && Date.parse(value)>=Date.parse('1970-01-01T00:00:00Z') && Date.parse(value)<=Date.parse(capabilities.as_of);
+  const timeAcceptable = (value:string) => validTime(value) && Date.parse(value)>=Date.parse(HISTORY_EPOCH) && Date.parse(value)<=Date.parse(capabilities.as_of);
   function restore() {
     const params=new URLSearchParams(globalThis.location.search);
     const entry=defaultCoverage(capabilities,params.get('series'));
@@ -120,7 +120,7 @@
           <label class="history-input">Select physical flow series<select value={seriesId} onchange={event=>chooseSeries(event.currentTarget.value)}>{#each coverage as item (item.series.id)}<option value={item.series.id}>{providerName(item.series.provider)} · {borderOf(item.series)?.a} ↔ {borderOf(item.series)?.b} · {item.series.resolution_seconds/60} min</option>{/each}</select></label>
           <label class="history-input">Delivery time (UTC)<input type="datetime-local" min="1970-01-01T00:00" step={nativeSeconds} value={utcInput(at)} max={utcInput(capabilities.as_of)} onchange={event=>{const parsed=inputTime(event.currentTarget.value); if(parsed) chooseTime(parsed); else invalidTime=true;}}></label>
           {#if invalidTime}<p role="alert" class="error">Choose a valid past UTC delivery time.</p>{/if}
-          <div class="time-controls"><button type="button" aria-label="Previous native interval" onclick={()=>jump(-1)}>−{nativeSeconds/60}m</button><span class="notice">{formatInstant(at)}</span><button type="button" aria-label="Next native interval" disabled={Date.parse(at)+nativeSeconds*1000>Date.parse(capabilities.as_of)} onclick={()=>jump(1)}>+{nativeSeconds/60}m</button></div>
+          <div class="time-controls"><button type="button" aria-label="Previous native interval" disabled={Date.parse(at)-nativeSeconds*1000<Date.parse(HISTORY_EPOCH)} onclick={()=>jump(-1)}>−{nativeSeconds/60}m</button><span class="notice">{formatInstant(at)}</span><button type="button" aria-label="Next native interval" disabled={Date.parse(at)+nativeSeconds*1000>Date.parse(capabilities.as_of)} onclick={()=>jump(1)}>+{nativeSeconds/60}m</button></div>
           <p class="notice">Reported bounds: {selected.earliest_start?formatInstant(selected.earliest_start):'Unknown'} to {selected.latest_end?formatInstant(selected.latest_end):'Unknown'}. Reported intervals may include missing values and gaps; these are not guaranteed continuous coverage.</p>
           <div class="time-actions"><span>UTC <time datetime={at}>{at}</time></span><button type="button" onclick={copyLink}>{copied?'Copied':'Copy view link'}</button></div>
         </div>
