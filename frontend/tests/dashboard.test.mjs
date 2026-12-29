@@ -148,3 +148,31 @@ test('historical windows at the Unix epoch never request negative timestamps',()
  assert.deepEqual(windowFor('1970-01-01T00:05:00Z',300,6),[HISTORY_EPOCH,'1970-01-01T00:10:00.000Z']);
  assert.deepEqual(windowFor('1970-01-02T00:00:00Z',900,24),['1970-01-01T00:15:00.000Z','1970-01-02T00:15:00.000Z']);
 });
+
+import { majorPlaces, labelCrossesFlow } from '../src/dashboard/place-labels.ts';
+test('offline places accept only zoom-appropriate geographic labels, deduplicate tiles and reject unsafe metadata',()=>{
+ const feature=(properties,coordinates=[12,55])=>({geometry:{type:'Point',coordinates},properties});
+ const country=feature({kind:'country',name:'Exampleland',population:5e6,wikidata:'Q1',min_zoom:2});
+ const capital=feature({kind:'locality',kind_detail:'city',name:'Lokalt','name:en':'Capital',capital:'yes',population:80000,wikidata:'Q2',min_zoom:4});
+ const major=feature({kind:'locality',kind_detail:'city',name:'Large City',population:500000,wikidata:'Q3',min_zoom:5});
+ const town=feature({kind:'locality',kind_detail:'town',name:'Small Town',population:1e6});
+ const candidates=[country,capital,capital,major,town,feature({kind:'country',name:'bad\u202e'},[10,50]),feature({kind:'country',name:'Bad coordinate'},[181,0]),feature({kind:'country',name:'Too early',min_zoom:8}),feature({kind:'neighbourhood',name:'Not a city'})];
+ assert.deepEqual(majorPlaces(candidates,3),[]);
+ assert.deepEqual(majorPlaces(candidates,4.7).map(p=>p.name),['Exampleland','Capital']);
+ assert.deepEqual(majorPlaces(candidates,5.8).map(p=>p.name),['Exampleland','Capital','Large City']);
+ assert.deepEqual(majorPlaces(candidates,6.8).map(p=>p.name),['Capital','Large City']);
+ const duplicate=feature({...capital.properties},[11,55]);
+ assert.deepEqual(majorPlaces([capital,duplicate],5),majorPlaces([duplicate,capital],5));
+ assert.equal(majorPlaces([feature({...capital.properties,'name:en':'',name:'Fallback'})],5)[0].name,'Fallback');
+ assert.deepEqual(majorPlaces([feature({...capital.properties,capital:'6',population:20})],6),[]);
+});
+test('offline context label avoids horizontal/vertical/diagonal physical lines and point markers',()=>{
+ const box={id:'place',x:100,y:100,width:50,height:16,priority:1};
+ assert.ok(labelCrossesFlow(box,{ax:0,ay:100,bx:200,by:100}));
+ assert.ok(labelCrossesFlow(box,{ax:100,ay:10,bx:100,by:200}));
+ assert.ok(labelCrossesFlow(box,{ax:0,ay:0,bx:200,by:200}));
+ assert.ok(labelCrossesFlow(box,{ax:100,ay:100,bx:100,by:100}));
+ assert.equal(labelCrossesFlow(box,{ax:0,ay:0,bx:200,by:0}),false);
+ assert.equal(labelCrossesFlow(box,{ax:0,ay:100,bx:60,by:100}),false);
+ assert.equal(labelCrossesFlow(box,{ax:200,ay:0,bx:200,by:200}),false);
+});
