@@ -46,7 +46,7 @@ async function until(expression) {
 }
 async function positions() {
   return evaluate(`Array.from(document.querySelectorAll('.zone-marker')).map(marker => {
-    const r=marker.getBoundingClientRect();return [r.x,r.y];
+    const r=marker.getBoundingClientRect();return [marker.dataset.zone,r.x,r.y];
   })`);
 }
 async function key(key, code, modifiers) {
@@ -58,21 +58,21 @@ try {
   await call('Page.enable');
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: appUrl.href });
-  await until(`document.querySelectorAll('.zone-marker').length === 3 && document.querySelectorAll('.flow-marker').length === 2`);
+  await until(`document.querySelector('[data-zone=SE4]') !== null`);
   await delay(500);
   await evaluate(`document.querySelector('.map canvas').focus({preventScroll:true})`);
   const northUp = await positions();
-  const arrowTransform = await evaluate(`getComputedStyle([...document.querySelectorAll('.flow-arrow')].find(item => item.textContent === '➤')).transform`);
-  assert.notEqual(arrowTransform, 'none', 'A directional nonzero flow arrow is present');
+  const arrowTransform = await evaluate(`(()=>{const arrow=[...document.querySelectorAll('.flow-arrow')].find(item=>item.textContent==='➤');return arrow?getComputedStyle(arrow).transform:null;})()`);
+  if(arrowTransform!==null) assert.notEqual(arrowTransform, 'none', 'A directional nonzero legacy flow arrow is present');
   // Shift+arrow must not change bearing or pitch: marker positions and arrow direction are fixed.
   for (const [arrow, code] of [['ArrowRight', 39], ['ArrowUp', 38], ['ArrowLeft', 37], ['ArrowDown', 40]]) {
     await key(arrow, code, 8);
     const current = await positions();
-    assert.ok(current.every((p,i) => p.every((v,j) => Math.abs(v-northUp[i][j]) < 1)), `${arrow} must not rotate or pitch the map`);
-    assert.equal(await evaluate(`getComputedStyle([...document.querySelectorAll('.flow-arrow')].find(item => item.textContent === '➤')).transform`), arrowTransform);
+    assert.ok(current.length===northUp.length&&current.every(p=>{const before=northUp.find(item=>item[0]===p[0]);return before&&Math.abs(p[1]-before[1])<1&&Math.abs(p[2]-before[2])<1;}), `${arrow} must not rotate or pitch the map`);
+    assert.equal(await evaluate(`(()=>{const arrow=[...document.querySelectorAll('.flow-arrow')].find(item=>item.textContent==='➤');return arrow?getComputedStyle(arrow).transform:null;})()`), arrowTransform);
   }
   await key('ArrowRight',39,0);
   const panned = await positions();
-  assert.ok(panned.some((p,i) => Math.abs(p[0]-northUp[i][0]) > 5), 'Regular ArrowRight still pans the map');
+  assert.ok(panned.some(p=>{const before=northUp.find(item=>item[0]===p[0]);return before&&Math.abs(p[1]-before[1])>5;}), 'Regular ArrowRight still pans the map');
   console.log('PASS: north-up keyboard orientation and accessible keyboard panning.');
 } finally { socket.close(); }

@@ -66,3 +66,23 @@ test('range keys stay unchanged within one local day and midnight cache remains 
  assert.equal(new Date(dayStart(Date.parse('2026-03-29T12:00Z'))).toISOString(),'2026-03-28T23:00:00.000Z');
  assert.equal(new Date(dayStart(Date.parse('2026-03-29T12:00Z'),1)).toISOString(),'2026-03-29T22:00:00.000Z');
 });
+
+
+import { selectLabels } from '../src/dashboard/marker-layout.ts';
+test('all geometry-backed zones may be selected and no-market source metadata remains explicit',async()=>{
+ const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
+ const ids=new Set(geo.features.map(f=>({SE_3:'SE3',SE_4:'SE4',DK_2:'DK2'})[f.properties.zone]??f.properties.zone));
+ assert.equal(ids.size,53);assert.deepEqual(geo.features.filter(f=>f.properties.status==='no-market').map(f=>f.properties.zone).sort(),['CY','IS','MT']);
+ assert.equal(parseSelection('?zone=FR','2026-01-15T12:00Z',id=>ids.has(id)).zone,'FR');
+ assert.equal(parseSelection('?zone=DE_LU','2026-01-15T12:00Z',id=>ids.has(id)).zone,'DE_LU');
+ assert.equal(parseSelection('?zone=not-a-zone','2026-01-15T12:00Z',id=>ids.has(id)).zone,'SE4');
+});
+test('screen label packing prioritizes active labels and avoids overlap/offscreen labels',()=>{
+ const active={id:'active',x:100,y:100,width:80,height:42,priority:1000};
+ const overlapping={id:'near',x:110,y:100,width:80,height:42,priority:10};
+ const far={id:'far',x:250,y:200,width:80,height:42,priority:9};
+ const outside={id:'outside',x:5,y:5,width:80,height:42,priority:999};
+ assert.deepEqual(selectLabels([far,overlapping,active,outside],320,300,10).map(p=>p.id),['active','far']);
+ assert.deepEqual(selectLabels([far,overlapping,active,outside],320,300,1).map(p=>p.id),['active']);
+ assert.deepEqual(selectLabels([overlapping,far],320,300,10,[active]).map(p=>p.id),['far']);
+});

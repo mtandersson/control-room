@@ -2,90 +2,151 @@
   import { onMount } from 'svelte';
   import maplibregl from 'maplibre-gl';
   import type { GeoJSONSource, Map as GLMap, Marker, StyleSpecification } from 'maplibre-gl';
-  import type { FeatureCollection, LineString } from 'geojson';
+  import type { FeatureCollection, LineString, Point as GeoPoint } from 'geojson';
   import 'maplibre-gl/dist/maplibre-gl.css';
-  import { zones, isGeometryZone } from './geometry';
-  import { direction, flowWidth, formatValue, priceColor, isZoneId } from './model';
-  import type { Snapshot } from './model';
+  import { zones, isGeometryZone, zoneById, europeBounds } from './geometry';
+  import { direction, flowWidth, formatValue, priceColor } from './model';
+  import type { MapSnapshot, Border } from './model';
+  import { selectLabels } from './marker-layout';
+  import type { LabelCandidate } from './marker-layout';
   import { attachBasemap, removeBasemap } from './basemap';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow }: { snapshot: Snapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean } = $props();
+  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic' }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe' } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
   let unavailable = $state(false);
   let contextStatus = $state<ContextStatus>('zones');
   let markers: Marker[] = [];
+  type View = {data:MapSnapshot|null;active:string;withPrice:boolean;withFlow:boolean};
+  let lastView:View|undefined;
+  let previousActive:string|undefined;
+  const emptyArrows:FeatureCollection<GeoPoint>={type:'FeatureCollection',features:[]};
   const empty: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
   const style: StyleSpecification = {
     version: 8,
     sources: {
       zones: { type: 'geojson', data: zones, promoteId: 'zone', attribution: '<a href="https://electricity-spot.com/data#the-boundaries-and-why-they-exist">Electricity Spot</a> · <a href="https://www.naturalearthdata.com/">Natural Earth</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>' },
       flows: { type: 'geojson', data: empty },
+      'flow-arrows': { type:'geojson',data:emptyArrows },
     },
     layers: [
       { id: 'sea', type: 'background', paint: { 'background-color': '#0a1a29' } },
       { id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': ['coalesce', ['feature-state', 'color'], '#233240'], 'fill-opacity': 0.94 } },
       { id: 'zones-outline', type: 'line', source: 'zones', paint: { 'line-color': ['case', ['boolean', ['feature-state', 'selected'], false], '#f3e1a3', '#49606d'], 'line-width': ['case', ['boolean', ['feature-state', 'selected'], false], 2.8, 0.8] } },
-      { id: 'flows-outline', type: 'line', source: 'flows', paint: { 'line-color': '#061421', 'line-width': ['+', ['get', 'width'], 3] }, layout: { 'line-cap': 'round', 'line-join': 'round' } },
-      { id: 'flows-line', type: 'line', source: 'flows', paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'] }, filter: ['!=', ['get', 'missing'], true], layout: { 'line-cap': 'round', 'line-join': 'round' } },
-      { id: 'flows-missing', type: 'line', source: 'flows', paint: { 'line-color': '#91a5b7', 'line-width': 1.8, 'line-dasharray': [2, 4] }, filter: ['==', ['get', 'missing'], true] },
+      { id: 'flows-outline', type: 'line', source: 'flows', paint: { 'line-color': '#061421', 'line-width': ['+', ['get', 'width'], 3], 'line-opacity':['get','opacity'] }, layout: { 'line-cap': 'round', 'line-join': 'round' } },
+      { id: 'flows-line', type: 'line', source: 'flows', paint: { 'line-color': ['get', 'color'], 'line-width': ['get', 'width'], 'line-opacity':['get','opacity'] }, filter: ['!=', ['get', 'missing'], true], layout: { 'line-cap': 'round', 'line-join': 'round' } },
+      { id: 'flows-missing', type: 'line', source: 'flows', paint: { 'line-color': '#91a5b7', 'line-width': 1.8, 'line-dasharray': [2, 4], 'line-opacity':['get','opacity'] }, filter: ['==', ['get', 'missing'], true] },
+      {id:'flow-heads',type:'symbol',source:'flow-arrows',filter:['==',['get','kind'],'arrow'],layout:{'icon-image':'direction-arrow','icon-rotate':['get','rotation'],'icon-rotation-alignment':'map','icon-allow-overlap':false,'symbol-sort-key':['get','priority'],'icon-size':['interpolate',['linear'],['zoom'],2,0.6,6,0.85]},paint:{'icon-opacity':['get','opacity']}},
+      {id:'flow-zeroes',type:'circle',source:'flow-arrows',filter:['==',['get','kind'],'zero'],paint:{'circle-color':'#a7b6c4','circle-radius':3,'circle-stroke-color':'#061421','circle-stroke-width':1}},
     ],
   };
   function zoom(region: 'nordic' | 'europe') {
     if (!map) return;
-    map.fitBounds(region === 'nordic' ? [[5, 53], [22.8, 63.5]] : [[-15, 32], [34, 69]], { padding: 38, duration: 0 });
+    map.fitBounds(region === 'nordic' ? [[5, 53], [22.8, 63.5]] : europeBounds, { padding: 38, duration: 0 });
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
-  function updateMap(data: Snapshot | null, active: string, withPrice: boolean, withFlow: boolean) {
-    const currentMap = map;
-    if (!currentMap) return;
-    const focused = document.activeElement?.getAttribute("data-zone");
-    discardMarkers();
-    for (const feature of zones.features) {
-      const zone = data?.zones.find(z => z.id === feature.properties.internalId);
-      currentMap.setFeatureState({ source: 'zones', id: feature.id! }, {
-        color: withPrice ? priceColor(zone?.price.value) : '#233240', selected: feature.properties.internalId === active,
-      });
+  function zoneOffset(id:string):[number,number] { return [id==='DK2'?-17:id==='SE4'?17:0,0]; }
+  function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12; }
+  function projectedLink(currentMap:GLMap,a:MapSnapshot['zones'][number],b:MapSnapshot['zones'][number],value:number|null) {
+    const start=value!==null&&value<0?b:a,end=value!==null&&value<0?a:b;
+    const p1=currentMap.project([start.longitude,start.latitude]),p2=currentMap.project([end.longitude,end.latitude]);
+    const pixel:[number,number]=[(p1.x+p2.x)/2,(p1.y+p2.y)/2];
+    const midpoint=currentMap.unproject(pixel);
+    // North-up and pitch locks preserve this screen bearing across camera motion.
+    const bearing=Math.atan2(p2.y-p1.y,p2.x-p1.x)*180/Math.PI;
+    return {start,end,midpoint,bearing,pixel};
+  }
+  function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,withPrice:boolean,focused:string|null) {
+    const id=zone.id;
+    const element=document.createElement('button'); element.type='button';element.className=`zone-marker${id===active?' active':''}`;
+    element.setAttribute('aria-label',`Select ${zone.label}`);element.setAttribute('aria-pressed',String(id===active));element.dataset.zone=id;
+    const tag=document.createElement('strong');tag.textContent=id;
+    const price=document.createElement('span');price.textContent=withPrice?zone.price?.value==null?'No data':`${formatValue(zone.price.value)} €/MWh`:zone.label;
+    element.append(tag,price);element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
+    markers.push(new maplibregl.Marker({element,anchor:'bottom',offset:zoneOffset(id)}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
+    if(focused===id) element.focus({preventScroll:true});
+  }
+  function createFlowMarker(currentMap:GLMap,border:Border,link:ReturnType<typeof projectedLink>,dense:boolean) {
+    const reading=border.flow.value;
+    const wrapper=document.createElement('div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;wrapper.setAttribute('aria-hidden','true');
+    if(!dense) {
+      const arrow=document.createElement('span');arrow.className='flow-arrow';arrow.textContent=reading===null?'?':reading===0?'●':'➤';
+      if(reading!==null&&reading!==0) arrow.style.transform=`rotate(${link.bearing}deg)`;
+      wrapper.append(arrow);
     }
-    const byId = new Map(data?.zones.map(z => [z.id, z]));
-    const links: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
-    for (const border of data?.borders ?? []) {
-      if (!withFlow) continue;
-      const a = byId.get(border.a), b = byId.get(border.b);
-      if (!a || !b) continue;
-      const reading = border.flow.value;
-      const start = reading != null && reading < 0 ? b : a;
-      const end = reading != null && reading < 0 ? a : b;
-      const color = reading === null ? '#91a5b7' : reading === 0 ? '#a7b6c4' : '#6ff0dc';
-      links.features.push({ type: 'Feature', properties: { width: flowWidth(reading), color, missing: reading === null }, geometry: { type: 'LineString', coordinates: [[start.longitude, start.latitude], [end.longitude, end.latitude]] } });
-      const midpoint = new maplibregl.LngLat((start.longitude + end.longitude) / 2, (start.latitude + end.latitude) / 2);
-      // Fixed north-up projection: calculate direction using projected endpoints rather than raw longitudes.
-      const p1 = currentMap.project([start.longitude, start.latitude]); const p2 = currentMap.project([end.longitude, end.latitude]);
-      const bearing = Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180 / Math.PI;
-      const wrapper = document.createElement('div'); wrapper.className = 'flow-marker'; wrapper.setAttribute('aria-hidden', 'true');
-      const arrow = document.createElement('span'); arrow.className = 'flow-arrow'; arrow.textContent = reading == null ? '?' : reading === 0 ? '●' : '➤';
-      if (reading !== null && reading !== 0) arrow.style.transform = `rotate(${bearing}deg)`;
-      const label = document.createElement('span'); label.className = 'flow-label'; label.textContent = reading == null ? 'No data' : `${formatValue(Math.abs(reading))} MW`;
-      wrapper.title = direction(border); wrapper.append(arrow, label);
-      markers.push(new maplibregl.Marker({ element: wrapper, anchor: 'center' }).setLngLat(midpoint).addTo(currentMap));
+    const label=document.createElement('span');label.className='flow-label';label.textContent=reading===null?'No data':`${formatValue(Math.abs(reading))} MW`;
+    wrapper.title=direction(border);wrapper.append(label);
+    markers.push(new maplibregl.Marker({element:wrapper,anchor:dense?'top':'center',offset:dense?[0,5]:[0,0]}).setLngLat(link.midpoint).addTo(currentMap));
+  }
+  function renderMarkers(currentMap:GLMap,view:View) {
+    const {data,active,withPrice,withFlow}=view;
+    const focused=document.activeElement?.getAttribute('data-zone')??null;
+    discardMarkers();
+    const dense=isDense(data);
+    const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
+    const width=container.clientWidth,height=container.clientHeight;
+    const zoneCandidates:LabelCandidate[]=[];
+    for(const zone of byId.values()) {
+      const point=currentMap.project([zone.longitude,zone.latitude]);const offset=zoneOffset(zone.id);
+      const bounds=zoneById.get(zone.id)?.bounds;
+      const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
+      zoneCandidates.push({id:zone.id,x:point.x+offset[0],y:point.y-21,width:100,height:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area});
+    }
+    const count=Math.max(3,Math.floor(width*height/22000));
+    const visibleZones=dense?selectLabels(zoneCandidates,width,height,Math.min(currentMap.getZoom()<4.5?8:18,count)):zoneCandidates;
+    for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone)createZoneMarker(currentMap,zone,active,withPrice,focused);}
+    if(!withFlow)return;
+    const projected=new Map<string,ReturnType<typeof projectedLink>>();
+    const borderCandidates:LabelCandidate[]=[];
+    for(const border of data?.borders??[]) {
+      const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
+      const link=projectedLink(currentMap,a,b,border.flow.value);projected.set(border.id,link);
+      const selectedPair=border.a===active||border.b===active;
+      borderCandidates.push({id:border.id,x:link.pixel[0],y:link.pixel[1]+13,width:80,height:20,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)});
+    }
+    const visibleFlows=dense?selectLabels(borderCandidates,width,height,Math.min(currentMap.getZoom()<4.5?5:12,count),visibleZones):borderCandidates;
+    const byBorder=new Map((data?.borders??[]).map(border=>[border.id,border]));
+    for(const marker of visibleFlows) {const border=byBorder.get(marker.id),link=projected.get(marker.id);if(border&&link)createFlowMarker(currentMap,border,link,dense);}
+  }
+  function updateMap(data: MapSnapshot | null, active: string, withPrice: boolean, withFlow: boolean) {
+    const currentMap=map;if(!currentMap)return;
+    lastView={data,active,withPrice,withFlow};
+    const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
+    for(const feature of zones.features) {
+      const zone=byId.get(feature.properties.internalId!);
+      currentMap.setFeatureState({source:'zones',id:feature.id!},{color:withPrice?priceColor(zone?.price?.value):'#233240',selected:feature.properties.internalId===active});
+    }
+    const activeZone=byId.get(active);
+    if(active!==previousActive&&activeZone) {
+      previousActive=active;
+      const point=currentMap.project([activeZone.longitude,activeZone.latitude]);
+      if(point.x<50||point.x>container.clientWidth-50||point.y<70||point.y>container.clientHeight-50) currentMap.jumpTo({center:[activeZone.longitude,activeZone.latitude]});
+    }
+    const dense=isDense(data);
+    const links:FeatureCollection<LineString>={type:'FeatureCollection',features:[]};
+    const arrows:FeatureCollection<GeoPoint>={type:'FeatureCollection',features:[]};
+    if(withFlow)for(const border of data?.borders??[]) {
+      const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
+      const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading),selectedPair=border.a===active||border.b===active;
+      const opacity=dense&&!selectedPair?0.53:1;
+      const color=reading===null?'#91a5b7':reading===0?'#a7b6c4':'#6ff0dc';
+      links.features.push({type:'Feature',properties:{width:flowWidth(reading),color,opacity,missing:reading===null},geometry:{type:'LineString',coordinates:[[link.start.longitude,link.start.latitude],[link.end.longitude,link.end.latitude]]}});
+      if(dense&&reading!==null)arrows.features.push({type:'Feature',properties:{kind:reading===0?'zero':'arrow',rotation:link.bearing,opacity:selectedPair?1:0.76,priority:selectedPair?0:Math.max(1,100000-Math.abs(reading))},geometry:{type:'Point',coordinates:link.midpoint.toArray()}});
     }
     (currentMap.getSource('flows') as GeoJSONSource).setData(links);
-    for (const zone of data?.zones ?? []) {
-      const id = zone.id;
-      if (!isZoneId(id)) continue;
-      const element = document.createElement('button'); element.type = 'button'; element.className = `zone-marker${id === active ? ' active' : ''}`;
-      element.setAttribute('aria-label', `Select ${zone.label}`);
-      element.setAttribute('aria-pressed', String(id === active));
-      element.dataset.zone = id;
-      const tag = document.createElement('strong'); tag.textContent = id;
-      const price = document.createElement('span'); price.textContent = withPrice ? zone.price.value == null ? 'No data' : `${formatValue(zone.price.value)} €/MWh` : zone.label;
-      element.append(tag, price);
-      element.addEventListener('click', event => { event.stopPropagation(); onSelect(id); });
-      markers.push(new maplibregl.Marker({ element, anchor: 'bottom', offset: [id === 'DK2' ? -17 : id === 'SE4' ? 17 : 0, 0] }).setLngLat([zone.longitude, zone.latitude]).addTo(currentMap));
-      if (focused === id) element.focus({ preventScroll: true });
-    }
+    (currentMap.getSource('flow-arrows') as GeoJSONSource).setData(arrows);
+    renderMarkers(currentMap,lastView);
+  }
+  function installArrowImage(currentMap:GLMap) {
+    // A small local vector-style icon, pointing right at zero rotation. This is
+    // generated once, not a remote sprite or glyph request.
+    const canvas=document.createElement('canvas');canvas.width=20;canvas.height=20;
+    const ctx=canvas.getContext('2d');if(!ctx)return;
+    ctx.beginPath();ctx.moveTo(3,3);ctx.lineTo(17,10);ctx.lineTo(3,17);ctx.lineTo(6,10);ctx.closePath();
+    ctx.fillStyle='#b3fff2';ctx.strokeStyle='#061421';ctx.lineWidth=2;ctx.stroke();ctx.fill();
+    currentMap.addImage('direction-arrow',ctx.getImageData(0,0,20,20));
   }
   $effect(() => { if (loaded) updateMap(snapshot, selected, showPrice, showFlow); });
   onMount(() => {
@@ -97,11 +158,13 @@
       map.keyboard.disableRotation();
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       map.on('load', () => {
-        loaded = true; zoom('nordic');
+        if(map)installArrowImage(map);
+        loaded = true; zoom(initialRegion);
         if (map && !controller.signal.aborted) void attachBasemap(map, controller.signal).then(status => {
           if (!controller.signal.aborted) contextStatus = status === 'context' && !map?.getSource('osm-context') ? 'unavailable' : status;
         });
       });
+      map.on('moveend',()=>{if(map&&lastView&&isDense(lastView.data))renderMarkers(map,lastView);});
       map.on('click', 'zones-fill', event => {
         const zoneId = event.features?.[0]?.properties?.internalId;
         if (typeof zoneId === 'string' && isGeometryZone(zoneId)) onSelect(zoneId);
