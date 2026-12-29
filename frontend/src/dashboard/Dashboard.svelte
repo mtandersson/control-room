@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
   import { DEMO_ANCHOR, QUARTER, direction, formatDay, formatInstant, formatClockRange, formatValue, getJson, historyLimit, iso, parseSelection, period, rangeFor } from './model';
@@ -11,13 +11,15 @@
   let latest = $state(iso(Date.parse(DEMO_ANCHOR)));
   let at = $state(iso(Date.parse(DEMO_ANCHOR)));
   let zone = $state('SE4');
+  let borderId = $state<string|null>(null);
+  let borderRegistry = $state<{id:string;a:string;b:string}[]>([]);
   let initialized = $state(false);
   let snapshot = $state<Snapshot | null>(null);
   let demoZoneIds = $state<string[]>([]);
   // The API is the source of which zones are in the demo; the pinned geometry
   // retains every mapped region, even those with no fictional auction price.
   let registryKey='';
-  const rememberRegistry = (data:Snapshot) => { const ids=data.zones.filter(z=>isGeometryZone(z.id)&&z.demo_price_available!==false).map(z=>z.id).sort(); const key=ids.join('|'); if(key!==registryKey) {registryKey=key;demoZoneIds=ids;} };
+  const rememberRegistry = (data:Snapshot) => { const ids=data.zones.filter(z=>isGeometryZone(z.id)&&z.demo_price_available!==false).map(z=>z.id).sort(); const key=ids.join('|'); if(key!==registryKey) {registryKey=key;demoZoneIds=ids;} if(!borderRegistry.length)borderRegistry=data.borders.map(({id,a,b})=>({id,a,b})); };
   let selectablePrice = $derived(demoZoneIds.includes(zone)&&hasMarketInGeometry(zone));
   type ChartView = { series: string; rangeKey: string; points: Reading[] };
   let chartView = $state<ChartView | null>(null);
@@ -37,25 +39,32 @@
   let hasMatchingSnapshot = $derived(snapshot !== null && Date.parse(snapshot.at) === timestamp);
   let snapshotForSelection = $derived(hasMatchingSnapshot ? snapshot : null);
   let current = $derived(snapshotForSelection?.zones.find(z => z.id === zone));
+  let chosenBorder = $derived(borderRegistry.find(b=>b.id===borderId));
+  let currentBorder = $derived(snapshotForSelection?.borders.find(b=>b.id===borderId));
   let selectedGeometry = $derived(zoneList.find(item => item.id === zone));
   let borders = $derived((snapshotForSelection?.borders ?? []).filter(b => b.a === zone || b.b === zone));
   let listedZones = $derived([...(snapshotForSelection?.zones ?? [])].sort((a,b) => sortKey === 'name' ? a.id.localeCompare(b.id) : a.price.value == null ? b.price.value == null ? a.id.localeCompare(b.id) : 1 : b.price.value == null ? -1 : b.price.value-a.price.value));
   // A primitive day-window key stays equal when the selected quarter changes
   // inside the same local day. Do not fetch or rebuild the unchanged chart.
   let intervalKey = $derived(rangeFor(at, range).join('|'));
-  let renderedInterval = $derived((chartView?.rangeKey ?? intervalKey).split('|'));
-  let points = $derived(chartView?.points ?? []);
+  let requestedSeries = $derived(chosenBorder?`flow:${chosenBorder.id}`:`price:${zone}`);
+  let renderedChart = $derived(chartView&&chartView.series.split(':')[0]===requestedSeries.split(':')[0]?chartView:null);
+  let renderedInterval = $derived((renderedChart?.rangeKey ?? intervalKey).split('|'));
+  let points = $derived(renderedChart?.points ?? []);
   let isLatest = $derived(at === latest);
-  let requestedSeries = $derived(`price:${zone}`);
+  let selectableSeries = $derived(!!chosenBorder||selectablePrice);
   let chartMatchesSelection = $derived(chartView !== null && chartView.series === requestedSeries && chartView.rangeKey === intervalKey);
   let publishedThrough = $derived(points.filter(p => p.value !== null).reduce<number | null>((max, p) => Math.max(max ?? -Infinity, Date.parse(p.end)), null));
 
   function restoreUrl() {
     const selection = parseSelection(window.location.search, latest,isGeometryZone);
     zone = selection.zone; at = selection.at;
+    const requestedBorder=new URLSearchParams(window.location.search).get('border');
+    borderId=null; if(requestedBorder)selectBorder(requestedBorder);
   }
   function selectTime(value:number) { if (Number.isFinite(value)) at = iso(Math.max(historyLimit(latest), Math.min(Date.parse(latest), Math.floor(value/QUARTER)*QUARTER))); }
-  function selectZone(id: string) { if (isGeometryZone(id)) zone = id; }
+  function selectZone(id: string) { if (isGeometryZone(id)) { zone = id; borderId=null; } }
+  function selectBorder(id:string) { const border=borderRegistry.find(b=>b.id===id); if(!border)return; borderId=border.id;if(zone!==border.a&&zone!==border.b)zone=border.a; }
   async function copyLink() {
     try { await navigator.clipboard.writeText(window.location.href); copied = true; setTimeout(() => { copied = false; }, 2500); }
     catch { copied = false; }
@@ -100,17 +109,18 @@
     const series = requestedSeries;
     const key = intervalKey;
     const [from,to] = key.split('|');
-    if (!selectablePrice) { chartView = null; seriesLoading = false; seriesError = "No demo price series for this zone."; return; }
+    if (!selectableSeries) { chartView = null; seriesLoading = false; seriesError = "No demo price series for this zone."; return; }
     const controller = new AbortController();
     // Keep an already rendered series while a different window is loading;
     // the UI labels this as a previous result and preserves its own axes.
     seriesLoading = true; seriesError = '';
+    const prior=untrack(()=>chartView);if(prior&&prior.series.split(':')[0]!==series.split(':')[0])chartView=null;
     const stillCurrent = () => !controller.signal.aborted && requestedSeries === series && intervalKey === key;
     getJson<Series>('/api/v1/series', { series_id: series, from, to }, controller.signal).then(result => {
       if (!stillCurrent()) return;
-      if (result.mode !== 'demo' || result.series_id !== series) throw new Error('Series did not match selected zone.');
+      if (result.mode !== 'demo' || result.series_id !== series || result.points.some(p=>p.unit!==(series.startsWith('flow:')?'MW':'EUR/MWh'))) throw new Error('Series did not match selected view.');
       chartView = {series,rangeKey:key,points:result.points};
-    }).catch((failure: unknown) => { if (stillCurrent()) seriesError = failure instanceof Error ? failure.message : 'Price history unavailable.'; })
+    }).catch((failure: unknown) => { if (stillCurrent()) seriesError = failure instanceof Error ? failure.message : 'Selected series unavailable.'; })
       .finally(() => { if (stillCurrent()) seriesLoading = false; });
     return () => controller.abort();
   });
@@ -118,6 +128,7 @@
     if (!initialized) return;
     const url = new URL(window.location.href);
     url.searchParams.set('zone', zone);
+    if(borderId)url.searchParams.set('border',borderId);else url.searchParams.delete('border');
     if (at === latest) url.searchParams.delete('at'); else url.searchParams.set('at', at);
     window.history.replaceState(null, '', url);
   });
@@ -139,10 +150,10 @@
   <div class="panels">
     <section class="panel main-panel" aria-labelledby="map-title">
       <div class="section-header"><div><p class="eyebrow">01 / GEOGRAPHY</p><h2 id="map-title">Bidding-zone map</h2></div><div class="toggle-list"><label><input type="checkbox" bind:checked={showPrice}> Prices</label><label><input type="checkbox" bind:checked={showFlow}> Physical flows</label></div></div>
-      <EnergyMap snapshot={snapshotForSelection} selected={zone} initialRegion="europe" onSelect={selectZone} {showPrice} {showFlow} />
+      <EnergyMap snapshot={snapshotForSelection} selected={zone} initialRegion="europe" onSelect={selectZone} onSelectBorder={selectBorder} selectedSeries={borderId??undefined} {showPrice} {showFlow} />
       <div class="map-legend" aria-label="Map legend">
         <div><strong>PRICE · EUR/MWh</strong><div class="key-items"><span><i style="background:#5479d5"></i>&lt; 0</span><span><i style="background:#296b83"></i>0–25</span><span><i style="background:#2b918f"></i>&gt;25–75</span><span><i style="background:#a18c4b"></i>&gt;75–150</span><span><i style="background:#bc6848"></i>&gt;150</span><span><i style="background:#233240"></i>No data</span></div></div>
-        <div><strong>NET FLOW · MW</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div><p class="notice">Arrowheads and labels prioritise the selected zone and major visible links; zoom to inspect more. All signed values are listed below.</p></div>
+        <div><strong>PHYSICAL NET FLOW · MW</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div><p class="notice">Select a flow path or label to inspect its signed MW history. Physical flows only, not scheduled exchanges. Ambiguous crossings can be selected using the pair table below.</p></div>
       </div>
       <div class="timeline">
         <div class="section-header"><div><p class="eyebrow">02 / DELIVERY TIME</p><h3>{isLatest ? 'Latest demo interval' : 'Historical replay'}</h3></div><button type="button" class="primary" disabled={isLatest} onclick={() => at = latest}>Back to latest</button></div>
@@ -153,17 +164,22 @@
       {#if loading}<p role="status" class="notice">Loading selected interval…</p>{/if}
       {#if snapshotError}<p role="alert" class="error">{snapshotError} No readings shown for this interval.</p>{/if}
     </section>
-    <aside class="panel inspector" aria-label="Selected zone inspector">
-      <div class="section-header"><div><p class="eyebrow">03 / MARKET PRICE</p><h2>{zone} · {selectablePrice?'day-ahead':'no demo price'}</h2></div><div class="zone-select"><label for="zone-select" class="sr-only">Select bidding zone</label><select id="zone-select" bind:value={zone}><optgroup label="Synthetic price zones">{#each zoneList.filter(item=>demoZoneIds.includes(item.id)&&hasMarketInGeometry(item.id)) as item (item.id)}<option value={item.id}>{item.id} · {item.label}</option>{/each}</optgroup><optgroup label="No demo price">{#each zoneList.filter(item=>!demoZoneIds.includes(item.id)||!hasMarketInGeometry(item.id)) as item (item.id)}<option value={item.id}>{item.id} · {item.label}</option>{/each}</optgroup></select></div></div>
+    <aside class="panel inspector" aria-label={chosenBorder?"Selected physical flow inspector":"Selected zone inspector"}>
+      {#if chosenBorder}
+      <div class="section-header"><div><p class="eyebrow">03 / PHYSICAL FLOW</p><h2>{chosenBorder.a} ↔ {chosenBorder.b} · synthetic flow</h2></div><button type="button" onclick={()=>borderId=null}>Zone price</button></div>
+      <div class="chart-head"><div><strong>{formatValue(currentBorder?.flow.value)}</strong><span> MW</span></div><small>{currentBorder?direction(currentBorder):'Unavailable'} · signed positive {chosenBorder.a} → {chosenBorder.b}</small></div>
+      {:else}
+      <div class="section-header"><div><p class="eyebrow">03 / MARKET PRICE</p><h2>{zone} · {selectablePrice?'day-ahead':'no demo price'}</h2></div><div class="zone-select"><label for="zone-select" class="sr-only">Select bidding zone</label><select id="zone-select" bind:value={zone} onchange={()=>borderId=null}><optgroup label="Synthetic price zones">{#each zoneList.filter(item=>demoZoneIds.includes(item.id)&&hasMarketInGeometry(item.id)) as item (item.id)}<option value={item.id}>{item.id} · {item.label}</option>{/each}</optgroup><optgroup label="No demo price">{#each zoneList.filter(item=>!demoZoneIds.includes(item.id)||!hasMarketInGeometry(item.id)) as item (item.id)}<option value={item.id}>{item.id} · {item.label}</option>{/each}</optgroup></select></div></div>
       <div class="chart-head"><div><strong>{formatValue(current?.price.value)}</strong><span> EUR/MWh</span></div><small>Delivery interval, not retail cost</small></div>
-      <div class="range-buttons"><button type="button" aria-pressed={range === 'two-days'} onclick={() => range = 'two-days'}>Day + next day</button><button type="button" aria-pressed={range === 'week'} onclick={() => range = 'week'}>6 days</button></div>
-      {#if chartView&&!chartMatchesSelection}<p class="notice" role="status">Previous chart · {chartView.series.replace('price:','')} · {formatInstant(renderedInterval[0])} to {formatInstant(renderedInterval[1])}. {seriesLoading?'Loading the selected view…':'Selected view unavailable.'}</p>{/if}
-      <PriceChart readings={points} from={renderedInterval[0]} to={renderedInterval[1]} reference={latest}/>
-      {#if seriesLoading}<p role="status" class="notice">Loading price series…</p>{:else if seriesError}<p class="error" role="alert">{seriesError}</p>{:else if publishedThrough === null}<p class="notice">No published synthetic price in this window.</p>{:else}<p class="notice">Synthetic auction values available through {formatInstant(iso(publishedThrough))}. Unpublished intervals remain blank; future auction results are not forecasts.</p>{/if}
-      <details class="price-table"><summary>Price values{chartView&&!chartMatchesSelection?` · previous ${chartView.series.replace('price:','')}`:''} · selectable table ({points.length})</summary><div class="table-scroll"><table><caption class="sr-only">Price intervals for {chartView?.series.replace('price:','')??zone}</caption><thead><tr><th>Local start</th><th>EUR/MWh</th><th>Quality</th></tr></thead><tbody>{#each points as point (point.start)}<tr><th scope="row">{formatInstant(point.start)}</th><td>{formatValue(point.value)}</td><td>{point.value === null ? 'Missing' : 'Synthetic'}</td></tr>{/each}</tbody></table></div></details>
+      {/if}
+      <div class="range-buttons"><button type="button" aria-pressed={range === 'two-days'} onclick={() => range = 'two-days'}>{chosenBorder?'Day + next day (missing future)':'Day + next day'}</button><button type="button" aria-pressed={range === 'week'} onclick={() => range = 'week'}>6 days</button></div>
+      {#if renderedChart&&!chartMatchesSelection}<p class="notice" role="status">Previous chart · {renderedChart.series} · {formatInstant(renderedInterval[0])} to {formatInstant(renderedInterval[1])}. {seriesLoading?'Loading the selected view…':'Selected view unavailable.'}</p>{/if}
+      <PriceChart readings={points} from={renderedInterval[0]} to={renderedInterval[1]} reference={chosenBorder?at:latest} referenceLabel={chosenBorder?'Selected':'Demo now'}/>
+      {#if seriesLoading}<p role="status" class="notice">Loading {chosenBorder?'physical flow':'price'} series…</p>{:else if seriesError}<p class="error" role="alert">{seriesError}</p>{:else if publishedThrough === null}<p class="notice">No synthetic {chosenBorder?'flow':'price'} in this window.</p>{:else}<p class="notice">{chosenBorder?'Synthetic flow readings':'Synthetic auction values'} available through {formatInstant(iso(publishedThrough))}. {chosenBorder?'Missing intervals remain blank; future flow is not predicted.':'Unpublished intervals remain blank; future auction results are not forecasts.'}</p>{/if}
+      <details class="price-table"><summary>{chosenBorder?'Signed flow values':'Price values'}{renderedChart&&!chartMatchesSelection?` · previous ${renderedChart.series}`:''} · selectable table ({points.length})</summary><div class="table-scroll"><table><caption class="sr-only">{chosenBorder?'Physical flow':'Price'} intervals for {renderedChart?.series??requestedSeries}</caption><thead><tr><th>Local start</th><th>{chosenBorder?'Signed MW':'EUR/MWh'}</th><th>Quality</th></tr></thead><tbody>{#each points as point (point.start)}<tr><th scope="row">{formatInstant(point.start)}</th><td>{formatValue(point.value)}</td><td>{point.value === null ? 'Missing' : 'Synthetic'}</td></tr>{/each}</tbody></table></div></details>
       <hr>
       <div class="section-header"><div><p class="eyebrow">04 / EXCHANGES</p><h2>Adjacent physical flows</h2></div></div>
-      <table class="border-table"><caption class="sr-only">Flows connected to {zone}</caption><thead><tr><th>Pair · Direction</th><th>Absolute MW</th></tr></thead><tbody>{#each borders as b (b.id)}<tr><th scope="row"><strong>{b.a} / {b.b}</strong><small>{direction(b)}</small><small>{period(b.flow)}</small></th><td>{magnitude(b)}<small>{b.flow.value === null ? 'Missing' : 'Synthetic'}</small></td></tr>{:else}<tr><td colspan="2">No adjacent flow readings.</td></tr>{/each}</tbody></table>
+      <table class="border-table"><caption class="sr-only">Flows connected to {zone}</caption><thead><tr><th>Pair · Direction</th><th>Absolute MW</th></tr></thead><tbody>{#each borders as b (b.id)}<tr><th scope="row"><button type="button" class="plain-link" data-flow-choice={b.id} aria-pressed={borderId===b.id} onclick={()=>selectBorder(b.id)}>{b.a} / {b.b}</button><small>{direction(b)}</small><small>{period(b.flow)}</small></th><td>{magnitude(b)}<small>{b.flow.value === null ? 'Missing' : 'Synthetic'}</small></td></tr>{:else}<tr><td colspan="2">No adjacent flow readings.</td></tr>{/each}</tbody></table>
       <p class="notice">One signed net-flow observation per zone pair. Paths are schematic; this does not represent individual power lines.</p>
       <hr><p class="eyebrow">05 / PROVENANCE</p><h2>Data status</h2><p class="notice">Source: synthetic demo. All observations are generated examples. No live market source, API credentials or forecast model are in use.</p>
     </aside>
@@ -171,7 +187,7 @@
   <section class="panel zones-panel" aria-labelledby="zones-title"><div class="section-header"><div><p class="eyebrow">06 / DATA TABLE</p><h2 id="zones-title">European bidding zones</h2></div><label class="sort">Sort <select bind:value={sortKey} aria-label="Sort zone table"><option value="name">Zone</option><option value="value">Price high to low</option></select></label></div>
     <div class="table-scroll"><table><thead><tr><th>Zone</th><th>Price (EUR/MWh)</th><th>Delivery / quality</th></tr></thead><tbody>{#each listedZones as z (z.id)}<tr><th scope="row"><button type="button" class="plain-link" aria-pressed={z.id === zone} onclick={() => selectZone(z.id)}>{z.id} · {z.label}</button></th><td>{formatValue(z.price.value)}</td><td>{period(z.price)} · {z.price.value === null ? 'Missing' : 'Synthetic'}</td></tr>{:else}<tr><td colspan="3">No zone data for this interval.</td></tr>{/each}</tbody></table></div>
   </section>
-  <section class="panel zones-panel" aria-labelledby="all-flows-title"><details><summary id="all-flows-title"><strong>All synthetic physical exchange values</strong> · {snapshotForSelection?.borders.length??0} border pairs</summary><p class="notice">One illustrative signed net flow per pair. Positive A→B, negative B→A. No measured line routing or actual market data.</p><div class="table-scroll"><table><thead><tr><th>Canonical pair</th><th>Signed MW</th><th>Direction</th><th>Interval</th></tr></thead><tbody>{#each snapshotForSelection?.borders??[] as border (border.id)}<tr><th scope="row">{border.a} ↔ {border.b}</th><td>{formatValue(border.flow.value)}</td><td>{direction(border)}</td><td>{period(border.flow)}</td></tr>{/each}</tbody></table></div></details></section>
+  <section class="panel zones-panel" aria-labelledby="all-flows-title"><details><summary id="all-flows-title"><strong>All synthetic physical exchange values</strong> · {snapshotForSelection?.borders.length??0} border pairs</summary><p class="notice">One illustrative signed net flow per pair. Positive A→B, negative B→A. No measured line routing or actual market data.</p><div class="table-scroll"><table><thead><tr><th>Canonical pair</th><th>Signed MW</th><th>Direction</th><th>Interval</th></tr></thead><tbody>{#each snapshotForSelection?.borders??[] as border (border.id)}<tr><th scope="row"><button type="button" class="plain-link" data-flow-choice={border.id} aria-pressed={borderId===border.id} onclick={()=>selectBorder(border.id)}>{border.a} ↔ {border.b}</button></th><td>{formatValue(border.flow.value)}</td><td>{direction(border)}</td><td>{period(border.flow)}</td></tr>{/each}</tbody></table></div></details></section>
   <section class="panel zones-panel" aria-labelledby="geometry-title"><details><summary id="geometry-title"><strong>All 53 bidding-zone boundaries and coordinates</strong> · geometry registry</summary><p class="notice">Approximate WGS84 polygon bounds (west, south; east, north), not transmission routes or exact historical boundaries. The map includes all polygon rings and holes.</p><div class="table-scroll"><table><thead><tr><th>Zone / source ID</th><th>Geographic bounds</th><th>Demo data</th></tr></thead><tbody>{#each zoneList as item (item.id)}<tr><th scope="row"><button type="button" class="plain-link" aria-pressed={zone === item.id} onclick={() => selectZone(item.id)}>{item.id} · {item.label}</button><small> ({item.sourceId})</small></th><td>{item.bounds.map(value => value.toFixed(3)).join(', ')}</td><td>{demoZoneIds.includes(item.id)&&hasMarketInGeometry(item.id) ? 'Synthetic' : 'No demo price'}</td></tr>{/each}</tbody></table></div></details></section>
   <footer><span>CONTROL ROOM / Independent demonstration · Not affiliated with a transmission system operator. Informational only. Not for operational or safety-critical decisions.</span><span>Approximate zone boundaries: <a href="https://electricity-spot.com/data#the-boundaries-and-why-they-exist">Electricity Spot</a> and <a href="https://www.naturalearthdata.com/">Natural Earth</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></footer>
 </main>
