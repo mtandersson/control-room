@@ -54,7 +54,7 @@ it could reveal unrelated/restricted write activity.
 Quantities are signed integer thousandths of the descriptor's unit; for price
 the currency is explicit. No binary floats are used at the API boundary.
 An available observation can have value 0 or a negative value. Missing samples,
-explicit provider-reported missing values, and not-yet-expected intervals have
+explicit provider-reported missing values, reviewed documented omissions, and not-yet-expected intervals have
 null quantities and distinct statuses. The response includes source revision,
 quality, first-seen time, publication time when supplied, adapter/rights
 version, and age of delivery interval relative to the selected knowledge time.
@@ -74,12 +74,11 @@ restricted or expired series returns the same generic 404, and denied catalog
 members disappear from snapshot results. Rights are evaluated again after
 database reads and immediately before response construction.
 
-A separate [historical observations view](historical-frontend.md) is implemented
-for explicitly authorized capabilities. Remaining work: real source status
-and coverage, durable ingestion and retention policy,
-end-to-end tests with the opt-in transport and server, and any separate
-authenticated or derivative/export functionality. No live data are fetched or
-deployed by this module; tests use invented provider values and fake grants.
+A separate [historical observations view](historical-frontend.md) uses authorized
+retained coverage without substituting demo values. Remaining work includes
+per-source operational status, broader backfill and retention policy, and any
+separate authenticated audience or derivative functionality. Test fixtures use
+invented provider values and fake grants; the read module never fetches live data.
 
 ## Optional executable mount
 

@@ -12,7 +12,7 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 - Run a single Rust executable in a single Docker container, with embedded SQLite and bundled web assets. No separate database server, worker or cron service.
 - Use accessible HTML controls and charts alongside an interactive geographic map.
 
-**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 100 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler is not started by the executable. The separate persisted history routes can be mounted through an explicit, read-only operator opt-in; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. A disconnected Rebase parser candidate exists but has no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
+**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 100 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
 
 ## Run the synthetic demo
 
@@ -76,6 +76,16 @@ cargo run --locked
 
 See [persisted history](docs/persisted-history.md) for precise request limits, configuration and security constraints. Invalid or incomplete paired configuration fails closed; ordinary demo mode requires neither setting.
 
+### Optional in-process Nordic collection (operator only)
+
+The `scheduled-flow` subcommand explicitly selects one or more reviewed pilot
+sources and a local database, starts bounded ingestion jobs in the same process
+as HTTP, and retains independent scheduled cursors. This is not a real-time feed
+or a broad historical backfill tool. Public read routes require the separate
+paired opt-in above and must share the identical absolute database path. Do not
+start another writer or expose the SQLite file. See [the scheduler guide](docs/scheduler.md)
+for explicit startup syntax, conservative polling, gap behavior and limits.
+
 ## Project documents
 
 - [Architecture](docs/architecture.md)
@@ -84,6 +94,7 @@ See [persisted history](docs/persisted-history.md) for precise request limits, c
 - [Optional local basemap](docs/local-basemap.md)
 - [Persisted history API](docs/persisted-history.md)
 - [Historical observations view](docs/historical-frontend.md)
+- [Optional in-process scheduler](docs/scheduler.md)
 - [Rebase flow candidate (disconnected)](docs/rebase-flow-candidate.md)
 - [Price-source release decision](docs/price-source-decision.md)
 - [Implementation roadmap](docs/roadmap.md)
