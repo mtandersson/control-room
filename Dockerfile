@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 controlroom \
     && useradd --system --uid 10001 --gid controlroom --no-create-home controlroom \
-    && mkdir /data && chown controlroom:controlroom /data
+    && mkdir -m 0700 /data && chown controlroom:controlroom /data
 COPY --from=backend /app/target/release/control-room /usr/local/bin/control-room
 USER 10001:10001
 WORKDIR /data
