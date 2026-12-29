@@ -135,13 +135,30 @@ pub struct Unavailable;
 #[derive(Default, Clone, Copy)]
 pub struct Registry<'a> {
     entries: &'a [ReviewedGrant],
+    additional_entries: &'a [ReviewedGrant],
 }
 
 impl<'a> Registry<'a> {
     /// Accept only server-reviewed policies; never turn untrusted feed metadata or
     /// environment flags into a `ReviewedGrant`. The baseline contains no real grants.
     pub fn new(entries: &'a [ReviewedGrant]) -> Self {
-        Self { entries }
+        Self {
+            entries,
+            additional_entries: &[],
+        }
+    }
+
+    /// Combine two server-owned exact policy catalogs without broadening
+    /// any entry, allocating, or treating duplicate policy keys as unioned
+    /// permissions. Intentionally only a single pair; no nested composition.
+    pub(crate) fn pair(self, other: Self) -> Result<Self, Unavailable> {
+        if !self.additional_entries.is_empty() || !other.additional_entries.is_empty() {
+            return Err(Unavailable);
+        }
+        Ok(Self {
+            entries: self.entries,
+            additional_entries: other.entries,
+        })
     }
 
     /// Evaluate against **current** wall time, never historical delivery/as-of time.
@@ -179,6 +196,7 @@ impl<'a> Registry<'a> {
         let mut applicable = self
             .entries
             .iter()
+            .chain(self.additional_entries.iter())
             .filter(|e| e.key == key && viewer.qualifies(e.audience));
         let restricted = applicable
             .clone()

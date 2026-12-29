@@ -4,7 +4,11 @@
 use crate::{
     domain::{Id, Metric, Quality, Quantity, SeriesKey},
     rights::{Credit, series_scope},
-    sources::pilot::Pilot,
+    sources::{
+        neso::Dataset,
+        neso_pilot::{NesoPilot, PilotLink},
+        pilot::Pilot,
+    },
     store::{Store, StoredDocumentedGap, StoredObservation},
 };
 use axum::{
@@ -35,6 +39,23 @@ pub struct PublishedSeries {
     /// Number of native periods to consult for a separately labeled last-known
     /// value; never substitutes for the requested interval.
     pub last_known_periods: u32,
+    /// Presentation metadata only for an explicitly reviewed named-link catalog.
+    /// Never constructs a SeriesKey or changes current Store rights.
+    pub named_link_presentation: Option<NamedLinkPresentation>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProductKind {
+    Archive,
+    Rolling,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedLinkPresentation {
+    pub label: &'static str,
+    pub product_id: Id,
+    pub product_label: &'static str,
+    pub product_kind: ProductKind,
 }
 
 /// The verified pilot catalog has three physical series and no price series.
@@ -52,6 +73,46 @@ pub fn pilot_flow_catalog() -> Vec<PublishedSeries> {
                 key: pilot.key(),
                 expected_delay_seconds: delay,
                 last_known_periods: lookback,
+                named_link_presentation: None,
+            }
+        })
+        .collect()
+}
+/// Exact one-to-one links and source products reviewed in issue #70. This is
+/// a read catalog, not a provider client, ingestion schedule, or net border.
+pub fn neso_named_link_catalog() -> Vec<PublishedSeries> {
+    NesoPilot::ALL
+        .into_iter()
+        .map(|pilot| {
+            let key = pilot.key();
+            let label = match pilot.link {
+                PilotLink::Nemo => "Nemo Link",
+                PilotLink::BritNed => "BritNed",
+                PilotLink::NorthSeaLink => "North Sea Link",
+                PilotLink::Viking => "Viking Link",
+            };
+            // Daily is released on a rolling preliminary basis, not live. Delay
+            // is an informational expectation; actual coverage/receipt remain authoritative.
+            let (product_label, kind, expected_delay_seconds, lookback) = match pilot.dataset {
+                Dataset::Archive2026 => (
+                    "NESO Historic Demand (2026 archive)",
+                    ProductKind::Archive,
+                    21 * 86_400,
+                    336,
+                ),
+                Dataset::Daily => ("NESO Daily Demand Update", ProductKind::Rolling, 86_400, 48),
+            };
+            PublishedSeries {
+                id: Id::new(pilot.catalog_id()).expect("static catalog id"),
+                key,
+                expected_delay_seconds,
+                last_known_periods: lookback,
+                named_link_presentation: Some(NamedLinkPresentation {
+                    label,
+                    product_id: Id::new(pilot.product_id()).expect("static product id"),
+                    product_label,
+                    product_kind: kind,
+                }),
             }
         })
         .collect()
@@ -85,6 +146,11 @@ pub fn router(store: Store, catalog: Vec<PublishedSeries>) -> Result<Router, Cat
                     7 * 86_400
                 }
             || series.last_known_periods > 575
+            || series.named_link_presentation.as_ref().is_some_and(|p| {
+                !matches!(&series.key.metric, Metric::ActualNamedLinkFlow(_))
+                    || p.label.trim().is_empty()
+                    || p.product_label.trim().is_empty()
+            })
             || keys
                 .values()
                 .any(|other: &PublishedSeries| other.key == series.key)
@@ -173,6 +239,14 @@ struct NamedLinkGeometry {
     a: String,
     b: String,
     measurement_end: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'static str>,
+}
+#[derive(Serialize)]
+struct ProductDescriptor {
+    id: String,
+    label: &'static str,
+    kind: ProductKind,
 }
 #[derive(Serialize)]
 struct Descriptor {
@@ -187,6 +261,8 @@ struct Descriptor {
     attribution: Attribution,
     #[serde(skip_serializing_if = "Option::is_none")]
     geometry: Option<NamedLinkGeometry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    product: Option<ProductDescriptor>,
 }
 fn descriptor(series: &PublishedSeries, credit: Credit) -> Descriptor {
     let (unit, currency) = match &series.key.metric {
@@ -213,9 +289,18 @@ fn descriptor(series: &PublishedSeries, credit: Credit) -> Descriptor {
                 a: link.border().a().as_str().to_owned(),
                 b: link.border().b().as_str().to_owned(),
                 measurement_end: link.measurement_end().as_str().to_owned(),
+                label: series.named_link_presentation.as_ref().map(|p| p.label),
             }),
             _ => None,
         },
+        product: series
+            .named_link_presentation
+            .as_ref()
+            .map(|p| ProductDescriptor {
+                id: p.product_id.as_str().to_owned(),
+                label: p.product_label,
+                kind: p.product_kind,
+            }),
     }
 }
 fn quality(q: Quality) -> &'static str {

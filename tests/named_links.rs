@@ -140,6 +140,7 @@ fn published(id_text: &str, key: SeriesKey, days: u32) -> PublishedSeries {
         key,
         expected_delay_seconds: days * 86400,
         last_known_periods: 48,
+        named_link_presentation: None,
     }
 }
 async fn json(router: &Router, url: &str, status: StatusCode) -> Value {
@@ -520,4 +521,94 @@ async fn v1_and_v2_readonly_legacy_rows_and_cursors_survive_additive_v3_upgrade(
         assert_eq!(old_cursor, old_stream);
         db.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn named_link_product_label_is_identical_on_all_rights_checked_routes() {
+    use history::{NamedLinkPresentation, ProductKind};
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::open_with_registry(dir.path().join("invented.sqlite"), Registry::new(&GRANTS))
+            .await
+            .unwrap();
+    let key_rolling = series(Some(("link-one", "BB")), "fixture-resource");
+    let key_archive = series(Some(("link-one", "BB")), "fixture-archive");
+    let key_pair = series(None, "fixture-resource");
+    let key_denied = series(Some(("link-three", "BB")), "fixture-resource");
+    let fixture = |name, key: SeriesKey, archive| PublishedSeries {
+        named_link_presentation: Some(NamedLinkPresentation {
+            label: "Invented Link",
+            product_id: id(if archive {
+                "fixture-archive"
+            } else {
+                "fixture-rolling"
+            }),
+            product_label: if archive {
+                "Invented Archive"
+            } else {
+                "Invented Rolling"
+            },
+            product_kind: if archive {
+                ProductKind::Archive
+            } else {
+                ProductKind::Rolling
+            },
+        }),
+        ..published(name, key, if archive { 21 } else { 1 })
+    };
+    for (key, value) in [
+        (&key_rolling, Some(1234)),
+        (&key_archive, Some(-5678)),
+        (&key_pair, Some(0)),
+    ] {
+        ingest(&store, &observation(key.clone(), value))
+            .await
+            .unwrap();
+    }
+    assert!(
+        history::router(
+            store.clone(),
+            vec![fixture("bad-pair", key_pair.clone(), false)]
+        )
+        .is_err()
+    );
+    let catalog = vec![
+        fixture("rolling", key_rolling, false),
+        fixture("archive", key_archive, true),
+        published("pair", key_pair, 1),
+        fixture("denied", key_denied, false),
+    ];
+    let app = history::router(store.clone(), catalog).unwrap();
+    let cap = json(&app, "/api/v1/persisted/capabilities", StatusCode::OK).await;
+    let snap = json(
+        &app,
+        "/api/v1/persisted/snapshot?at=2025-01-03T00:00:00Z",
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cap["series"].as_array().unwrap().len(), 3);
+    assert_eq!(snap["readings"].as_array().unwrap().len(), 3);
+    for (i, (name, value)) in [("archive", -5678), ("pair", 0), ("rolling", 1234)]
+        .into_iter()
+        .enumerate()
+    {
+        let d = &cap["series"][i]["series"];
+        assert_eq!(d["id"], name);
+        assert_eq!(d, &snap["readings"][i]["series"]);
+        let page=json(&app,&format!("/api/v1/persisted/series?series_id={name}&from=2025-01-03T00:00:00Z&to=2025-01-03T00:30:00Z"),StatusCode::OK).await;
+        assert_eq!(d, &page["series"]);
+        assert_eq!(page["points"][0]["value_milli"], value);
+        if name == "pair" {
+            assert!(d.get("product").is_none());
+            assert!(d.get("geometry").is_none());
+        } else {
+            assert_eq!(d["geometry"]["label"], "Invented Link");
+            assert_eq!(d["geometry"]["measurement_end"], "BB");
+            assert_eq!(d["product"]["kind"], name);
+            assert_eq!(d["product"]["id"], format!("fixture-{name}"));
+        }
+    }
+    json(&app,"/api/v1/persisted/series?series_id=denied&from=2025-01-03T00:00:00Z&to=2025-01-03T00:30:00Z",StatusCode::NOT_FOUND).await;
+    drop(app);
+    store.close().await;
 }

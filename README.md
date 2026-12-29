@@ -76,7 +76,9 @@ CONTROL_ROOM_PERSISTED_DB="$HOME/.local/share/control-room/flow-history.sqlite" 
 cargo run --locked
 ```
 
-See [persisted history](docs/persisted-history.md) for precise request limits, configuration and security constraints. Invalid or incomplete paired configuration fails closed; ordinary demo mode requires neither setting.
+Alternatively, use `CONTROL_ROOM_ENABLE_NESO_NAMED_LINK_HISTORY=1` with the same existing absolute database setting to mount only the reviewed NESO named-link history (four links, archive and rolling products kept separate). Explicitly set both flags to `1` for the combined read-only catalog. These are attributed retained observations, not live feeds or net border totals; no named-link collection is started. Any named-link flag is incompatible with `scheduled-flow`. Named-link rendering requires the separate #71 historical frontend integration; the existing dashboard remains Nordic-only until that UI lands.
+
+See [persisted history](docs/persisted-history.md) for precise request limits, configuration and security constraints. Invalid or incomplete configuration fails closed; ordinary demo mode requires no history settings.
 
 ### Optional in-process Nordic collection (operator only)
 

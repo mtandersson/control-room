@@ -174,7 +174,9 @@ fn scheduled_registry(mode: &ReadMode, path: &Path) -> Result<Registry<'static>,
         ReadMode::PublicFlowHistory { database } if path.is_absolute() && database == path => {
             Ok(physical_flow_public_registry())
         }
-        ReadMode::PublicFlowHistory { .. } => Err(StartupError::Configuration),
+        ReadMode::PublicFlowHistory { .. }
+        | ReadMode::NesoNamedLinkHistory { .. }
+        | ReadMode::CombinedFlowHistory { .. } => Err(StartupError::Configuration),
     }
 }
 
@@ -185,6 +187,12 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
     let pilots = pilot_list(source.to_str().ok_or(USAGE)?)?;
     let start = start.to_str().ok_or(USAGE)?.parse()?;
     let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
+    if matches!(
+        &mode,
+        ReadMode::NesoNamedLinkHistory { .. } | ReadMode::CombinedFlowHistory { .. }
+    ) {
+        return Err("scheduled flow cannot be combined with named-link read history".into());
+    }
     let registry = scheduled_registry(&mode, Path::new(path)).map_err(|_| {
         "scheduled database must exactly match the absolute public history path when public flows are enabled"
     })?;
@@ -220,6 +228,11 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
             Application::from_public_flow_store_with_basemap(store, basemap)?,
             None,
         ),
+        // `scheduled_registry` rejects these before opening the database or
+        // constructing any provider client. Named-link read modes are readonly.
+        ReadMode::NesoNamedLinkHistory { .. } | ReadMode::CombinedFlowHistory { .. } => {
+            return Err(StartupError::Configuration.into());
+        }
     };
     serve(application, jobs, private_store).await
 }
@@ -237,6 +250,16 @@ mod tests {
         assert!(scheduled_registry(&mode, Path::new("/data/other.sqlite")).is_err());
         assert!(scheduled_registry(&mode, Path::new("flows.sqlite")).is_err());
         assert!(scheduled_registry(&ReadMode::Demo, Path::new("flows.sqlite")).is_ok());
+        for mode in [
+            ReadMode::NesoNamedLinkHistory {
+                database: path.to_path_buf(),
+            },
+            ReadMode::CombinedFlowHistory {
+                database: path.to_path_buf(),
+            },
+        ] {
+            assert!(scheduled_registry(&mode, path).is_err());
+        }
     }
     #[test]
     fn only_explicit_distinct_fixed_sources_allowed() {

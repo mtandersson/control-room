@@ -32,6 +32,7 @@ fn series(b: &str) -> PublishedSeries {
         },
         expected_delay_seconds: 900,
         last_known_periods: 4,
+        named_link_presentation: None,
     }
 }
 const fn grant(scope: &'static str, export: bool, expiry: i64) -> ReviewedGrant {
