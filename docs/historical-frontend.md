@@ -28,7 +28,11 @@ credits are explicitly invented; the production binary and Docker image cannot
 create this fixture. A separate denied router uses the same database with no
 rights, and an unconfigured router never mounts persisted routes. All three are
 loopback-only and shut down after testing; no provider credentials, external
-network requests or real measurements are needed.
+network requests or real measurements are needed. Chromium readiness uses one
+40-second monotonic limit for the temporary port file, local DevTools tab and
+WebSocket handshake. A child spawn/exit/close failure interrupts readiness
+promptly with a bounded, redacted diagnostic; no failed startup is treated as
+a passing UI test.
 
 The regression verifies native 5- and 15-minute chart pagination, documented
 DST-gap status and its public evidence link (not fetched), the absence of map
