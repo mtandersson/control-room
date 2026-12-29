@@ -479,3 +479,198 @@ async fn shared_writer_and_http_readers_observe_atomic_commit_without_second_sto
     assert_eq!(task.await.unwrap(), StopReason::Shutdown);
     app.close().await;
 }
+
+#[test]
+fn named_link_read_modes_require_each_explicit_flag_and_absolute_path() {
+    let path = "/example/private-sentinel/store.sqlite";
+    for (a, b, expected) in [
+        (None, None, "Demo"),
+        (Some("1"), None, "PublicFlowHistory"),
+        (None, Some("1"), "NesoNamedLinkHistory"),
+        (Some("1"), Some("1"), "CombinedFlowHistory"),
+    ] {
+        let p = (a.is_some() || b.is_some()).then_some(path);
+        let mode = ReadMode::from_flags(
+            a.map(OsString::from),
+            b.map(OsString::from),
+            p.map(OsString::from),
+        )
+        .unwrap();
+        assert!(format!("{mode:?}").starts_with(expected));
+        assert!(!format!("{mode:?}").contains("private-sentinel"));
+    }
+    for (a, b, p) in [
+        (None, Some("1"), None),
+        (Some("1"), Some("1"), None),
+        (None, None, Some(path)),
+        (Some("1"), Some("0"), Some(path)),
+        (Some("0"), Some("1"), Some(path)),
+        (None, Some("true"), Some(path)),
+        (None, Some("1"), Some("relative")),
+        (Some("1"), Some(""), Some(path)),
+    ] {
+        assert!(
+            ReadMode::from_flags(
+                a.map(OsString::from),
+                b.map(OsString::from),
+                p.map(OsString::from)
+            )
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_read_catalogs_remain_separate_or_union_only_with_both_flags() {
+    use control_room::{
+        history,
+        rights::{
+            Operation, Registry, RightsKey, Viewer, neso_named_link_read_registry,
+            physical_flow_public_registry, series_scope,
+        },
+        sources::{neso::Dataset, neso_pilot::NesoPilot},
+    };
+    fn current(registry: Registry<'_>, s: &history::PublishedSeries) -> bool {
+        registry
+            .authorize(
+                RightsKey {
+                    provider: s.key.provider.as_str(),
+                    series: s.key.upstream_series.as_str(),
+                    scope: &series_scope(&s.key),
+                },
+                &Viewer::anonymous(),
+                Operation::ReadApi,
+                |_| (),
+            )
+            .is_ok()
+    }
+    let neso = history::neso_named_link_catalog();
+    assert_eq!(neso.len(), 8);
+    for (s, pilot) in neso.iter().zip(NesoPilot::ALL) {
+        assert_eq!(s.key, pilot.key());
+        assert_eq!(s.id.as_str(), pilot.catalog_id());
+        assert_eq!(s.key.resolution_seconds.get(), 1800);
+        let p = s.named_link_presentation.as_ref().unwrap();
+        assert_eq!(
+            p.product_id.as_str(),
+            if pilot.dataset == Dataset::Archive2026 {
+                "neso-archive2026"
+            } else {
+                "neso-daily"
+            }
+        );
+        assert_eq!(
+            s.expected_delay_seconds,
+            if pilot.dataset == Dataset::Archive2026 {
+                21 * 86400
+            } else {
+                86400
+            }
+        );
+        assert!(!current(physical_flow_public_registry(), s));
+    }
+    let nordic = history::pilot_flow_catalog();
+    for s in &nordic {
+        assert!(!current(neso_named_link_read_registry(), s));
+        assert!(s.named_link_presentation.is_none());
+    }
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("empty-existing.sqlite");
+    for mode in [
+        ReadMode::NesoNamedLinkHistory {
+            database: path.clone(),
+        },
+        ReadMode::CombinedFlowHistory {
+            database: path.clone(),
+        },
+    ] {
+        assert!(Application::build(&mode).await.is_err());
+        assert!(!path.exists());
+    }
+    Store::open(&path).await.unwrap().close().await;
+    let before = std::fs::read(&path).unwrap();
+    for (mode, allow_nordic, allow_neso) in [
+        (
+            ReadMode::PublicFlowHistory {
+                database: path.clone(),
+            },
+            true,
+            false,
+        ),
+        (
+            ReadMode::NesoNamedLinkHistory {
+                database: path.clone(),
+            },
+            false,
+            true,
+        ),
+        (
+            ReadMode::CombinedFlowHistory {
+                database: path.clone(),
+            },
+            true,
+            true,
+        ),
+    ] {
+        // Current grants are deliberately time-limited, so the exact test works
+        // both during their reviewed period and later once they expire.
+        let expected: std::collections::BTreeSet<_> = nordic
+            .iter()
+            .filter(|s| allow_nordic && current(physical_flow_public_registry(), s))
+            .chain(
+                neso.iter()
+                    .filter(|s| allow_neso && current(neso_named_link_read_registry(), s)),
+            )
+            .map(|s| s.id.as_str())
+            .collect();
+        let app = Application::build(&mode).await.unwrap();
+        let raw = get(&app, "/api/v1/persisted/capabilities").await;
+        assert_eq!(raw.status(), StatusCode::OK);
+        assert_eq!(raw.headers()["cache-control"], "no-store");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(raw.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        let rows = body["series"].as_array().unwrap();
+        let ids: std::collections::BTreeSet<_> = rows
+            .iter()
+            .map(|r| r["series"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected);
+        for row in rows {
+            assert!(row["earliest_start"].is_null());
+            assert!(row["latest_end"].is_null());
+            let d = &row["series"];
+            if d["provider"] == "neso" {
+                assert_eq!(d["geometry"]["kind"], "named_link");
+                assert_eq!(d["geometry"]["measurement_end"], "GB");
+                assert!(d["geometry"]["label"].is_string());
+                assert!(d["product"]["label"].is_string());
+                assert!(
+                    d["attribution"]["name"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Supported by National Energy SO Open Data")
+                );
+            } else {
+                assert!(d.get("geometry").is_none());
+                assert!(d.get("product").is_none());
+            }
+        }
+        for s in nordic
+            .iter()
+            .chain(neso.iter())
+            .filter(|s| !expected.contains(s.id.as_str()))
+        {
+            let url = format!(
+                "/api/v1/persisted/series?series_id={}&from=2026-12-01T00:00:00Z&to=2026-12-01T00:30:00Z",
+                s.id.as_str()
+            );
+            assert_eq!(get(&app, &url).await.status(), StatusCode::NOT_FOUND);
+        }
+        let raw = get(&app, "/api/v1/snapshot").await;
+        let body: Value =
+            serde_json::from_slice(&to_bytes(raw.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["mode"], "demo");
+        app.close().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
