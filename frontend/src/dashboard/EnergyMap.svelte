@@ -87,8 +87,10 @@
   $effect(() => { if (loaded) updateMap(snapshot, selected, showPrice, showFlow); });
   onMount(() => {
     try {
-      map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, maxBounds: [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, attributionControl: { compact: true } });
+      map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, maxBounds: [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
+      // Keep keyboard pan/zoom accessible, but lock orientation so physical arrow bearings remain valid.
+      map.keyboard.disableRotation();
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       map.on('load', () => { loaded = true; zoom('nordic'); });
       map.on('click', 'zones-fill', event => {
