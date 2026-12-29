@@ -5,6 +5,7 @@ pub mod entsoe;
 pub mod entsoe_transport;
 pub mod flow;
 pub mod neso;
+pub mod neso_pilot;
 pub mod omie;
 pub mod pilot;
 mod pilot_spec;

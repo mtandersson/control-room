@@ -2,7 +2,7 @@
 
 **Disconnected.** The adapter exposes a typed parser and fixed CKAN request
 boundary with mock tests. It registers no live transport, grants, job, database
-writer or public endpoints. All shipped registries deny the named-link keys.
+writer or public endpoints. All shipped registries deny the provisional candidate named-link keys. The separate typed pilot uses a different, reviewed canonical Store scope.
 No observed provider values were retained or included in test fixtures.
 
 ## Source evidence checked 29 December 2026
