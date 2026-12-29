@@ -3,6 +3,7 @@ mod demo;
 pub mod http;
 
 pub mod domain;
+pub mod history;
 pub mod rights;
 pub mod store;
 
