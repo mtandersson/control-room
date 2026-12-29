@@ -61,4 +61,4 @@ a passing UI test.
 The regression verifies native 5-, 15- and 30-minute chart behavior/pagination, documented
 DST-gap status and its public evidence link (not fetched), the absence of map
 values for a gap, prior readings kept separate, source selection, restored
-URLs, mobile layout, denied and absent catalog behavior. Invented parallel named links exercise separate lanes and signed values, GB metering-end and source credits, archive/daily product selection/delay, named-only Europe and combined Nordic switching, and no demo snapshot or price-series requests in either historical view.
+URLs, mobile layout, denied and absent catalog behavior. Invented parallel named links exercise separate lanes and signed values, GB metering-end and source credits, archive/daily product selection/delay and authorized empty series after a partial import, named-only Europe and combined Nordic switching, and no demo snapshot or price-series requests in either historical view.
