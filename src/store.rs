@@ -1,7 +1,9 @@
 //! Single-process SQLite storage. The database is local, never directly exposed
-//! as an HTTP/export interface. Ingestion must authorize retention before calling
-//! this module; every egress must independently authorize its own use.
+//! as an HTTP/export interface. Provider data is denied unless reviewed exact
+//! series rights cover its acquisition, retention and intended output.
+//! Synthetic writes are private trusted generators only, never HTTP inputs.
 use crate::domain::*;
+use crate::rights::{Credit, Operation, Registry, RightsKey, Viewer, series_scope};
 use chrono::{DateTime, Utc};
 use sqlx::{
     Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -24,6 +26,8 @@ pub enum StoreError {
     Revision,
     #[error("unsupported or corrupt stored values")]
     Corrupt,
+    #[error("unavailable")]
+    Unavailable,
 }
 type Result<T> = std::result::Result<T, StoreError>;
 type Tx<'a> = Transaction<'a, Sqlite>;
@@ -33,6 +37,7 @@ type Tx<'a> = Transaction<'a, Sqlite>;
 pub struct Store {
     writer: SqlitePool,
     readers: SqlitePool,
+    registry: Registry<'static>,
 }
 /// Successful exclusive end of the fetched window. Separate streams can track
 /// periodic polling and backfill without moving either cursor backwards.
@@ -47,6 +52,9 @@ pub struct Checkpoint {
 pub struct StoredObservation {
     pub local_revision: i64,
     pub observation: Observation,
+    /// A reviewed provider attribution. None for independently generated demo data.
+    /// Must accompany every provider observation shown or exported.
+    pub credit: Option<Credit>,
 }
 
 struct SeriesFields<'a> {
@@ -159,7 +167,18 @@ async fn zone(tx: &mut Tx<'_>, id: &ZoneId) -> Result<()> {
     Ok(())
 }
 impl Store {
+    /// Default-closed to all provider observations and provider metadata.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_registry(path, Registry::default()).await
+    }
+
+    /// Server-owned reviewed grants. No request parameter or config flag may
+    /// be converted to a grant. Only anonymous/public rights are usable until
+    /// genuine entitlement-checked authentication is implemented.
+    pub async fn open_with_registry(
+        path: impl AsRef<Path>,
+        registry: Registry<'static>,
+    ) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path.as_ref())
             .foreign_keys(true)
@@ -195,7 +214,11 @@ impl Store {
             .max_connections(4)
             .connect_with(options.read_only(true))
             .await?;
-        Ok(Self { writer, readers })
+        Ok(Self {
+            writer,
+            readers,
+            registry,
+        })
     }
 
     /// Install a date-effective external alias; conflicting overlapping mappings
@@ -208,6 +231,11 @@ impl Store {
         zone_id: &ZoneId,
         valid: Interval,
     ) -> Result<()> {
+        // Provider alias metadata has no exact series scope here. Keep closed
+        // until real adapter mappings can be installed under a reviewed grant.
+        if origin != Origin::Synthetic {
+            return Err(StoreError::Unavailable);
+        }
         let mut tx = self.writer.begin().await?;
         source(&mut tx, provider, origin).await?;
         zone(&mut tx, zone_id).await?;
@@ -224,17 +252,88 @@ impl Store {
         alias: &Id,
         at: DateTime<Utc>,
     ) -> Result<Option<ZoneId>> {
-        let id:Option<String>=sqlx::query_scalar("SELECT zone FROM zone_mappings WHERE provider=? AND alias=? AND valid_from<=? AND valid_until>?")
+        let id:Option<String>=sqlx::query_scalar("SELECT zone FROM zone_mappings WHERE provider=? AND alias=? AND valid_from<=? AND valid_until>? AND provider IN (SELECT id FROM sources WHERE origin='synthetic')")
             .bind(provider.as_str()).bind(alias.as_str()).bind(at.timestamp()).bind(at.timestamp()).fetch_optional(&self.readers).await?;
         Ok(id.map(ZoneId::new).transpose()?)
     }
 
-    /// All samples and the monotonic checkpoint are committed together. Empty
-    /// batches advance only upon a caller-confirmed successful empty fetch.
+    fn provider_credit(&self, key: &SeriesKey, operation: Operation) -> Option<Credit> {
+        let scope = series_scope(key);
+        self.registry
+            .authorize(
+                RightsKey {
+                    provider: key.provider.as_str(),
+                    series: key.upstream_series.as_str(),
+                    scope: &scope,
+                },
+                &Viewer::anonymous(),
+                operation,
+                |credit| credit,
+            )
+            .ok()
+    }
+
+    fn provider_permitted(&self, key: &SeriesKey, operation: Operation) -> bool {
+        self.provider_credit(key, operation).is_some()
+    }
+
+    /// Check every planned upstream series before a network request. This is
+    /// also required for empty fetches. Ingestion and retention are separate.
+    pub fn authorize_fetch(&self, provider: &Id, planned: &[SeriesKey]) -> Result<()> {
+        if planned.is_empty()
+            || planned.iter().any(|key| {
+                &key.provider != provider
+                    || !self.provider_permitted(key, Operation::Ingest)
+                    || !self.provider_permitted(key, Operation::Retain)
+            })
+        {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Internal deterministic generators only. Provider adapters cannot use
+    /// this path; the explicit planned-series gate is required for real data.
     pub async fn ingest(
         &self,
         checkpoint: &Checkpoint,
         observations: &[Observation],
+    ) -> Result<usize> {
+        if checkpoint.origin != Origin::Synthetic {
+            return Err(StoreError::Unavailable);
+        }
+        self.ingest_batch(checkpoint, observations, None).await
+    }
+
+    /// Re-check current rights after a fetch and before committing. Denying a
+    /// single series aborts the entire batch, including successful checkpoint.
+    pub async fn ingest_provider(
+        &self,
+        checkpoint: &Checkpoint,
+        planned: &[SeriesKey],
+        observations: &[Observation],
+    ) -> Result<usize> {
+        if checkpoint.origin != Origin::Provider {
+            return Err(StoreError::Unavailable);
+        }
+        self.authorize_fetch(&checkpoint.provider, planned)?;
+        if observations.iter().any(|o| {
+            o.series.provider != checkpoint.provider
+                || o.provenance.origin != Origin::Provider
+                || !planned.contains(&o.series)
+        }) {
+            return Err(StoreError::Unavailable);
+        }
+        self.ingest_batch(checkpoint, observations, Some(planned))
+            .await
+    }
+
+    /// All samples and the monotonic checkpoint are committed together.
+    async fn ingest_batch(
+        &self,
+        checkpoint: &Checkpoint,
+        observations: &[Observation],
+        planned: Option<&[SeriesKey]>,
     ) -> Result<usize> {
         if checkpoint.through.timestamp_subsec_nanos() != 0 {
             return Err(DomainError::Interval.into());
@@ -252,11 +351,14 @@ impl Store {
         }
         sqlx::query("INSERT INTO ingest_state(provider,stream,through_s) VALUES(?,?,?) ON CONFLICT(provider,stream) DO UPDATE SET through_s=MAX(through_s,excluded.through_s)")
             .bind(checkpoint.provider.as_str()).bind(checkpoint.stream.as_str()).bind(checkpoint.through.timestamp()).execute(&mut *tx).await?;
+        if let Some(keys) = planned {
+            self.authorize_fetch(&checkpoint.provider, keys)?;
+        }
         tx.commit().await?;
         Ok(inserted)
     }
     pub async fn checkpoint(&self, provider: &Id, stream: &Id) -> Result<Option<DateTime<Utc>>> {
-        sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=?")
+        sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='synthetic')")
             .bind(provider.as_str())
             .bind(stream.as_str())
             .fetch_optional(&self.readers)
@@ -264,6 +366,27 @@ impl Store {
             .map(utc_s)
             .transpose()
     }
+    /// Internal scheduler cursor only; requires rights for all planned keys.
+    /// No cursor belongs in public metadata. Re-check after the DB read too.
+    pub async fn provider_checkpoint(
+        &self,
+        provider: &Id,
+        stream: &Id,
+        planned: &[SeriesKey],
+    ) -> Result<Option<DateTime<Utc>>> {
+        self.authorize_fetch(provider, planned)?;
+        let result = sqlx::query_scalar("SELECT through_s FROM ingest_state WHERE provider=? AND stream=? AND provider IN (SELECT id FROM sources WHERE origin='provider')")
+            .bind(provider.as_str()).bind(stream.as_str()).fetch_optional(&self.readers).await?
+            .map(utc_s).transpose()?;
+        self.authorize_fetch(provider, planned)?;
+        Ok(result)
+    }
+
+    fn provider_read_credit(&self, key: &SeriesKey) -> Option<Credit> {
+        self.provider_credit(key, Operation::Retain)?;
+        self.provider_credit(key, Operation::ReadApi)
+    }
+
     /// Latest known observation for this delivery instant, optionally restricted to
     /// the specified knowledge time. No matching row is not a measured zero.
     pub async fn at(
@@ -272,6 +395,9 @@ impl Store {
         at: DateTime<Utc>,
         as_of: Option<DateTime<Utc>>,
     ) -> Result<Option<StoredObservation>> {
+        // All browser/API-readable raw values require display AND export.
+        // Leave denied rows indistinguishable from absent rows.
+        let provider_allowed = self.provider_read_credit(key).is_some();
         let now = Utc::now();
         let known_us = as_of.unwrap_or(now).min(now).timestamp_micros();
         let delivery = at.timestamp();
@@ -281,15 +407,24 @@ impl Store {
             "SELECT o.*, s.origin FROM observations o
              JOIN series k ON k.id=o.series_id JOIN sources s ON s.id=k.provider
              WHERE o.series_id=? AND o.start_s>? AND o.start_s<=? AND o.end_s>?
+               AND (s.origin='synthetic' OR ?)
                AND o.seen_us<=? AND (o.published_us IS NULL OR o.published_us<=?)
              ORDER BY o.source_revision DESC, o.published_us DESC, o.seen_us DESC, o.local_revision DESC
              LIMIT 1",
         )
         .bind(key.db_id())
         .bind(delivery - i64::from(key.resolution_seconds.get()))
-        .bind(delivery).bind(delivery).bind(known_us).bind(known_us)
+        .bind(delivery).bind(delivery).bind(provider_allowed).bind(known_us).bind(known_us)
         .fetch_optional(&self.readers).await?;
         let Some(r) = row else { return Ok(None) };
+        let credit = if r.try_get::<&str, _>("origin")? == "provider" {
+            let Some(credit) = self.provider_read_credit(key) else {
+                return Ok(None);
+            };
+            Some(credit)
+        } else {
+            None
+        };
         let value: Option<i64> = r.try_get("value_milli")?;
         let quantity = value.map(|v| match key.metric {
             Metric::DayAheadPrice { .. } => Quantity::PriceMilliPerMwh(v),
@@ -321,6 +456,7 @@ impl Store {
         Ok(Some(StoredObservation {
             local_revision: r.try_get("local_revision")?,
             observation: o,
+            credit,
         }))
     }
     pub async fn close(self) {

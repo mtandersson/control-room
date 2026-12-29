@@ -3,4 +3,5 @@ mod demo;
 pub mod http;
 
 pub mod domain;
+pub mod rights;
 pub mod store;
