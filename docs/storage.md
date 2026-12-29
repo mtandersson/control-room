@@ -75,3 +75,24 @@ added by this storage boundary.
 See [staged named-link integration](named-link-integration.md) for subsequent
 NESO rights, local-day import and frontend work. Regression fixtures in
 `tests/named_links.rs` are entirely invented and use test-only grants.
+
+## Crash and online snapshot regression
+
+`cargo test --locked --test writer_crash -- --nocapture` runs an invented-only
+fixture in a fresh temporary directory. The test binary starts its own child
+process using the real `Store` writer, commits one synthetic row and cursor,
+then begins a larger transaction. Independent zero-timeout SQLite lock probes
+prove the writer is active before **and after** a consistent `VACUUM INTO`
+snapshot through a read-only source connection. The test forcibly terminates
+only that child (no graceful Store close), verifies the committed cursor and
+row are intact and no partial batch escaped, checks SQLite integrity, and
+reopens/advances both the recovered database and completed backup via `Store`.
+The subprocess helper is test-only; there are no production crash hooks, actual
+provider requests or operator data. It is not a power-loss certification.
+
+SQLite documents [VACUUM INTO](https://sqlite.org/lang_vacuum.html#vacuum_with_an_into_clause)
+as a consistent live database snapshot, not an ordinary filesystem copy. An
+interrupted backup may be incomplete: keep new private output paths, verify
+integrity/restore before replacing any existing copy, and follow the
+[container persistence guide](container-persistence.md). The regression does
+not install a recurring backup job or operator backup command.
