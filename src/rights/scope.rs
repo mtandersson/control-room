@@ -10,6 +10,13 @@ pub fn series_scope(key: &SeriesKey) -> String {
             border.a().as_str(),
             border.b().as_str()
         ),
+        Metric::ActualNamedLinkFlow(link) => format!(
+            "physical-named-link|{}|{}|{}|{}",
+            link.id().as_str(),
+            link.border().a().as_str(),
+            link.border().b().as_str(),
+            link.measurement_end().as_str(),
+        ),
         Metric::ScheduledExchange(border) => format!(
             "scheduled-exchange|{}|{}",
             border.a().as_str(),

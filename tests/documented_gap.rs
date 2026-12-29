@@ -292,7 +292,7 @@ async fn exact_v1_database_migrates_in_place_without_losing_existing_rows() {
         .fetch_one(&mut conn)
         .await
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let zone: String = sqlx::query_scalar("SELECT id FROM zones")
         .fetch_one(&mut conn)
         .await

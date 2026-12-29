@@ -164,7 +164,7 @@ async fn read_only_mode_rejects_uninitialized_unrelated_and_mislabeled_databases
         .is_err()
     );
     assert_eq!(std::fs::read(&empty).unwrap(), b"");
-    for version in [0, 1, 2, 3] {
+    for version in [0, 1, 2, 3, 4] {
         let path = d.path().join(format!("unrelated-{version}.sqlite"));
         let mut c = SqliteConnection::connect_with(
             &SqliteConnectOptions::new()

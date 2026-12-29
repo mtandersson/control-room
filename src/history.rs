@@ -78,7 +78,12 @@ pub fn router(store: Store, catalog: Vec<PublishedSeries>) -> Result<Router, Cat
     for series in catalog {
         if series.key.provider.as_str().starts_with("synthetic:")
             || series.key.resolution_seconds.get() > 86_400
-            || series.expected_delay_seconds > 7 * 86_400
+            || series.expected_delay_seconds
+                > if matches!(&series.key.metric, Metric::ActualNamedLinkFlow(_)) {
+                    31 * 86_400
+                } else {
+                    7 * 86_400
+                }
             || series.last_known_periods > 575
             || keys
                 .values()
@@ -162,6 +167,14 @@ impl From<Credit> for Attribution {
     }
 }
 #[derive(Serialize)]
+struct NamedLinkGeometry {
+    kind: &'static str,
+    link_id: String,
+    a: String,
+    b: String,
+    measurement_end: String,
+}
+#[derive(Serialize)]
 struct Descriptor {
     id: String,
     provider: String,
@@ -172,6 +185,8 @@ struct Descriptor {
     unit: &'static str,
     currency: Option<String>,
     attribution: Attribution,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<NamedLinkGeometry>,
 }
 fn descriptor(series: &PublishedSeries, credit: Credit) -> Descriptor {
     let (unit, currency) = match &series.key.metric {
@@ -191,6 +206,16 @@ fn descriptor(series: &PublishedSeries, credit: Credit) -> Descriptor {
         unit,
         currency,
         attribution: credit.into(),
+        geometry: match &series.key.metric {
+            Metric::ActualNamedLinkFlow(link) => Some(NamedLinkGeometry {
+                kind: "named_link",
+                link_id: link.id().as_str().to_owned(),
+                a: link.border().a().as_str().to_owned(),
+                b: link.border().b().as_str().to_owned(),
+                measurement_end: link.measurement_end().as_str().to_owned(),
+            }),
+            _ => None,
+        },
     }
 }
 fn quality(q: Quality) -> &'static str {

@@ -287,14 +287,14 @@ async fn wal_is_enabled_and_future_schema_fails_closed() {
         .await
         .unwrap();
     assert_eq!(mode, "wal");
-    sqlx::query("PRAGMA user_version=3")
+    sqlx::query("PRAGMA user_version=4")
         .execute(&mut conn)
         .await
         .unwrap();
     conn.close().await.unwrap();
     assert!(matches!(
         Store::open(&path).await,
-        Err(StoreError::Schema(3))
+        Err(StoreError::Schema(4))
     ));
 }
 #[tokio::test]
