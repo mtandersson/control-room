@@ -20,6 +20,7 @@ fn example() -> ReviewedGrant {
         credit: Credit {
             attribution: "Imaginary Operator (test only)",
             terms: "Example test licence",
+            source: "synthetic example source",
         },
         evidence: "SYNTHETIC-REVIEW-123",
         reviewed_at: 100,
@@ -168,12 +169,13 @@ fn evidence_must_be_present_and_current_even_for_cached_outputs() {
             .authorize_at(FLOW, &Viewer::anonymous(), Operation::Export, 201, |_| ())
             .is_err()
     );
-    for field in 0..3 {
+    for field in 0..4 {
         let mut candidate = example();
         match field {
             0 => candidate.evidence = "",
             1 => candidate.credit.attribution = " ",
-            _ => candidate.credit.terms = "",
+            2 => candidate.credit.terms = "",
+            _ => candidate.credit.source = "",
         }
         assert!(
             Registry::new(&[candidate])

@@ -16,7 +16,7 @@ fn interval(a: i64, b: i64) -> Interval {
 }
 fn checkpoint(end: i64) -> Checkpoint {
     Checkpoint {
-        provider: id("example"),
+        provider: id("synthetic:example"),
         origin: Origin::Synthetic,
         stream: id("poll"),
         through: t(end),
@@ -27,7 +27,7 @@ fn flow(src: &str, dst: &str, v: i64) -> Observation {
     let signed = b.orient(&z(src), v).unwrap();
     Observation {
         series: SeriesKey {
-            provider: id("example"),
+            provider: id("synthetic:example"),
             upstream_series: id("measured"),
             metric: Metric::ActualPhysicalFlow(b),
             resolution_seconds: 900.try_into().unwrap(),
@@ -118,7 +118,9 @@ async fn reverse_feeds_duplicates_revisions_and_reopen() {
     let db = Store::open(path).await.unwrap();
     let key = &v1.series;
     assert_eq!(
-        db.checkpoint(&id("example"), &id("poll")).await.unwrap(),
+        db.checkpoint(&id("synthetic:example"), &id("poll"))
+            .await
+            .unwrap(),
         Some(t(2000))
     );
     assert_eq!(
@@ -206,7 +208,9 @@ async fn rollback_cannot_advance_checkpoint_or_commit_a_partial_batch() {
         Err(StoreError::Revision)
     ));
     assert_eq!(
-        db.checkpoint(&id("example"), &id("poll")).await.unwrap(),
+        db.checkpoint(&id("synthetic:example"), &id("poll"))
+            .await
+            .unwrap(),
         Some(t(900))
     );
     assert!(db.at(&a.series, t(900), None).await.unwrap().is_none());
@@ -215,7 +219,7 @@ async fn rollback_cannot_advance_checkpoint_or_commit_a_partial_batch() {
 async fn provider_aliases_are_date_effective_and_may_not_overlap() {
     let d = tempdir().unwrap();
     let db = Store::open(d.path().join("store.sqlite")).await.unwrap();
-    let p = id("example");
+    let p = id("synthetic:example");
     let a = id("source_alias");
     for _ in 0..2 {
         db.map_zone(&p, Origin::Synthetic, &a, &z("OLD"), interval(0, 100))
@@ -304,7 +308,9 @@ async fn concurrent_writers_share_cursor_and_deduplicate_the_same_sample() {
     let (x, y) = tokio::join!(db.ingest(&earlier, &a), db.ingest(&later, &b));
     assert_eq!(x.unwrap() + y.unwrap(), 1);
     assert_eq!(
-        db.checkpoint(&id("example"), &id("poll")).await.unwrap(),
+        db.checkpoint(&id("synthetic:example"), &id("poll"))
+            .await
+            .unwrap(),
         Some(t(1800))
     );
 }

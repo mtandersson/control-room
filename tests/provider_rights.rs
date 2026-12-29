@@ -59,6 +59,7 @@ const fn reg(permissions: Permissions) -> ReviewedGrant {
         credit: Credit {
             attribution: "Imaginary Operator (test only)",
             terms: "test-only",
+            source: "generated test data",
         },
         evidence: "SYNTHETIC-EVIDENCE",
         reviewed_at: 1,
@@ -251,4 +252,144 @@ fn scope_is_collision_free_and_includes_metric_and_resolution() {
     b = a.clone();
     b.resolution_seconds = 3600.try_into().unwrap();
     assert_ne!(series_scope(&a), series_scope(&b));
+}
+
+#[tokio::test]
+async fn relabeling_provider_observations_cannot_use_synthetic_write_path() {
+    let dir = tempdir().unwrap();
+    let db = Store::open(dir.path().join("store.sqlite")).await.unwrap();
+    let mut cp = checkpoint();
+    let mut row = flow();
+    cp.origin = Origin::Synthetic;
+    row.provenance.origin = Origin::Synthetic;
+    assert!(matches!(
+        db.ingest(&cp, std::slice::from_ref(&row)).await,
+        Err(StoreError::Unavailable)
+    ));
+    assert!(matches!(
+        db.map_zone(
+            &cp.provider,
+            Origin::Synthetic,
+            &id("ALIAS"),
+            &zone("AA"),
+            row.interval
+        )
+        .await,
+        Err(StoreError::Unavailable)
+    ));
+    assert!(
+        db.at(&row.series, time(1000), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+const FETCH_ONLY: Permissions = Permissions {
+    ingest: true,
+    retain: true,
+    display: false,
+    export: false,
+    derive: false,
+};
+static BOTH_ALLOWED: [ReviewedGrant; 2] = [
+    reg(FETCH_ONLY),
+    ReviewedGrant {
+        key: RightsKey {
+            scope: "physical-flow|AA|CC|900s",
+            ..reg(FETCH_ONLY).key
+        },
+        ..reg(FETCH_ONLY)
+    },
+];
+
+#[tokio::test]
+async fn cursor_binds_all_planned_series_and_cannot_reveal_or_overwrite_a_different_plan() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let db = Store::open_with_registry(&path, Registry::new(&BOTH_ALLOWED))
+        .await
+        .unwrap();
+    let mut cp = checkpoint();
+    let a = flow().series;
+    let mut b = a.clone();
+    b.metric = Metric::ActualPhysicalFlow(BorderId::new(zone("AA"), zone("CC")).unwrap());
+    cp.through = time(2700);
+    db.ingest_provider(&cp, std::slice::from_ref(&b), &[])
+        .await
+        .unwrap();
+    cp.through = time(1800);
+    db.ingest_provider(&cp, std::slice::from_ref(&a), &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&a))
+            .await
+            .unwrap(),
+        Some(time(1800))
+    );
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&b))
+            .await
+            .unwrap(),
+        Some(time(2700))
+    );
+    cp.through = time(3600);
+    db.ingest_provider(&cp, &[a.clone(), b.clone()], &[])
+        .await
+        .unwrap();
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, &[b.clone(), a.clone(), b.clone()])
+            .await
+            .unwrap(),
+        Some(time(3600))
+    );
+    db.close().await;
+
+    let db = Store::open_with_registry(&path, Registry::new(&RETAIN_ONLY))
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&b))
+            .await,
+        Err(StoreError::Unavailable)
+    ));
+    assert!(matches!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, &[a.clone(), b.clone()])
+            .await,
+        Err(StoreError::Unavailable)
+    ));
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&a))
+            .await
+            .unwrap(),
+        Some(time(1800))
+    );
+    cp.through = time(4500);
+    db.ingest_provider(&cp, std::slice::from_ref(&a), &[])
+        .await
+        .unwrap();
+    db.close().await;
+
+    let db = Store::open_with_registry(&path, Registry::new(&BOTH_ALLOWED))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&a))
+            .await
+            .unwrap(),
+        Some(time(4500))
+    );
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, std::slice::from_ref(&b))
+            .await
+            .unwrap(),
+        Some(time(2700))
+    );
+    assert_eq!(
+        db.provider_checkpoint(&cp.provider, &cp.stream, &[a, b])
+            .await
+            .unwrap(),
+        Some(time(3600))
+    );
 }
