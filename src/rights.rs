@@ -16,7 +16,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod confidential;
+mod scope;
 pub use confidential::{Confidential, RuntimeSecretError};
+pub use scope::series_scope;
 
 /// IDs from the trusted adapter or stored series. No wildcards or fallbacks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,7 +123,7 @@ pub struct Unavailable;
 
 /// Exactly one applicable policy row per `(key, audience)`. Fail closed on an
 /// ambiguous matching policy rather than merging permissions or choosing by order.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Registry<'a> {
     entries: &'a [ReviewedGrant],
 }
