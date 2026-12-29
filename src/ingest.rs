@@ -3,6 +3,8 @@
 //! A future concrete executor must authorize its exact source/series/scope before
 //! each fetch and retention write, then atomically commit data and checkpoint.
 //! The scheduler never fetches a network URL or accesses the database itself.
+pub mod pilot;
+
 use crate::domain::{Id, Interval};
 use chrono::{DateTime, Utc};
 use std::{future::Future, num::NonZeroU32, sync::Arc, time::Duration};
@@ -95,6 +97,9 @@ impl WindowPlanner {
     }
     pub fn stream(&self) -> &Id {
         &self.stream
+    }
+    pub fn start(&self) -> DateTime<Utc> {
+        self.start
     }
     fn span(&self, periods: u32) -> Result<i64, PlanError> {
         i64::from(periods)

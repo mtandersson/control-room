@@ -35,3 +35,42 @@ The tests use paused Tokio time and an artificial checkpoint/fetch executor.
 Real providers, status endpoints, prioritized scheduling and durable backfill
 integration will be wired in subsequent reviewed changes. History API, coverage,
 and rights-gated egress are not supplied by this module.
+
+## Optional Nordic pilot supervisor
+
+The default (no arguments) remains the offline synthetic web demonstration.
+Explicitly select one or more distinct reviewed sources to run background
+ingestion under that same HTTP process:
+
+```sh
+umask 077
+mkdir -p data
+# Set START to an aligned UTC delivery time within seven days of each pilot's
+# initial publication horizon. On restart use the same starting boundary.
+cargo run --locked -- scheduled-flow svk-se3-se4,svk-dk2-se4,energinet-dk2-se4 "$START" data/control-room.sqlite
+```
+
+All jobs are validated locally before the listener starts and before any
+upstream request. Their durable cursors use a scheduled-purpose namespace,
+separate from explicit historical one-off imports. A new job or a stale
+cursor cannot skip more than seven days of history; resolve longer gaps
+explicitly, rather than silently moving a checkpoint to the present.
+A source-reported null counts as a missing reading; an omitted interval
+stalls its scheduled cursor and retries with backoff.
+
+Svk requests up to one day of 15-minute data per daily tick, with one hour
+of overlap and a conservative one-day publication lag. Energinet requests
+up to one hour of five-minute data every five minutes, with 15 minutes
+of overlap and conservative 15-minute publication lag. The first request
+is immediate after explicit startup, and catch-up is intentionally slow.
+The supervisor shares one SQLite store and an HTTP client, at most two
+in-flight jobs, and a serialized per-provider budget with minimum five
+seconds between requests; both Svk streams share Retry-After state.
+These are conservative pilot settings, not measured provider quota claims.
+Use only one process for a given local pilot database.
+
+Permanent errors stop only the affected job and report a safe category.
+Shutdown cancels waits and requests, joins all runners and closes storage.
+No source values, restricted content, credentials, or raw provider errors
+are returned by the web UI. The web endpoints and visible demo still use
+synthetic data; a separate rights-gated read API will integrate imported flows.
