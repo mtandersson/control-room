@@ -1,8 +1,32 @@
 # Explicit historical observation view
 
-The synthetic dashboard is always separate from stored provider observations. When the rights-gated read adapter is explicitly enabled, `/api/v1/persisted/capabilities` advertises authorized series and retained interval bounds. The user can choose **Historical observations** to enter a separate read-only view. A server without that route or any authorized capability continues to offer the synthetic demo; a history-specific link on that server explicitly reports unavailability instead of showing invented values in the historical view.
+The synthetic dashboard is always separate from stored provider observations. When the rights-gated read adapter is explicitly enabled, `/api/v1/persisted/capabilities` advertises authorized series and retained interval bounds. The user can choose **Historical observations** to enter a separate read-only view. A server without that route or any authorized capability continues to offer the synthetic demo; a history-specific URL on that server explicitly reports unavailability instead of showing invented values in the historical view.
 
-The history view displays **historical observations, not live data**. Price, generation, forecast and other unavailable metrics are never populated with demo substitutes. The user selects one physical-flow series/provider at a time; the map shows that provider's adjacent observed borders, not a combination of overlapping provider feeds. Geographic boundaries remain approximate and the arrow widths describe signed net flow, not cable routes. Missing readings remain missing, true zeros are distinct, and last-known prior values appear separately in the table, never on the map in place of the selected interval.
+The history view displays **historical observations, not live data**. Price, generation, forecast and other unavailable metrics are never populated with demo substitutes. The user selects one physical-flow series/source at a time; the Nordic map shows that provider's adjacent observed borders, not a combination of overlapping provider feeds. Geographic boundaries remain approximate and the arrow widths describe signed net flow, not cable routes. Missing readings remain missing, true zeros are distinct, and last-known prior values appear separately in the table, never on the map in place of the selected interval.
+
+## Individually measured interconnector history
+
+With the separately enabled named-link catalog, the historical view groups
+the eight reviewed NESO series into the explicit 2026 archive and rolling
+daily products from the authorized capability metadata. The archive's
+expected 21-day delay and the preliminary daily product's conservative
+one-day expected delay are not guarantees or live data. The user chooses
+one named link for its native 30-minute chart, while the map and table
+show the selected product's eligible individual link readings. Other
+products never fill a missing interval. Named link labels, canonical
+endpoints, signed MW, GB measurement end, product/source credit, native
+period, quality and age are explicit. No physical border total is
+asserted or calculated.
+
+The named view starts in Europe, with the original Nordic view retaining its
+geography. DK1 and NO2 use history-only geometric aliases `DK_1` and
+`NO_2`; displayed source identities stay canonical. Representative zone
+points are geography only, not cable/meter locations. Parallel named links
+have distinct series IDs and separate schematic lanes with sign-independent
+offsets. The actively selected link label takes precedence at crowded zooms;
+all signed individual values remain in the readable table. No price,
+forecast or demo flow is synthesized, and selecting a historical source
+does not initiate source collection.
 
 Delivery time is explicitly selected in UTC and formatted in CET/CEST for display. The capability response supplies an observation knowledge time and reported interval bounds (including explicit missing readings, not necessarily continuous history). The view starts from a latest reported past interval when available; these timestamps do not imply real-time data availability. Earlier or later intervals can be selected at native resolution. Revisions known at the capability cutoff are used consistently, and refreshing the page obtains a new cutoff. The 6-hour and 24-hour signed-flow charts query aligned native UTC intervals; a 24-hour five-minute series may require two bounded history pages. The API's `next_from` is followed only within the original time window and knowledge cutoff.
 
@@ -26,7 +50,7 @@ temporary SQLite database exclusively from invented readings and test-only
 grants. Exact pilot IDs exercise the browser contract, but the values and
 credits are explicitly invented; the production binary and Docker image cannot
 create this fixture. A separate denied router uses the same database with no
-rights, and an unconfigured router never mounts persisted routes. All three are
+rights, and an unconfigured router never mounts persisted routes. Additional named-only and combined catalog routers use the same test-only data and grants. All five are
 loopback-only and shut down after testing; no provider credentials, external
 network requests or real measurements are needed. Chromium readiness uses one
 40-second monotonic limit for the temporary port file, local DevTools tab and
@@ -34,8 +58,7 @@ WebSocket handshake. A child spawn/exit/close failure interrupts readiness
 promptly with a bounded, redacted diagnostic; no failed startup is treated as
 a passing UI test.
 
-The regression verifies native 5- and 15-minute chart pagination, documented
+The regression verifies native 5-, 15- and 30-minute chart behavior/pagination, documented
 DST-gap status and its public evidence link (not fetched), the absence of map
 values for a gap, prior readings kept separate, source selection, restored
-URLs, mobile layout, denied and absent catalog behavior, and no demo snapshot
-or price-series requests in the persisted view.
+URLs, mobile layout, denied and absent catalog behavior. Invented parallel named links exercise separate lanes and signed values, GB metering-end and source credits, archive/daily product selection/delay, named-only Europe and combined Nordic switching, and no demo snapshot or price-series requests in either historical view.

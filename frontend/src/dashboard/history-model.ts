@@ -1,7 +1,9 @@
 import { formatValue, iso } from './model.ts';
 import type { Border, MapSnapshot, Reading } from './model.ts';
+import { namedAnchors, namedPresentation, parallelLanes, sameNamedDescriptor } from './named-link-model.ts';
+import type { NamedLinkGeometry, NamedProduct } from './named-link-model.ts';
 
-export type Descriptor = { id:string; provider:string; upstream_series:string; scope:string; resolution_seconds:number; expected_delay_seconds:number; unit:string; currency:string|null; attribution:{name:string;licence:string;source_url:string} };
+export type Descriptor = { id:string; provider:string; upstream_series:string; scope:string; resolution_seconds:number; expected_delay_seconds:number; unit:string; currency:string|null; attribution:{name:string;licence:string;source_url:string}; geometry?:NamedLinkGeometry; product?:NamedProduct };
 export type Point = { start:string; end:string; value_milli:number|null; status:string; quality:string|null; published_at:string|null; first_seen:string|null; source_revision:number|null; adapter_version:string|null; rights_version:string|null; delivery_age_seconds:number; documented_gap?:null|{notice_id:string;evidence_url:string;reviewed_on:string;recorded_at:string;description:string} };
 export type LastKnown = {reading:Point; age_at_requested_seconds:number; stale:boolean};
 export type SnapshotReading = {series:Descriptor; reading:Point; last_known:LastKnown|null};
@@ -23,14 +25,22 @@ const mapZones = [
 export const validTime = (at:unknown): at is string => typeof at==='string' && Number.isFinite(Date.parse(at));
 export function borderOf(descriptor:Descriptor) {
   const key=pilot[descriptor.id];
-  if(!key || descriptor.provider!==key.provider || descriptor.unit!=='MW' || descriptor.currency!==null || descriptor.resolution_seconds!==key.resolution || descriptor.scope!==`physical-flow|${key.a}|${key.b}|${key.resolution}s`) return null;
+  if(!key || descriptor.geometry!==undefined || descriptor.product!==undefined || descriptor.provider!==key.provider || descriptor.unit!=='MW' || descriptor.currency!==null || descriptor.resolution_seconds!==key.resolution || descriptor.scope!==`physical-flow|${key.a}|${key.b}|${key.resolution}s`) return null;
   return key;
+}
+export function historyIdentity(descriptor:Descriptor) {
+  const named=namedPresentation(descriptor);
+  if(named)return {...named,named:true as const};
+  const key=borderOf(descriptor);
+  return key?{...key,named:false as const,group:key.provider,mapA:key.a,mapB:key.b,linkId:null,linkLabel:null,product:null,measurementEnd:null,mapMeasurementEnd:null}:null;
 }
 export function usableCoverage(capabilities:Capabilities): Coverage[] {
   if (capabilities.mode !== 'persisted' || !validTime(capabilities.as_of) || !Array.isArray(capabilities.series)) throw new Error('Historical capability response is unavailable.');
-  return capabilities.series.filter(entry=>borderOf(entry.series)!==null);
+  const supported=capabilities.series.filter(entry=>historyIdentity(entry.series)!==null);
+  if(new Set(supported.map(entry=>entry.series.id)).size!==supported.length)throw new Error('Duplicate historical capability');
+  return supported;
 }
-export function providerName(provider:string) { return provider==='svk'?'Svenska kraftnät':provider==='energinet'?'Energinet':provider; }
+export function providerName(provider:string) { return provider==='svk'?'Svenska kraftnät':provider==='energinet'?'Energinet':provider==='neso'?'NESO':provider; }
 export function numberValue(point:Point): number|null {
   return point.status==='available' && typeof point.value_milli==='number' && Number.isSafeInteger(point.value_milli) ? point.value_milli / 1000 : null;
 }
@@ -38,18 +48,29 @@ export function formatPoint(point:Point) { return formatValue(numberValue(point)
 export function pointReading(point:Point, descriptor:Descriptor):Reading {
   return {value:numberValue(point), unit:descriptor.unit, start:point.start, end:point.end, source:descriptor.provider, quality:point.quality??point.status};
 }
-/** Only points from the explicitly chosen provider are mapped. Last-known rows
- * are never mapped as current, and no demo price or demo flow is synthesized. */
-export function historyMap(snapshot:HistorySnapshot|null, provider:string):MapSnapshot {
+/** Only points from the explicitly chosen source product are mapped. Named
+ * link IDs are separate even for equal endpoint pairs and never aggregated.
+ * Last-known rows, demo prices and demo flows are not substituted. */
+export function historyMap(snapshot:HistorySnapshot|null, group:string, coverage:Coverage[]=[]):MapSnapshot {
   const borders:Border[]=[];
-  const seen=new Set<string>();
-  if(snapshot?.mode==='persisted') for(const item of snapshot.readings) {
-    const key=borderOf(item.series); if(!key || key.provider!==provider) continue;
-    const id=`${key.a}-${key.b}`; if(seen.has(id)) continue;
-    seen.add(id);
-    borders.push({id,a:key.a,b:key.b,flow:pointReading(item.reading,item.series)});
+  const seenLegacy=new Set<string>();
+  const selected=coverage.map(entry=>historyIdentity(entry.series)).filter(item=>item?.group===group);
+  const knownNamed=selected.some(item=>item?.named)||group.startsWith('neso|');
+  const anchors=new Map<string,MapSnapshot['zones'][number]>();
+  if(knownNamed)for(const item of selected)if(item?.named)for(const id of [item.a,item.b]) {
+    const zone=namedAnchors[id];if(zone)anchors.set(zone.id,zone);
   }
-  return {zones:mapZones,borders};
+  if(snapshot?.mode==='persisted') for(const item of snapshot.readings) {
+    const key=historyIdentity(item.series); if(!key || key.group!==group) continue;
+    if(key.named)for(const id of [key.a,key.b]){const zone=namedAnchors[id];if(zone)anchors.set(zone.id,zone);}
+    const id=key.named?item.series.id:`${key.a}-${key.b}`;
+    if(!key.named){if(seenLegacy.has(id))continue;seenLegacy.add(id);}
+    borders.push({id,a:key.mapA,b:key.mapB,flow:pointReading(item.reading,item.series),
+      ...(key.named?{label:key.linkLabel,canonicalA:key.a,canonicalB:key.b}:{} )});
+  }
+  const lanes=parallelLanes(borders.filter(border=>border.label!==undefined));
+  for(const border of borders)if(border.label!==undefined)border.parallelLane=lanes.get(border.id)??0;
+  return {zones:knownNamed?[...anchors.values()]:mapZones,borders};
 }
 export function latestReported(coverage:Coverage): string|null {
   if(!validTime(coverage.latest_end)) return null;
@@ -94,16 +115,18 @@ export function validNativePoint(point:Point, descriptor:Descriptor):boolean {
   return point.status==='available' ? typeof point.value_milli==='number'&&Number.isSafeInteger(point.value_milli) : point.value_milli===null;
 }
 export function validHistoryPage(page:HistoryPage, descriptor:Descriptor, from:string, to:string, asOf:string):boolean {
-  if(page.mode!=='persisted'||page.series.id!==descriptor.id||page.series.scope!==descriptor.scope||!borderOf(page.series)||Date.parse(page.as_of)!==Date.parse(asOf)||Date.parse(page.from)!==Date.parse(from)||!validTime(page.to)||!Array.isArray(page.points))return false;
+  if(page.mode!=='persisted'||page.series.id!==descriptor.id||page.series.scope!==descriptor.scope||!historyIdentity(page.series)||(namedPresentation(descriptor)&&!sameNamedDescriptor(page.series,descriptor))||Date.parse(page.as_of)!==Date.parse(asOf)||Date.parse(page.from)!==Date.parse(from)||!validTime(page.to)||!Array.isArray(page.points))return false;
   const start=Date.parse(from),end=Date.parse(page.to),limit=Date.parse(to),step=descriptor.resolution_seconds*1000;
   if(end>limit||end<=start||page.points.length!==((end-start)/step)||page.points.length>256)return false;
   if(page.next_from===null?end!==limit:Date.parse(page.next_from)!==end||end>=limit)return false;
   return page.points.every((point,i)=>validNativePoint(point,descriptor)&&Date.parse(point.start)===start+i*step);
 }
-export function acceptedSnapshot(snapshot:HistorySnapshot, at:string, asOf:string):HistorySnapshot {
+export function acceptedSnapshot(snapshot:HistorySnapshot, at:string, asOf:string, coverage:Coverage[]=[]):HistorySnapshot {
   if(snapshot.mode!=='persisted'||Date.parse(snapshot.at)!==Date.parse(at)||Date.parse(snapshot.as_of)!==Date.parse(asOf)||!Array.isArray(snapshot.readings))throw new Error('Unmatched snapshot');
   const requested=Date.parse(at),seen=new Set<string>();
-  const readings=snapshot.readings.filter(item=>borderOf(item.series)!==null).map(item=>{
+  for(const item of snapshot.readings){const expected=coverage.find(entry=>entry.series.id===item.series.id);if(expected&&namedPresentation(expected.series)&&!sameNamedDescriptor(item.series,expected.series))throw new Error('Unmatched named-link snapshot');}
+  const readings=snapshot.readings.filter(item=>historyIdentity(item.series)!==null).map(item=>{
+    if(namedPresentation(item.series)){const expected=coverage.find(entry=>entry.series.id===item.series.id);if(!expected||!sameNamedDescriptor(item.series,expected.series))throw new Error('Unmatched named-link snapshot');}
     const start=Date.parse(item.reading.start),end=Date.parse(item.reading.end);
     if(seen.has(item.series.id)||!validNativePoint(item.reading,item.series)||!(start<=requested&&requested<end))throw new Error('Invalid snapshot interval');
     seen.add(item.series.id);

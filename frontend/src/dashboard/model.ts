@@ -3,7 +3,7 @@ export type ZoneId = (typeof ZONE_IDS)[number];
 export const isZoneId = (value: string | null): value is ZoneId => ZONE_IDS.some(id => id === value);
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
 export type Zone = { id: string; label: string; longitude: number; latitude: number; demo_price_available?: boolean; price: Reading };
-export type Border = { id: string; a: string; b: string; flow: Reading };
+export type Border = { id: string; a: string; b: string; flow: Reading; label?:string; canonicalA?:string; canonicalB?:string; parallelLane?:number };
 export type Snapshot = { mode: 'demo'; at: string; zones: Zone[]; borders: Border[] };
 export type MapSnapshot = {zones:(Omit<Zone,'price'>&{price?:Reading})[];borders:Border[]};
 export type Series = { mode: 'demo'; series_id: string; points: Reading[] };
@@ -27,7 +27,7 @@ export const formatClockRange = (start:string,end:string) =>
   `${formatTime(start)} – ${formatDay(start)===formatDay(end)?formatTime(end):formatInstant(end)}`;
 export const period = (r: Pick<Reading,'start'|'end'>) => `${formatDay(r.start)} · ${formatClockRange(r.start,r.end)}`;
 export const chartTick = (ms:number) => `${chartDays.format(ms)}\n${formatTime(iso(ms))}`;
-export const direction = (border: Border) => border.flow.value == null ? 'Unavailable' : border.flow.value === 0 ? 'No net flow' : border.flow.value >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`;
+export const direction = (border: Border) => border.flow.value == null ? 'Unavailable' : border.flow.value === 0 ? 'No net flow' : border.flow.value >= 0 ? `${border.canonicalA??border.a} → ${border.canonicalB??border.b}` : `${border.canonicalB??border.b} → ${border.canonicalA??border.a}`;
 export const flowWidth = (value: number | null) => value === null ? 1 : value === 0 ? 2 : Math.max(2, Math.min(12, 2 + Math.abs(value) / 300));
 export function priceColor(value: number | null | undefined): string {
   if (value == null) return '#233240';

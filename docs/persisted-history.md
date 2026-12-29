@@ -86,11 +86,12 @@ cadence estimates, not guarantees, and only retained observations have coverage.
 The rolling product is preliminary, may be delayed or revised, and is **not
 live**. Receipt time is local first-seen; unknown source publication timestamps
 remain null. No GB–France/SEM aggregate, price, other connection, forecast, or
-unverified source enters this catalog. This backend contract can be tested
-without a browser; its named-link and combined capabilities require the
-separate #71 frontend integration to render. Until that UI is available, keep
-the existing dashboard in Nordic-only mode and exercise the named-link
-catalog through the bounded API.
+unverified source enters this catalog. The historical frontend validates these explicit typed descriptors
+against the authorized capability catalog. It shows a separate source
+product and individual named link at a time; the Europe view includes
+eligible GB connections and preserves parallel paths, never a derived
+border total. No incomplete named-link presentation is substituted by
+Nordic or demo data.
 
 ## Limits and safety
 
