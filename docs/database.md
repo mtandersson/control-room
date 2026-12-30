@@ -16,13 +16,14 @@ This is safe while the server runs. Copying the file itself is not.
 
 ## Tables
 
-The tables are defined in [`0001_initial.sql`](../src/migrations/0001_initial.sql).
+The tables are defined by the files in [`src/migrations/`](../src/migrations).
 
 | Table | One row is |
 | --- | --- |
 | `series` | A measure in an area, from one source and in one unit |
 | `observations` | One value of a series for one interval |
 | `fetches` | How the reads of one kind of request have gone, and what range they cover |
+| `schema_migrations` | A version of the tables that the file has had: when it was applied, and by which version of the app |
 
 - Times are Unix seconds, UTC. Intervals are half-open, `[start_s, end_s)`, and
   those of one series never overlap; a trigger refuses it. A new value replaces
@@ -61,6 +62,11 @@ Each change is a new numbered file in `src/migrations/`, added to the list in
 `src/store.rs`. A released file is never edited. At start the server runs the
 ones that a file lacks, all or none of them, after saving a copy beside it as
 `control-room.sqlite.v<version>.bak`.
+
+Which version a file has is `PRAGMA user_version`, which can be read before the
+server knows that the file is its own. The same transaction writes it and the
+row in `schema_migrations`, so the two agree. The server also says the version
+in its log at start. Files from before version 2 have no time for version 1.
 
 The server does not start with a file it did not make, one written by a newer
 version, or one it cannot open. It leaves the file as it is and says why.
