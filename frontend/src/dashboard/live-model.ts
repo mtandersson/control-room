@@ -3,6 +3,7 @@ export type LiveSeries = { status: 'ok'|'stale'|'unavailable'; fetched_at: strin
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
 export type LiveBorder = { a: string; b: string; link: string|null; flow: { at: string; mw: number }|null; flow_source: string|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type LiveSnapshot = {
+  refreshing: boolean;
   mode: 'private-live'; generated_at: string;
   zones: { id: string; price: LiveSeries; load: LiveSeries }[];
   flow_status: LiveSeries['status']; fingrid_status: LiveSeries['status']|null; capacity_status: LiveSeries['status'];

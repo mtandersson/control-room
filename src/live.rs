@@ -1,6 +1,5 @@
-//! Opt-in private view of real SE1–SE4 values. Nothing is persisted: each source
-//! is fetched on demand into memory, at most once per [`TTL`], and fails on its
-//! own. The default server never constructs this module's router or client.
+//! Private SE1–SE4 observations with an optional local SQLite cache.
+//! The default demo never constructs this router or client.
 //! See `docs/private-live.md`.
 mod parse;
 mod service;

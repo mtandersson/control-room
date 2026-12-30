@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invalid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
@@ -104,7 +104,7 @@ pub fn elpriset(bytes: &[u8]) -> Result<Vec<Point>, Invalid> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flow {
     pub at: DateTime<Utc>,
     /// Signed MW, positive `a` → `b`.
@@ -246,7 +246,7 @@ pub fn energinet(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), 
     Ok(latest)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Day {
     pub date: NaiveDate,
     pub gwh: f64,
@@ -337,7 +337,7 @@ pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>
 }
 
 /// Statistics Sweden table TAB78, total use (`Användning`) per bidding zone.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Monthly {
     /// `YYYYMmm`, oldest first.
     pub months: Vec<String>,
