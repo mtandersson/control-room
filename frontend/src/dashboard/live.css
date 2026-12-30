@@ -28,3 +28,8 @@
 .live:where([data-theme=light]) .map-buttons button, .live:where([data-theme=light]) .context-label, .live:where([data-theme=light]) .map-reference { background:#fff; color:#14202b; }
 .live .map-reference { left:auto; right:10px; bottom:34px; }
 .live .context-label { display:none; }
+.live .table-scroll { overflow-x:auto; }
+.live .live-table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.live .live-table th, .live .live-table td { text-align:left; padding:8px 12px 8px 0; border-bottom:1px solid var(--line); vertical-align:top; }
+.live .live-table small { display:block; color:var(--muted); font-size:11px; font-weight:400; }
+.live .live-table small.warn { color:var(--map-warn); }
