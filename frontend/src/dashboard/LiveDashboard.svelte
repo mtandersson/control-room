@@ -54,7 +54,11 @@
   let hoursBack = $derived(chosen === null ? 0 : Math.min(KEPT_HOURS, Math.round((hourNow - chosen) / HOUR)));
   function goBack(hours: number) { chosen = hours > 0 ? hourNow - Math.min(KEPT_HOURS, hours) * HOUR : null; }
   let loading = $derived(when !== null && !pastError && (!past?.at || Date.parse(past.at) !== when || past.series_zone !== geometryZone(zone)));
-  let shown = $derived(when === null ? mapData : withEurope(liveMap(anchors, null, when), past));
+  // Never draw one hour's values under another hour's label.
+  let current = $derived(past?.at && when !== null && Date.parse(past.at) === when ? past : null);
+  let shown = $derived(when === null ? mapData : withEurope(liveMap(anchors, null, when), current));
+  // The oldest hour moves with the clock.
+  $effect(() => { if (chosen !== null && chosen < hourNow - KEPT_HOURS * HOUR) chosen = hourNow - KEPT_HOURS * HOUR; });
   let shownTime = $derived(when ?? now);
   $effect(() => {
     const at = when, id = geometryZone(zone);
@@ -139,7 +143,7 @@
     series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
   let allReadings = $derived(abroad ? abroadSeries : selected ? readings(selected.price, 'EUR/MWh') : []);
   let dayReadings = $derived(when === null ? allReadings
-    : (past?.series_zone === geometryZone(zone) ? past.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'entsoe', quality: 'reported' })));
+    : (current?.series_zone === geometryZone(zone) ? current.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'entsoe', quality: 'reported' })));
   let priceReadings = $derived(dayReadings.filter(r => Date.parse(r.start) >= dayStart(shownTime) && Date.parse(r.start) < dayStart(shownTime, 1)));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';

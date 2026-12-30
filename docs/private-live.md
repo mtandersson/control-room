@@ -100,7 +100,8 @@ Great Britain, Türkiye, Ukraine, Moldova and Bosnia and Herzegovina have no
 day-ahead price in either source, and Cyprus has one only with `ENTSOE`.
 Forward-filled ENTSO-E points are shown as reported.
 
-The first read of each series after a start reaches seven days back.
+The first read of each series after a start reaches seven days back, except
+Great Britain's flows (12 hours) and market index (24 hours).
 The server reads one series at a time and only while the page is open, plus
 ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
