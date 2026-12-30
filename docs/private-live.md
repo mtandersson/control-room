@@ -75,6 +75,7 @@ address is refused. There is no authentication, so keep the port on loopback.
 | Physical flow | Svenska kraftnät datastore | CC BY 4.0; delayed by some hours |
 | Physical flow FI–SE1, FI–SE3 | Fingrid datasets 60 and 61 (optional, needs key) | CC BY 4.0; 15-minute values, shown instead of Svenska kraftnät when newer |
 | Physical flow DK1–SE3, DK2–SE4 | Energinet, five-minute | CC BY 4.0; preliminary; shown when newest |
+| Physical flow, any border | ENTSO-E, as read for the Europe overview | Shown when newer than the operators' own; for the same quarter they differ by less than 20 MW on average |
 | Daily settled consumption | eSett Open Data | CC0; trails by days, complete days only |
 | Monthly consumption | Statistics Sweden (SCB), TAB78 | CC0; about two months behind |
 | Maximum exchange | JAO Nordic publication tool | Flow-based: per connection, not simultaneous, not additive |

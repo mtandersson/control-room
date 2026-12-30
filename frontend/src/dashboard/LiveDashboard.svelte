@@ -401,7 +401,7 @@
             <strong>{b.flow ? rounded(Math.abs(b.flow.mw)) : '—'}{#if b.flow && shareOf(b.a, b.b) != null}<em>{shareOf(b.a, b.b)} %</em>{/if}</strong>
             {#if b.flow}
               <small>{provider(b.flow_source)} · {formatInstant(b.flow.at)}
-                {note((b.flow_source === 'fingrid' ? snapshot.fingrid_status : b.flow_source === 'energinet' ? snapshot.energinet_status : snapshot.flow_status) ?? 'unavailable')}</small>
+                {b.flow_source?.endsWith('entsoe') ? '' : note((b.flow_source === 'fingrid' ? snapshot.fingrid_status : b.flow_source === 'energinet' ? snapshot.energinet_status : snapshot.flow_status) ?? 'unavailable')}</small>
             {/if}
           </div>
         {:else}<p class="notice">No monitored connections for this zone.</p>{/each}
@@ -443,7 +443,7 @@
       <div class="table-scroll"><table class="live-table"><thead><tr><th>Connection</th><th>Latest flow<small>MW and direction</small></th><th>Maximum then<small>MW, same direction</small></th><th>Used<small>of that maximum</small></th><th>Maximum now<small>MW → / ←</small></th></tr></thead>
         <tbody>{#each snapshot.borders as border (border.a + border.b + (border.link ?? ''))}
           <tr><th scope="row">{border.a} – {border.b}{#if border.link}<small>{border.link}</small>{/if}</th>
-            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : border.flow_source === 'energinet' ? ' · Energinet' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : snapshot.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
+            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)} · {provider(border.flow_source)}</small>{:else}—<small>{border.link ? 'Included in the pair above' : snapshot.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
             <td>{rounded(maximumInFlowDirection(border))}</td>
             <td>{capacityOf(border.flow, maximumInFlowDirection(border), 'nordic')?.share ?? '—'}{capacityOf(border.flow, maximumInFlowDirection(border), 'nordic') ? ' %' : ''}</td>
             <td>{rounded(border.capacity_now?.a_to_b)} / {rounded(border.capacity_now?.b_to_a)}</td></tr>
