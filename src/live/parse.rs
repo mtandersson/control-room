@@ -38,6 +38,20 @@ fn finite(v: f64) -> Result<f64, Invalid> {
     (v.is_finite() && v.abs() < 1e7).then_some(v).ok_or(Invalid)
 }
 
+/// The length of each interval, from the distance to its nearest neighbour:
+/// a Grid API series labelled as quarters can hold hours. `label` is used
+/// where no neighbour is close enough to tell.
+pub(super) fn steps(starts: &[DateTime<Utc>], label: Duration) -> Vec<Duration> {
+    let length = |gap: Duration| [15, 30, 60].contains(&gap.num_minutes()).then_some(gap);
+    (0..starts.len())
+        .map(|i| {
+            let before = i.checked_sub(1).and_then(|p| length(starts[i] - starts[p]));
+            let after = starts.get(i + 1).and_then(|&next| length(next - starts[i]));
+            before.into_iter().chain(after).min().unwrap_or(label)
+        })
+        .collect()
+}
+
 /// A Rebase Grid API values page for one 15-minute series. Null values are gaps.
 pub fn grid(bytes: &[u8], entity: &str, name: &str, unit: &str) -> Result<Vec<Point>, Invalid> {
     #[derive(Deserialize)]
@@ -77,7 +91,15 @@ pub fn grid(bytes: &[u8], entity: &str, name: &str, unit: &str) -> Result<Vec<Po
             }
         }
     }
-    Ok(points.into_values().collect())
+    let starts: Vec<_> = points.keys().copied().collect();
+    Ok(points
+        .into_values()
+        .zip(steps(&starts, step))
+        .map(|(point, step)| Point {
+            end: point.start + step,
+            ..point
+        })
+        .collect())
 }
 
 /// One day of elprisetjustnu.se prices, converted to EUR/MWh.
@@ -397,6 +419,18 @@ pub fn scb(bytes: &[u8]) -> Result<Monthly, Invalid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_lengths_follow_the_points_not_the_label() {
+        let start = DateTime::from_timestamp(0, 0).unwrap();
+        let at = |m| start + Duration::minutes(m);
+        let starts = [at(0), at(60), at(120), at(135), at(165), at(600)];
+        let minutes: Vec<_> = steps(&starts, Duration::minutes(15))
+            .iter()
+            .map(Duration::num_minutes)
+            .collect();
+        assert_eq!(minutes, [60, 60, 15, 15, 30, 15]);
+    }
     use serde_json::json;
 
     fn bytes(v: Value) -> Vec<u8> {

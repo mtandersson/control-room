@@ -3,6 +3,7 @@
 //! kept. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
 use super::europe::grid_entity;
+use super::parse::steps;
 use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
 use crate::rights::Credit;
 use crate::rights::private_live::{
@@ -118,7 +119,14 @@ fn parse(body: &[u8], entity: &str, measure: Measure, into: &mut Points) -> Opti
 fn daily(points: &Points, first: NaiveDate, last: NaiveDate) -> Vec<Day> {
     // Seconds covered, the value-seconds, the lowest and the highest.
     let mut days: BTreeMap<NaiveDate, (i64, f64, f64, f64)> = BTreeMap::new();
-    for (&at, &(step, value)) in points {
+    let starts: Vec<_> = points.keys().copied().collect();
+    // One response's label stands in where the neighbours do not tell.
+    let fallback = points.values().map(|&(label, _)| label);
+    let timed = fallback.enumerate().map(|(i, label)| {
+        let near = i.saturating_sub(1)..(i + 2).min(starts.len());
+        steps(&starts[near.clone()], label)[i - near.start]
+    });
+    for ((&at, &(_, value)), step) in points.iter().zip(timed) {
         let date = local_date(at);
         if date < first || date > last {
             continue;
@@ -160,7 +168,10 @@ impl Slot {
         } else {
             (self.fetched_at, TTL)
         };
-        last.is_none_or(|at| now < at || now - at >= Duration::seconds(ttl))
+        last.is_none_or(|at| {
+            // A new day has values of its own, however fresh the last read.
+            now < at || now - at >= Duration::seconds(ttl) || local_date(at) != local_date(now)
+        })
     }
     /// Newly read days replace the same dates; old ones are dropped.
     fn keep(&mut self, new: Vec<Day>, today: NaiveDate) {

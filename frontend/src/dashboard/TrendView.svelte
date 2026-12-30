@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
   import { dayStart, formatValue, getJson, iso } from './model';
   import { perDay, perMonth } from './trend-model';
@@ -11,10 +12,17 @@
   let trend = $state<Trend|null>(null);
   let error = $state('');
   let attempt = $state(0);
+  // An open page moves on to a new day and picks up new figures.
+  let now = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => now = Date.now(), 3_600_000);
+    return () => clearInterval(timer);
+  });
   $effect(() => {
     const request = new AbortController(), asked = { zone };
-    void attempt;
-    trend = null; error = '';
+    void attempt; void now;
+    if (untrack(() => trend)?.zone !== zone) trend = null;
+    error = '';
     getJson<Trend>('/api/v1/live/trend', asked, request.signal)
       .then(result => { if (result.mode !== 'private-live-trend') throw new Error(); trend = result; })
       .catch(() => { if (!request.signal.aborted) error = 'The history is unavailable.'; });
@@ -23,7 +31,8 @@
   let name = $derived(anchors.find(a => a.id === zone)?.label ?? zone);
   let series = $derived(trend?.[measure]);
   // The date in Central European time, which the days are counted in.
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' }).format(new Date());
+  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' });
+  let today = $derived(day.format(now));
   let rows = $derived(!series ? [] : range === 'year' ? perMonth(series.days, today) : perDay(series.days, today, range));
   const midnight = (date: string) => iso(dayStart(Date.parse(`${date}T12:00:00Z`)));
   let readings = $derived(rows.flatMap(r => r.value === null ? [] : [{ start: midnight(r.first), end: midnight(r.after), value: r.value, unit: '', source: '', quality: 'reported' }]));
@@ -48,14 +57,14 @@
     </div>
   </div>
   {#if error || series?.status === 'unavailable'}
-    <p class="error" role="alert">{error || 'The source has no answer for this zone. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
+    <p class="error" role="alert">{error || 'The Grid API has no figures for this zone, or did not answer. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
   {:else if !series}
     <p role="status">Reading a year of values… The first time can take a minute.</p>
   {:else if !readings.length}
     <p class="notice">There are no values for {name} in this period.</p>
   {:else}
     <h3>Average per {range === 'year' ? 'month' : 'day'}, {unit}</h3>
-    <PriceChart {readings} from={midnight(rows[0].first)} to={midnight(rows.at(-1)!.after)} reference="" ink={theme} dates/>
+    <PriceChart {readings} from={midnight(rows[0].first)} to={midnight(rows.at(-1)!.after)} reference="" colorFor={() => theme.axis} ink={theme} dates/>
     <details><summary>Values as a table</summary>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
       <div class="table-scroll" role="region" aria-label="History values" tabindex="0"><table>

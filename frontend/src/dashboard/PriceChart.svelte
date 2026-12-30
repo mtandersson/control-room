@@ -27,18 +27,17 @@
       animation: false,
       grid: { top: 24, left: 44, right: 12, bottom: 42 },
       textStyle: { fontFamily: 'system-ui, sans-serif', color: ink?.axis ?? '#b2c4d2' },
-      tooltip: { trigger: colorFor ? 'item' : 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true,
-        ...(dates && { formatter: (items: any) => `${dayOf(items[0].value[0])}\n${items[0].value[1] == null ? 'No value' : formatValue(items[0].value[1])}` }) },
+      tooltip: { trigger: colorFor ? 'item' : 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true },
       xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: ink?.axis ?? '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: dates ? dayOf : chartTick } },
       yAxis: { type: 'value', axisLabel: { fontSize: 10, color: ink?.axis ?? '#a3bbc9' }, splitLine: { lineStyle: { color: ink?.grid ?? '#263a48' } } },
       series: [colorFor
         // One bar per delivery interval, coloured by its own price.
         ? { type: 'custom', markLine,
-          tooltip: { formatter: (p: any) => `${chartTick(p.value[0]).replace('\n', ' ')}\n${formatValue(p.value[1])}` }, data: readings.map(r => [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
+          tooltip: { formatter: (p: any) => `${dates ? dayOf(p.value[0]) : chartTick(p.value[0]).replace('\n', ' ')}\n${formatValue(p.value[1])}` }, data: readings.map(r => [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
           renderItem: (_: unknown, api: any) => {
             const value = api.value(1) as number;
             const [x0, y] = api.coord([api.value(0), value]), [x1, zero] = api.coord([api.value(2), 0]);
-            return { type: 'rect', shape: { x: x0, y: Math.min(y, zero), width: Math.max(1, x1 - x0 - 0.5), height: Math.abs(zero - y) }, style: { fill: colorFor(value) } };
+            return { type: 'rect', shape: { x: x0, y: Math.min(y, zero), width: Math.max(1, x1 - x0 - 0.5), height: Math.max(1.5, Math.abs(zero - y)) }, style: { fill: colorFor(value) } };
           } }
         : { type: 'line', data, symbol: 'none', connectNulls: false, lineStyle: { color: ink ? ink.axis : '#73e0d1', width: 2 }, markLine }],
     }, { notMerge: true });
