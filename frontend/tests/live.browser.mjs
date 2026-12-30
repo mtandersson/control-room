@@ -53,6 +53,11 @@ const mix = (zone, level) => ({
   source: { provider: 'esett', ...credit('esett', 'Invented settlement') },
 });
 
+// Two days with a gap between them, the older one incomplete and negative.
+const day = (ago, mean, partial) => ({ date: new Date(Date.now() - ago * 24 * HOUR).toISOString().slice(0, 10), mean, min: mean - 1, max: mean + 1, partial });
+const trend = zone => ({ mode: 'private-live-trend', zone,
+  price: { status: 'ok', days: [day(4, -2, true), day(2, 40, false)], source: credit('entsoe', 'Invented exchange') },
+  load: { status: 'ok', days: [day(2, 9000, false)], source: credit('entsoe', 'Invented exchange') } });
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
   '/api/v1/live/se/available': () => ({ status: 204 }),
@@ -60,6 +65,7 @@ const normal = {
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
   '/api/v1/live/frequency': () => ({ body: frequency }),
+  '/api/v1/live/trend': query => ({ body: trend(query.get('zone')) }),
   '/api/v1/live/mix': query => ({ body: mix(query.get('zone'), query.get('level')) }),
 };
 let answers = { ...normal };
@@ -188,6 +194,15 @@ try {
   await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*95 %/s.test(r.textContent))`);
   await open('/?view=history');
   await until(`/2026-01-14/.test(document.body.textContent) && /2025-11/.test(document.body.textContent)`);
+
+  // Price and consumption per day: a stepped chart, and a table that states gaps.
+  const trendRows = () => evaluate(`[...document.querySelectorAll('section[aria-labelledby=trend-title] tbody tr')].map(r => r.textContent)`);
+  await until(`document.querySelector('section[aria-labelledby=trend-title] .chart svg path')!==null`);
+  let rows = await trendRows();
+  assert.equal(rows.length, 30);
+  assert.ok(rows.some(r => /40.*39.*41/.test(r)) && rows.some(r => /-2.*-3.*-1.*Part of the day/.test(r)) && rows.some(r => /No value/.test(r)));
+  await click('section[aria-labelledby=trend-title] button', 'Consumption');
+  await until(`document.querySelector('section[aria-labelledby=trend-title] tbody').textContent.includes('9,000')`);
 
   // The production mix: chart and table per year and month, zone and country.
   const mixRow = n => text(`section[aria-labelledby=mix-title] tbody tr:nth-child(${n})`);

@@ -10,6 +10,7 @@ mod national;
 mod parse;
 mod power;
 mod service;
+mod trend;
 
 pub use service::{Fetch, Post, Service};
 
@@ -57,11 +58,13 @@ pub async fn router(
     }
     let europe = europe.with_local_cache().await;
     let mix = mix::Mix::new(fetch.clone()).with_local_cache().await;
+    let trend = trend::Trend::new(fetch.clone()).with_local_cache().await;
     let power = power::Power::new(fetch, post).with_local_cache().await;
     Ok(service::router(se.with_local_cache().await)
         .merge(europe::router(europe))
         .merge(power::router(power))
-        .merge(mix::router(mix)))
+        .merge(mix::router(mix))
+        .merge(trend::router(trend)))
 }
 
 /// Whether the mode is on. `remote` allows a non-loopback bind, for container

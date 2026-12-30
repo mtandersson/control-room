@@ -256,6 +256,17 @@ total carries the rest as `unspecified`. In a few old months the types add up to
 slightly more than the total; they are returned as published. `estimated` marks
 months with estimated or provisional values.
 
+## Price and consumption history
+
+History starts with a zone's average day-ahead price or actual total load per
+day, for 30 or 90 days, or per month for the last 13 months, as a stepped chart
+and a table. `GET /api/v1/live/trend?zone=SE3` returns the days: average, lowest
+and highest, and whether part of the day is missing. A day is a Central European
+calendar day. Both come from the Rebase Grid API (ENTSO-E). A zone is read when
+asked for, about 400 days in five requests per series the first time and the
+last 40 days after that, at most every six hours; only the daily figures are
+kept in the local cache. Great Britain has no price here.
+
 ## Local cache
 
 The private server keeps its SQLite file in `data/private-live.sqlite`

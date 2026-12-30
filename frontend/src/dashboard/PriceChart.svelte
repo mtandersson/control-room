@@ -6,9 +6,10 @@
   import { SVGRenderer } from 'echarts/renderers';
   import type { EChartsType } from 'echarts/core';
   import type { Reading } from './model';
-  import { chartTick, formatValue, stepPoints } from './model';
+  import { chartTick, formatDay, formatValue, iso, stepPoints } from './model';
+  const dayOf = (ms: number) => formatDay(iso(ms));
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
-  let { readings, from, to, reference, referenceLabel = 'Demo now', colorFor, ink, height = 230 }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number } = $props();
+  let { readings, from, to, reference, referenceLabel = 'Demo now', colorFor, ink, height = 230, dates = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
   onMount(() => {
@@ -26,8 +27,9 @@
       animation: false,
       grid: { top: 24, left: 44, right: 12, bottom: 42 },
       textStyle: { fontFamily: 'system-ui, sans-serif', color: ink?.axis ?? '#b2c4d2' },
-      tooltip: { trigger: colorFor ? 'item' : 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true },
-      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: ink?.axis ?? '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: chartTick } },
+      tooltip: { trigger: colorFor ? 'item' : 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true,
+        ...(dates && { formatter: (items: any) => `${dayOf(items[0].value[0])}\n${items[0].value[1] == null ? 'No value' : formatValue(items[0].value[1])}` }) },
+      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: ink?.axis ?? '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: dates ? dayOf : chartTick } },
       yAxis: { type: 'value', axisLabel: { fontSize: 10, color: ink?.axis ?? '#a3bbc9' }, splitLine: { lineStyle: { color: ink?.grid ?? '#263a48' } } },
       series: [colorFor
         // One bar per delivery interval, coloured by its own price.

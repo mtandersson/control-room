@@ -1,0 +1,89 @@
+<script lang="ts">
+  import PriceChart from './PriceChart.svelte';
+  import { dayStart, formatValue, getJson, iso } from './model';
+  import { perDay, perMonth } from './trend-model';
+  import type { Row, Trend } from './trend-model';
+  import type { ZoneAnchor } from './live-model';
+  import type { Theme } from './theme';
+  let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
+  let measure = $state<'price'|'load'>('price');
+  let range = $state<30|90|'year'>(30);
+  let trend = $state<Trend|null>(null);
+  let error = $state('');
+  let attempt = $state(0);
+  $effect(() => {
+    const request = new AbortController(), asked = { zone };
+    void attempt;
+    trend = null; error = '';
+    getJson<Trend>('/api/v1/live/trend', asked, request.signal)
+      .then(result => { if (result.mode !== 'private-live-trend') throw new Error(); trend = result; })
+      .catch(() => { if (!request.signal.aborted) error = 'The history is unavailable.'; });
+    return () => request.abort();
+  });
+  let name = $derived(anchors.find(a => a.id === zone)?.label ?? zone);
+  let series = $derived(trend?.[measure]);
+  // The date in Central European time, which the days are counted in.
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' }).format(new Date());
+  let rows = $derived(!series ? [] : range === 'year' ? perMonth(series.days, today) : perDay(series.days, today, range));
+  const midnight = (date: string) => iso(dayStart(Date.parse(`${date}T12:00:00Z`)));
+  let readings = $derived(rows.flatMap(r => r.value === null ? [] : [{ start: midnight(r.first), end: midnight(r.after), value: r.value, unit: '', source: '', quality: 'reported' }]));
+  let unit = $derived(measure === 'price' ? '€/MWh' : 'MW');
+  const figure = (value: number|null) => value === null ? '–' : formatValue(measure === 'price' ? Math.round(value * 10) / 10 : Math.round(value));
+  const noteFor = (r: Row) => r.value === null ? 'No value' : !r.partial ? '' : range === 'year' ? 'Not the whole month' : 'Part of the day';
+</script>
+<section class="panel" aria-labelledby="trend-title">
+  <h2 id="trend-title">Price and consumption · {name}</h2>
+  <div class="choices">
+    <select aria-label="Select zone for price and consumption" value={zone} onchange={e => onSelect(e.currentTarget.value)}>
+      {#each anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
+    </select>
+    <div class="group" role="group" aria-label="Price or consumption">
+      <button type="button" aria-pressed={measure === 'price'} onclick={() => measure = 'price'}>Price</button>
+      <button type="button" aria-pressed={measure === 'load'} onclick={() => measure = 'load'}>Consumption</button>
+    </div>
+    <div class="group" role="group" aria-label="How far back">
+      <button type="button" aria-pressed={range === 30} onclick={() => range = 30}>30 days</button>
+      <button type="button" aria-pressed={range === 90} onclick={() => range = 90}>90 days</button>
+      <button type="button" aria-pressed={range === 'year'} onclick={() => range = 'year'}>Months</button>
+    </div>
+  </div>
+  {#if error || series?.status === 'unavailable'}
+    <p class="error" role="alert">{error || 'The source has no answer for this zone. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
+  {:else if !series}
+    <p role="status">Reading a year of values… The first time can take a minute.</p>
+  {:else if !readings.length}
+    <p class="notice">There are no values for {name} in this period.</p>
+  {:else}
+    <h3>Average per {range === 'year' ? 'month' : 'day'}, {unit}</h3>
+    <PriceChart {readings} from={midnight(rows[0].first)} to={midnight(rows.at(-1)!.after)} reference="" ink={theme} dates/>
+    <details><summary>Values as a table</summary>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
+      <div class="table-scroll" role="region" aria-label="History values" tabindex="0"><table>
+        <thead><tr><th scope="col">{range === 'year' ? 'Month' : 'Day'}</th><th scope="col">Average, {unit}</th><th scope="col">Lowest</th><th scope="col">Highest</th><th scope="col">Note</th></tr></thead>
+        <tbody>{#each [...rows].reverse() as r (r.id)}<tr><th scope="row">{r.id}</th><td>{figure(r.value)}</td><td>{figure(r.min)}</td><td>{figure(r.max)}</td><td>{noteFor(r)}</td></tr>{/each}</tbody>
+      </table></div>
+    </details>
+    <p class="notice">
+      Days are Central European time. {measure === 'price' ? 'Day-ahead auction price; the lowest and highest are single delivery intervals.' : 'Actual total load; the newest values can still be revised.'}
+      An average covers only the values there are.
+      {#if series.status === 'stale'}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
+      {#if series.source}<a href={series.source.source} rel="noreferrer" target="_blank">{series.source.attribution}</a> (<a href={series.source.terms} rel="noreferrer" target="_blank">terms</a>){/if}
+    </p>
+  {/if}
+</section>
+<style>
+  section { margin:14px 0; }
+  .choices { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 14px; font-size:13px; }
+  select { max-width:100%; }
+  .group { display:flex; }
+  .group button { border-radius:0; margin-left:-1px; position:relative; }
+  .group button:first-child { border-radius:7px 0 0 7px; margin-left:0; }
+  .group button:last-child { border-radius:0 7px 7px 0; }
+  .group button[aria-pressed=true] { font-weight:650; z-index:1; }
+  h3 { font-size:14px; }
+  summary { cursor:pointer; min-height:28px; font-size:13px; }
+  .table-scroll { overflow:auto; max-height:380px; margin-top:8px; }
+  th, td { text-align:right; white-space:nowrap; padding:7px 10px; }
+  th:first-child { text-align:left; }
+  thead th { text-transform:none; letter-spacing:0; font-size:12px; }
+</style>
