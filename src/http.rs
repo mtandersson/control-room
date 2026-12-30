@@ -2,7 +2,7 @@
 use axum::{
     Json, Router,
     extract::Query,
-    http::{Method, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -150,24 +150,92 @@ async fn series(Query(query): Query<SeriesQuery>) -> Result<Json<Series>, ApiErr
     }))
 }
 
-async fn static_asset(method: Method, uri: Uri) -> Response {
+async fn static_asset(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
-    match FrontendAssets::get(path) {
-        Some(asset) => (
-            StatusCode::OK,
-            [(
-                header::CONTENT_TYPE,
-                mime_guess::from_path(path)
-                    .first_or_octet_stream()
-                    .to_string(),
-            )],
-            asset.data.into_owned(),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(mut asset) = FrontendAssets::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .to_string();
+    // Vite puts a content hash in every name under assets/, so those never
+    // change. Anything else must be revalidated to pick up a new release.
+    let cache_control = if path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    // The frontend build stores .br and .gz variants next to text assets.
+    let mut encoding = None;
+    for (name, extension) in [("br", "br"), ("gzip", "gz")] {
+        if accepts(&headers, name)
+            && let Some(compressed) = FrontendAssets::get(&format!("{path}.{extension}"))
+        {
+            asset = compressed;
+            encoding = Some(name);
+            break;
+        }
     }
+    // The hash is of the bytes sent, so each encoding gets its own tag.
+    let hash: String = asset
+        .metadata
+        .sha256_hash()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let etag = format!("\"{hash}\"");
+    let unchanged = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| {
+            let tag = tag.trim();
+            tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag
+        });
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mut response = asset.data.into_owned().into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, header_value(&content_type));
+        if let Some(encoding) = encoding {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+        response
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(header::ETAG, header_value(&etag));
+    headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    response
+}
+
+fn header_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).expect("MIME types and hex tags are valid header values")
+}
+
+/// Whether `Accept-Encoding` names this coding with a non-zero weight.
+fn accepts(headers: &HeaderMap, coding: &str) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            parts
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(coding))
+                && parts
+                    .filter_map(|parameter| parameter.strip_prefix("q="))
+                    .all(|weight| weight.parse::<f32>().is_ok_and(|weight| weight > 0.0))
+        })
 }
