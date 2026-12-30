@@ -6,6 +6,13 @@ Real values for the person running the instance. Off by default, never public.
 CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
 ```
 
+## Views
+
+The first page is the map alone: day-ahead prices as colour, measured flows in
+MW, and the share of capacity where a maximum exists for the time of the flow.
+Selecting a flow shows which measure the share is based on. Area, Links,
+History and Sources hold the rest.
+
 ## Settings in `.env`
 
 When run directly, the server reads `.env` from its working directory. Copy

@@ -6,6 +6,8 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { zones, isGeometryZone, zoneById, europeBounds } from './geometry';
   import { direction, flowWidth, formatValue, priceColor } from './model';
+  import { loadColor } from './price-scale';
+  import { capacityName } from './europe-model';
   import { pairAnchors, screenGlyph } from './flow-anchors';
   import type { Coordinate } from './flow-anchors';
   import type { MapSnapshot, Border } from './model';
@@ -17,7 +19,7 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
+  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder, colorFor=priceColor }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor?:(value:number|null|undefined)=>string } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -79,7 +81,9 @@
   };
   function zoom(region: 'nordic' | 'europe') {
     if (!map) return;
-    map.fitBounds(region === 'nordic' ? [[4, 53], [31, 71]] : europeBounds, { padding: 38, duration: 0 });
+    // The live overview leaves Iceland outside the first view to give the
+    // zones with prices more room.
+    map.fitBounds(region === 'nordic' ? [[4, 53], [31, 71]] : live ? [[-10, 36], [30, 70]] : europeBounds, { padding: live ? 12 : 38, duration: 0 });
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
@@ -101,23 +105,27 @@
     element.setAttribute('aria-label',`Select ${zone.label}`);element.setAttribute('aria-pressed',String(id===active));element.dataset.zone=id;
     const tag=document.createElement('strong');tag.textContent=live?id.replace(/^(SE|NO|DK)_/, '$1'):id;
     if(live) element.classList.add('live-marker');
-    const price=document.createElement('span');price.textContent=withPrice?zone.price?.value==null?'No data':`${formatValue(zone.price.value)} €/MWh`:zone.label;
+    const price=document.createElement('span');price.textContent=withPrice?zone.price?.value==null?'No data':live?String(Math.round(zone.price.value)):`${formatValue(zone.price.value)} €/MWh`:zone.label;
+    if(live){element.title=`${zone.label} · ${zone.price?.value==null?'no price':`${formatValue(zone.price.value)} €/MWh`}`;element.setAttribute('aria-label',`Open ${element.title}`);}
     element.append(tag,price);element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
     markers.push(new maplibregl.Marker({element,anchor:'bottom',offset}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
     if(focused===id) element.focus({preventScroll:true});
   }
-  function createFlowMarker(currentMap:GLMap,border:Border,link:ProjectedLink,activeSeries:string|undefined,focused:string|null) {
+  function createFlowMarker(currentMap:GLMap,border:Border,link:ProjectedLink,activeSeries:string|undefined,focused:string|null,shift:Coordinate=[0,0]) {
     const reading=border.flow.value;
     const wrapper=document.createElement(onSelectBorder?'button':'div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;wrapper.dataset.placement=link.placement;if(border.label!==undefined){wrapper.dataset.link=border.label;wrapper.dataset.lane=String(border.parallelLane??0);}
-    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',`Inspect ${border.label??`${border.a} ↔ ${border.b}`} physical flow`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
+    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',live?`${direction(border)}${reading===null?'':`, ${Math.round(Math.abs(reading))} MW`}${border.capacity?`, ${border.capacity.share} % of capacity`:''}`:`Inspect ${border.label??`${border.a} ↔ ${border.b}`} physical flow`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
     const label=document.createElement('span');label.className='flow-label';
     const value=reading===null?'No data':`${formatValue(Math.abs(reading))} MW`;
     if(border.label!==undefined){
       label.classList.add('named-flow-label');const name=document.createElement('strong');name.textContent=border.label;
       const amount=document.createElement('span');amount.className='flow-value';amount.textContent=value;label.append(name,amount);
+    }else if(live){
+      label.textContent=reading===null?'No data':`${Math.round(Math.abs(reading)).toLocaleString('en-GB')} MW`;
+      if(border.capacity){const share=document.createElement('b');share.textContent=` ${border.capacity.share}%`;share.style.color=loadColor(border.capacity.share);label.append(share);}
     }else label.textContent=value;
-    wrapper.title=`${border.label??`${border.a} ↔ ${border.b}`} · ${direction(border)} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
-    markers.push(new maplibregl.Marker({element:wrapper,anchor:'top',offset:[0,24]}).setLngLat(link.midpoint).addTo(currentMap));
+    wrapper.title=`${border.label??`${border.a} ↔ ${border.b}`} · ${direction(border)}${border.capacity?` · ${border.capacity.share}% of ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})`:''} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
+    markers.push(new maplibregl.Marker({element:wrapper,anchor:'top',offset:[shift[0],24+shift[1]]}).setLngLat(link.midpoint).addTo(currentMap));
     if(focused===border.id)wrapper.focus({preventScroll:true});
   }
   function renderContextLabels(currentMap:GLMap) {
@@ -190,8 +198,20 @@
   function flowLabelCandidate(border:Border,link:ProjectedLink,selectedPair:boolean):LabelCandidate {
     const named=border.label!==undefined;
     return {id:border.id,x:link.pixel[0],y:link.pixel[1]+(named?39:33),
-      width:named?Math.min(144,Math.max(100,border.label!.length*6+14)):80,
+      width:named?Math.min(144,Math.max(100,border.label!.length*6+14)):live?(border.capacity?88:58):80,
       height:named?32:20,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
+  }
+  // A live flow figure that would land on a zone tag or another figure moves to
+  // a free spot beside its arrow before it is given up.
+  function placeAround(candidates:LabelCandidate[],width:number,height:number,occupied:LabelCandidate[]) {
+    const chosen:LabelCandidate[]=[];
+    for(const item of [...candidates].sort((a,b)=>b.priority-a.priority)) {
+      for(const [dx,dy] of [[0,0],[0,-66],[52,-33],[-52,-33],[0,20],[0,-86],[76,-33],[-76,-33],[52,0],[-52,0]]) {
+        const moved={...item,x:item.x+dx,y:item.y+dy};
+        if(selectLabels([moved],width,height,1,[...occupied,...chosen]).length){chosen.push(moved);break;}
+      }
+    }
+    return chosen;
   }
   function renderMarkers(currentMap:GLMap,view:View) {
     const {data,active,withPrice,withFlow,activeSeries}=view;
@@ -225,12 +245,12 @@
         const side = zone.id === 'SE_1' || zone.id === 'SE3' ? 1 : -1;
         const x = point.x + side * 66;
         zoneCandidates.push({id:zone.id, x: x < 56 || x > width-56 ? point.x : x,
-          y:point.y, width:108,height:28,priority:zone.id===active?1e6:5e5});
+          y:point.y, width:live?66:108,height:28,priority:zone.id===active?1e6:5e5});
         continue;
       }
       const bounds=zoneById.get(zone.id)?.bounds;
       const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
-      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-(live?15:21),width:live?108:100,height:live?28:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
+      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-(live?15:21),width:live?66:100,height:live?28:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
       // Prefer the existing representative anchor. If its price tag would
       // obscure an adjacent compact glyph, nudge the tag locally rather than
       // moving the geographic flow. Never force a zone label off the view.
@@ -249,7 +269,7 @@
     if(selectedLink){const link=projected.get(selectedLink.id);
       if(link)reserved=selectLabels([flowLabelCandidate(selectedLink,link,true)],width,height,1);
     }
-    const visibleZones=dense?selectLabels(zoneCandidates,width,height,Math.min(currentMap.getZoom()<4.5?(live?20:8):(live?40:18),count),reserved):zoneCandidates;
+    const visibleZones=dense?selectLabels(zoneCandidates,width,height,live?zoneCandidates.length:Math.min(currentMap.getZoom()<4.5?8:18,count),reserved):zoneCandidates;
     for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone){const point=currentMap.project([zone.longitude,zone.latitude]);
       createZoneMarker(currentMap,zone,active,withPrice,focused,[marker.x-point.x,marker.y+(live?15:21)-point.y]);}}
     if(!withFlow)return;
@@ -260,9 +280,10 @@
       const candidate=flowLabelCandidate(border,link,selectedPair);if(border.id===focusedFlow&&border.id!==activeSeries)candidate.priority+=900000;
       borderCandidates.push(candidate);
     }
-    const visibleFlows=dense?selectLabels(borderCandidates,width,height,Math.min(currentMap.getZoom()<4.5?5:12,count),visibleZones):borderCandidates;
+    const visibleFlows=live?placeAround(borderCandidates,width,height,visibleZones)
+      :dense?selectLabels(borderCandidates,width,height,Math.min(currentMap.getZoom()<4.5?5:12,count),visibleZones):borderCandidates;
     const byBorder=new Map((data?.borders??[]).map(border=>[border.id,border]));
-    for(const marker of visibleFlows) {const border=byBorder.get(marker.id),link=projected.get(marker.id);if(border&&link)createFlowMarker(currentMap,border,link,activeSeries,focusedFlow);}
+    for(const marker of visibleFlows) {const border=byBorder.get(marker.id),link=projected.get(marker.id);if(border&&link){const base=flowLabelCandidate(border,link,false);createFlowMarker(currentMap,border,link,activeSeries,focusedFlow,[marker.x-base.x,marker.y-base.y]);}}
   }
   function updateMap(data: MapSnapshot | null, active: string, withPrice: boolean, withFlow: boolean,activeSeries?:string) {
     const currentMap=map;if(!currentMap)return;
@@ -270,7 +291,7 @@
     const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
     for(const feature of zones.features) {
       const zone=byId.get(feature.properties.internalId!);
-      currentMap.setFeatureState({source:'zones',id:feature.id!},{color:withPrice?priceColor(zone?.price?.value):'#233240',selected:feature.properties.internalId===active});
+      currentMap.setFeatureState({source:'zones',id:feature.id!},{color:withPrice?colorFor(zone?.price?.value):'#233240',selected:feature.properties.internalId===active});
     }
     const activeZone=byId.get(active);
     if(active!==previousActive&&activeZone) {
@@ -285,10 +306,10 @@
       const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
       const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading,border.parallelLane);if(!link)continue;
       const selectedPair=activeSeries!==undefined?border.id===activeSeries:border.a===active||border.b===active;
-      const opacity=dense&&!selectedPair?0.53:1;
-      const color=reading===null?'#91a5b7':reading===0?'#a7b6c4':border.id===activeSeries?'#f3e1a3':'#6ff0dc';
+      const opacity=dense&&!selectedPair&&!live?0.53:1;
+      const color=reading===null?'#91a5b7':reading===0?'#a7b6c4':border.id===activeSeries?'#f3e1a3':live?'#ffffff':'#6ff0dc';
       if(link.kind!=='zero')links.features.push({type:'Feature',properties:{id:border.id,width:flowWidth(reading),color,opacity,missing:link.kind==='missing'},geometry:{type:'LineString',coordinates:link.path}});
-      if(link.kind!=='missing')arrows.features.push({type:'Feature',properties:{id:border.id,kind:link.kind,rotation:link.bearing,opacity:selectedPair?1:0.76,priority:border.id===activeSeries?2_000_000:selectedPair?1_000_000:Math.abs(reading??0)},geometry:{type:'Point',coordinates:link.head}});
+      if(link.kind!=='missing')arrows.features.push({type:'Feature',properties:{id:border.id,kind:link.kind,rotation:link.bearing,opacity:selectedPair||live?1:0.76,priority:border.id===activeSeries?2_000_000:selectedPair?1_000_000:Math.abs(reading??0)},geometry:{type:'Point',coordinates:link.head}});
     }
     (currentMap.getSource('flows') as GeoJSONSource).setData(links);
     (currentMap.getSource('flow-arrows') as GeoJSONSource).setData(arrows);
@@ -300,7 +321,7 @@
     const canvas=document.createElement('canvas');canvas.width=20;canvas.height=20;
     const ctx=canvas.getContext('2d');if(!ctx)return;
     ctx.beginPath();ctx.moveTo(3,3);ctx.lineTo(17,10);ctx.lineTo(3,17);ctx.lineTo(6,10);ctx.closePath();
-    ctx.fillStyle='#b3fff2';ctx.strokeStyle='#061421';ctx.lineWidth=2;ctx.stroke();ctx.fill();
+    ctx.fillStyle=live?'#ffffff':'#b3fff2';ctx.strokeStyle='#061421';ctx.lineWidth=2;ctx.stroke();ctx.fill();
     currentMap.addImage('direction-arrow',ctx.getImageData(0,0,20,20));
   }
   // Select an unambiguous nearby rendered path, not an arbitrary link at
@@ -323,7 +344,8 @@
     }
     window.addEventListener('storage',onPreference);
     try {
-      map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, maxBounds: [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
+      map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, // The full-window live map is wider, so it needs wider bounds to fit all of Europe.
+        maxBounds: live ? [[-75, 20], [95, 80]] : [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
       // Keep keyboard pan/zoom accessible, but lock orientation so physical arrow bearings remain valid.
       map.keyboard.disableRotation();
