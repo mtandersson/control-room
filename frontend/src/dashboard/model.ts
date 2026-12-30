@@ -13,7 +13,8 @@ export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
 const nordicZone = 'Europe/Stockholm';
 // Persisted physical flow is stored in integer thousandths of MW. Never
 // round a nonzero native observation to the zero-flow label.
-const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 3 });
+// Zero has no sign, also when it is reported as -0 or rounds to it.
+const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 3, signDisplay: 'negative' });
 const days = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, dateStyle:'medium'});
 const chartDays = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, day:'numeric', month:'short'});
 const times = new Intl.DateTimeFormat('en-GB', {
@@ -104,4 +105,20 @@ export function stepPoints(readings: Reading[]): [number, number | null][] {
     previousEnd = end;
   }
   return points;
+}
+/** Readings in time order with every uncovered stretch of the range as one row
+ * without a value, so that missing prices are stated rather than left out. */
+export function withGaps(readings: Reading[], from: string, to: string): Reading[] {
+  const rows: Reading[] = [];
+  let covered = Date.parse(from);
+  const gap = (end: number) => {
+    if (covered < end) rows.push({ start: iso(covered), end: iso(end), value: null, unit: readings[0]?.unit ?? '', source: '', quality: 'missing' });
+  };
+  for (const row of [...readings].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))) {
+    gap(Date.parse(row.start));
+    rows.push(row);
+    covered = Math.max(covered, Date.parse(row.end));
+  }
+  gap(Date.parse(to));
+  return rows;
 }

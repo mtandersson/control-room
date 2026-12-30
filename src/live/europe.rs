@@ -740,6 +740,7 @@ impl Europe {
         let mut used: Vec<(&str, &str)> = Vec::new();
         let mut series = Vec::new();
         let mut flow_series = Vec::new();
+        let mut series_source = None;
         let zones = self
             .catalog
             .zones
@@ -773,6 +774,7 @@ impl Europe {
                     used.extend(gb.used);
                     if selected == Some("GB") {
                         series = gb.series.into_iter().filter(around).collect();
+                        series_source = gb.series_source;
                     }
                 }
                 Some(ZoneView {
@@ -921,6 +923,7 @@ impl Europe {
             zones,
             borders,
             series_zone: selected.map(str::to_owned),
+            series_source,
             series,
             flow_series,
             sources,
@@ -956,6 +959,7 @@ struct British {
     status: &'static str,
     current: Option<Value>,
     series: Vec<Value>,
+    series_source: Option<&'static str>,
     source: Option<&'static str>,
     note: Option<String>,
     used: Vec<(&'static str, &'static str)>,
@@ -980,6 +984,7 @@ impl British {
             status: state(gb::DAY_AHEAD),
             current: None,
             series: Vec::new(),
+            series_source: None,
             source: None,
             note: None,
             used: Vec::new(),
@@ -1043,7 +1048,12 @@ impl British {
         // The fallback covers the running hour only; the chart keeps the
         // auction, with tomorrow's prices, whenever there is one.
         let auction = values(gb::DAY_AHEAD);
-        let chart = if auction.is_empty() { points } else { auction };
+        let (chart, from) = if auction.is_empty() {
+            (points, provider)
+        } else {
+            (auction, "neso")
+        };
+        british.series_source = Some(from);
         british.series = chart.into_iter().map(euro).collect();
         british.source = Some(provider);
         british.used = vec![(provider, "day-ahead-price"), ("ecb", "day-ahead-price")];
@@ -1096,6 +1106,10 @@ struct Snapshot {
     borders: Vec<BorderView>,
     /// Day-ahead prices of the zone named in the request.
     series_zone: Option<String>,
+    /// Set where the series is not the day-ahead price from ENTSO-E. It can
+    /// differ from the zone's `source`, which is that of the shown price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series_source: Option<&'static str>,
     series: Vec<Value>,
     /// Flows on every border of that zone, also those without values.
     flow_series: Vec<FlowSeries>,

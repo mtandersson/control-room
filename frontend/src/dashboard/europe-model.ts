@@ -14,6 +14,8 @@ export type EuropeSnapshot = {
   progress: { keyed: boolean; read: number; failed: number; total: number };
   zones: EuropeZone[]; borders: EuropeBorder[];
   series_zone: string|null;
+  /** Set when the series is not ENTSO-E's. */
+  series_source?: string;
   series: { start: string; end: string; value: number }[];
   /** Flows on each border of `series_zone`. */
   flow_series: FlowSeries[];
