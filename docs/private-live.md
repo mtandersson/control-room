@@ -6,6 +6,20 @@ Real values for the person running the instance. Off by default, never public.
 CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
 ```
 
+## Settings in `.env`
+
+When run directly, the server reads `.env` from its working directory. Copy
+[`.env.example`](../.env.example) to `.env` and fill in what you need. Variables
+already set in the shell win. `.env` is ignored by git and left out of the
+container build.
+
+A container does not see the file; pass it with `--env-file .env`. Docker keeps
+quotes as part of the value, so write values without them. Leave
+`CONTROL_ROOM_BIND` out of a file passed to a container, since a loopback bind
+inside it makes the published port unreachable. When the server reads the file
+itself, `$NAME` in a value is expanded; put a value containing `$` in single
+quotes.
+
 In a container, where the server must bind `0.0.0.0`, publish the port on
 loopback only and state that you restrict access yourself:
 
