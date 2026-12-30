@@ -408,7 +408,8 @@
     }
     window.addEventListener('storage',onPreference);
     try {
-      map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, // The full-window live map is wider, so it needs wider bounds to fit all of Europe.
+      // Arrow heads and labels must not fade in again each time the hour changes.
+      map = new maplibregl.Map({ container, style, ...(live ? { fadeDuration: 0 } : {}), center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, // The full-window live map is wider, so it needs wider bounds to fit all of Europe.
         maxBounds: live ? [[-75, 20], [95, 80]] : [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
       // Keep keyboard pan/zoom accessible, but lock orientation so physical arrow bearings remain valid.
