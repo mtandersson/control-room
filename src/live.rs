@@ -10,6 +10,7 @@ mod mix;
 mod national;
 mod parse;
 mod power;
+mod reach;
 mod service;
 mod trend;
 
@@ -106,6 +107,11 @@ pub async fn router(
         .merge(power::router(power))
         .merge(mix::router(mix))
         .merge(trend::router(trend)))
+}
+
+/// How many sources have failed several times in a row and not answered since.
+pub fn failing_sources() -> usize {
+    reach::REACH.down(std::time::Instant::now())
 }
 
 /// Whether the mode is on. `remote` allows a non-loopback bind, for container

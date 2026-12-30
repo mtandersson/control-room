@@ -3,6 +3,7 @@
 //! sent with each query.
 use super::gb::Point;
 use super::national::bounds;
+use super::reach::{Failure, REACH};
 use super::service::{Post, body_of, url};
 use crate::rights::Confidential;
 use chrono::{DateTime, Days, Duration, NaiveDate, SecondsFormat, Utc};
@@ -77,16 +78,26 @@ async fn log_in(client: &Client, (username, password): &Login) -> Session {
         .post(LOGIN)
         .header(header::ACCEPT, "text/plain")
         .form(&form);
-    let Ok(response) = request.send().await else {
-        return Session::Out;
+    let host = LOGIN.split('/').nth(2).expect("a full address");
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            REACH.log(host, Err(Failure::of(&error)));
+            return Session::Out;
+        }
     };
     match response.status() {
-        StatusCode::CREATED => {}
+        StatusCode::CREATED => REACH.log(host, Ok(())),
         StatusCode::UNAUTHORIZED => {
+            // It answers, and is not asked again.
+            REACH.log(host, Ok(()));
             eprintln!("EPİAŞ rejected the user name or password. No price for Türkiye.");
             return Session::Refused;
         }
-        _ => return Session::Out,
+        status => {
+            REACH.log(host, Err(Failure::Status(status.as_u16())));
+            return Session::Out;
+        }
     }
     let text = response.text().await.unwrap_or_default();
     ticket(&text).map_or(Session::Out, |t| Session::In(Instant::now(), t))

@@ -7,7 +7,7 @@ reference interval. Beyond each horizon values are marked missing.
 
 | GET route | Response |
 |---|---|
-| /health/live and /health/ready | `{"status":"ok","mode":"demo"}` |
+| /health/live and /health/ready | `{"status":"ok","mode":"demo"}`; with the private view on, `mode` is `private-live` and `failing_sources` counts the sources that do not answer |
 | /api/v1/sources | Array of source IDs, labels and status |
 | /api/v1/zones | Array of zone IDs, labels, approximate longitude/latitude and `demo_price_available` |
 | /api/v1/borders | Array of 102 illustrative IDs and canonical zone IDs A/B |

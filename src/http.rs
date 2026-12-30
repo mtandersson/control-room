@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::basemap::Basemap;
 use crate::demo::{self, BORDERS, INTERVAL_SECONDS, MODE, Metric, Reading, SOURCE, ZONES};
+use crate::live;
 
 #[derive(Embed)]
 #[folder = "frontend/dist/"]
@@ -23,6 +24,12 @@ pub fn router() -> Router {
 }
 
 pub fn router_with_basemap(basemap: Basemap) -> Router {
+    router_for(basemap, false)
+}
+
+/// `private` says that the private live view is served beside these routes.
+pub fn router_for(basemap: Basemap, private: bool) -> Router {
+    let health = move || health(private);
     Router::new()
         .route("/health/live", get(health))
         .route("/health/ready", get(health))
@@ -35,8 +42,14 @@ pub fn router_with_basemap(basemap: Basemap) -> Router {
         .fallback(static_asset)
 }
 
-async fn health() -> Json<Value> {
-    Json(json!({ "status": "ok", "mode": MODE }))
+/// Always a success while the server runs: restarting it does not help against a
+/// source that is down.
+async fn health(private: bool) -> Json<Value> {
+    Json(if private {
+        json!({ "status": "ok", "mode": "private-live", "failing_sources": live::failing_sources() })
+    } else {
+        json!({ "status": "ok", "mode": MODE })
+    })
 }
 
 async fn sources() -> Json<Value> {

@@ -305,3 +305,16 @@ async fn embedded_assets_are_compressed_and_cacheable() {
         assert!(body.is_empty());
     }
 }
+
+#[tokio::test]
+async fn health_says_which_mode_the_server_is_in() {
+    let basemap = control_room::basemap::Basemap::unavailable();
+    let app = control_room::http::router_for(basemap, true);
+    let request = Request::get("/health/ready").body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1000).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["mode"], "private-live");
+    assert_eq!(body["failing_sources"], 0);
+}
