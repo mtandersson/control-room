@@ -22,9 +22,11 @@ earlier hour shows the price and the measured flows that cover it, from the
 Europe series only; a missing value stays missing. The energy balance, production
 and frequency are shown for the present only.
 
-Selecting a zone opens a panel with today's prices, its connections and net
-import, its energy balance, production by type and, for zones in a synchronous
-area that is read, the grid frequency.
+Selecting a zone opens a panel with prices for today or, once the auction has
+published them, tomorrow, also as a table where missing intervals are stated.
+It also shows the zone's connections and net import, its energy balance,
+production by type and, for zones in a synchronous area that is read, the grid
+frequency.
 Selecting a flow shows which measure its share is based on. Areas, Links and
 History hold the rest; Sources is linked from the legend.
 
@@ -98,7 +100,9 @@ still come from the Grid API. In a container, pass it through with `-e ENTSOE`.
 
 Capacity is one measure per connection, shown with its name: JAO's flow-based
 maximum exchange (Nordic or Core region) where it exists, otherwise ENTSO-E's
-day-ahead NTC. The two are not comparable, and some connections have neither.
+day-ahead NTC. The connections EE–LV, LT–LV, LT–PL and GB–NO2 have neither;
+there, with `ENTSOE`, it is the capacity offered to the day-ahead auction. The
+measures are not comparable, and some connections have none.
 Great Britain, Türkiye, Ukraine, Moldova and Bosnia and Herzegovina have no
 day-ahead price in either source, and Cyprus has one only with `ENTSOE`.
 Forward-filled ENTSO-E points are shown as reported.

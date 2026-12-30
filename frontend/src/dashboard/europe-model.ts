@@ -3,7 +3,7 @@ import type { FlowSeries } from './balance';
 import { liveZone } from './live-model.ts';
 import { capacityOf } from './price-scale.ts';
 
-export type CapacityKind = 'nordic'|'core'|'ntc';
+export type CapacityKind = 'nordic'|'core'|'ntc'|'offered';
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
 export type EuropeBorder = { a: string; b: string; flow: { at: string; mw: number; source?: string }|null; flow_status: string; capacity_kind: CapacityKind|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type EuropeZone = { id: string; label: string; longitude: number; latitude: number; status: 'ok'|'stale'|'pending'|'unavailable'|'none'; price: { start: string; end: string; value: number }|null; source?: string; note?: string };
@@ -21,7 +21,7 @@ export type EuropeSnapshot = {
   flow_series: FlowSeries[];
   sources: { attribution: string; terms: string; source: string }[];
 };
-export const capacityName: Record<CapacityKind, string> = { nordic: 'Flow-based max, Nordic', core: 'Flow-based max, Core', ntc: 'Day-ahead NTC' };
+export const capacityName: Record<CapacityKind, string> = { nordic: 'Flow-based max, Nordic', core: 'Flow-based max, Core', ntc: 'Day-ahead NTC', offered: 'Offered day-ahead' };
 
 /** Set when the newest capacity is older than the running hour. */
 export function outdatedCapacity(border: EuropeBorder, generatedAt: string): string|null {
