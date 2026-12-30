@@ -6,6 +6,7 @@ mod entsoe;
 mod europe;
 mod gb;
 mod mix;
+mod national;
 mod parse;
 mod power;
 mod service;

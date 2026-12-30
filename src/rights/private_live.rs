@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 30] = [
+static GRANTS: [ReviewedGrant; 34] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -86,6 +86,38 @@ static GRANTS: [ReviewedGrant; 30] = [
         "Source: Eurostat, net electricity generation by type of fuel (nrg_cb_pem).",
         "https://ec.europa.eu/eurostat/web/main/help/copyright-notice",
         "https://ec.europa.eu/eurostat/databrowser/product/view/nrg_cb_pem",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "rebase-litgrid",
+        "transfer-capacity",
+        "Source: Litgrid, CC BY 4.0, via Rebase Grid API.",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://www.litgrid.eu/atviri-duomenys",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "opem",
+        "day-ahead-price",
+        "OPEM day-ahead market results (Moldova). No published reuse terms; private use only.",
+        "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+        "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "nbu",
+        "day-ahead-price",
+        "UAH converted to EUR with the National Bank of Ukraine official rate.",
+        "https://bank.gov.ua/en/open-data/api-dev",
+        "https://bank.gov.ua/en/markets/exchangerates",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "bnm",
+        "day-ahead-price",
+        "MDL converted to EUR with the National Bank of Moldova official rate.",
+        "https://www.bnm.md/en/content/terms-use",
+        "https://www.bnm.md/en/official_exchange_rates",
     ),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,

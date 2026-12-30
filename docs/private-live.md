@@ -96,19 +96,26 @@ the Rebase Grid API when ENTSO-E fails or has nothing. It also adds a price for
 Cyprus, and NTC on connections that have no capacity measure otherwise. Flows
 are the two directions netted, only where both are reported, and can differ
 from the Grid API's series for the same connection. JAO's flow-based values
-still come from the Grid API. In a container, pass it through with `-e ENTSOE`.
+still come from the Grid API. Austria's flows with Germany are read under
+Germany's country code, where ENTSO-E files them; without `ENTSOE` that
+connection trails by days and is left out. In a container, pass it through with `-e ENTSOE`.
 
 Capacity is one measure per connection, shown with its name: JAO's flow-based
 maximum exchange (Nordic or Core region) where it exists, otherwise ENTSO-E's
-day-ahead NTC. The connections EE–LV, LT–LV, LT–PL and GB–NO2 have neither;
-there, with `ENTSOE`, it is the capacity offered to the day-ahead auction. The
-measures are not comparable, and some connections have none.
-Great Britain, Türkiye, Ukraine, Moldova and Bosnia and Herzegovina have no
-day-ahead price in either source, and Cyprus has one only with `ENTSOE`.
+day-ahead NTC; for LT–LV and LT–PL, Litgrid's (CC BY 4.0) through the Grid API.
+The connections EE–LV and GB–NO2 have neither; there, with `ENTSOE`, it is the
+capacity offered to the day-ahead auction. The measures are not comparable.
+PL–UA has none, and without `ENTSOE` more are missing.
+Türkiye and Bosnia and Herzegovina have no day-ahead price in any source read
+here, and Cyprus and Ukraine have one only with `ENTSOE`. No exchange was found
+that publishes one for Bosnia and Herzegovina, and Türkiye's shows its prices only to
+registered accounts. Great Britain, Ukraine and Moldova have their own sections
+below.
 Forward-filled ENTSO-E points are shown as reported.
 
 The first read of each series after a start reaches seven days back, except
-Great Britain's flows (12 hours) and market index (24 hours).
+Great Britain's flows (12 hours), market index (24 hours) and exchange rate (the
+latest only).
 The server reads one series at a time and only while the page is open, plus
 ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
@@ -138,6 +145,22 @@ The NESO data is published under the
 [NESO Open Licence](https://www.neso.energy/data-portal/ngeso-open-licence) and
 the Elexon data under the
 [BMRS data licence](https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/).
+
+## Ukraine and Moldova
+
+Both set their day-ahead price in their own currency. It is converted to EUR
+with the country's own central bank rate, and the original price, the rate and
+its date are shown with it. The whole chart uses the same rate.
+
+| Shown | Source | Notes |
+| --- | --- | --- |
+| Ukraine, day-ahead price | ENTSO-E Transparency Platform | UAH, hourly; needs `ENTSOE`, the Grid API does not have it |
+| UAH to EUR | National Bank of Ukraine official rate | Read only with `ENTSOE` too |
+| Moldova, day-ahead price | [OPEM](https://opem.md/tranzactionare-rezultate/rezultate-pzu), one file per delivery day | MDL, hourly, local time; no key and no published reuse terms |
+| MDL to EUR | National Bank of Moldova official rate | |
+
+OPEM states a price for hours in which nothing was traded too, set by its rules.
+Those hours are left out.
 
 ## Production and frequency
 
