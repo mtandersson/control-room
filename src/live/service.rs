@@ -2,6 +2,7 @@
 use super::europe::{border, zone_id};
 use super::mix::month;
 use super::parse::{self, BORDERS, Day, Flow, Flows, Monthly};
+use super::reach::{Failure, REACH};
 use crate::rights::{
     Confidential, Credit, Operation, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, RightsKey,
     Viewer, private_live_registry,
@@ -30,6 +31,7 @@ const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// Swedish time before which tomorrow's prices are not asked for at
 /// elprisetjustnu.se, which would be in vain every five minutes.
 const PUBLISHED: NaiveTime = NaiveTime::from_hms_opt(12, 45, 0).expect("a time of day");
+const ELPRISET: &str = "www.elprisetjustnu.se";
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const ZONES: [&str; 4] = ["SE1", "SE2", "SE3", "SE4"];
 /// Market balance area codes of the same zones.
@@ -51,18 +53,37 @@ pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send +
 pub type Post = Arc<dyn Fn(Url, Vec<u8>) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
 pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
-    let mut response = request.send().await.ok()?;
-    if response.status() != reqwest::StatusCode::OK {
-        return None;
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_BODY {
-            return None;
+    async fn read(client: &Client, request: reqwest::Request) -> Result<Vec<u8>, Failure> {
+        let failure = |error| Failure::of(&error);
+        let mut response = client.execute(request).await.map_err(failure)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Failure::Status(response.status().as_u16()));
         }
-        body.extend_from_slice(&chunk);
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failure)? {
+            if body.len() + chunk.len() > MAX_BODY {
+                return Err(Failure::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
-    Some(body)
+    let (client, request) = request.build_split();
+    let request = request.ok()?;
+    let host = request.url().host_str()?.to_owned();
+    let body = read(&client, request).await;
+    REACH.log(&host, reached(&host, &body));
+    body.ok()
+}
+
+/// What a request says of its source.
+fn reached(host: &str, body: &Result<Vec<u8>, Failure>) -> Result<(), Failure> {
+    match body {
+        // A day whose prices are not out yet has no file.
+        Err(Failure::Status(404)) if host == ELPRISET => Ok(()),
+        Err(failure) => Err(*failure),
+        Ok(_) => Ok(()),
+    }
 }
 
 pub(super) fn network(
@@ -377,7 +398,7 @@ impl Service {
             }
             needed = true;
             let path = format!(
-                "https://www.elprisetjustnu.se/api/v1/prices/{}_{zone}.json",
+                "https://{ELPRISET}/api/v1/prices/{}_{zone}.json",
                 date.format("%Y/%m-%d")
             );
             if let Some(body) = (self.fetch)(url(&path, &[])).await
@@ -1365,6 +1386,41 @@ mod tests {
         let keyed = Service::new(fake(Arc::default()), store).with_fingrid();
         let shown = keyed.stored(Utc::now()).await.unwrap().fingrid;
         assert_eq!(shown.data.unwrap()[3].unwrap().mw, 123.0);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_fails_is_counted_until_the_source_answers() {
+        use axum::http::StatusCode;
+        let answers = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(move || {
+            let earlier = answers.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match earlier {
+                    0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                    _ => (StatusCode::OK, "values"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = Client::builder().no_proxy().build().unwrap();
+        for down in [0, 0, 1] {
+            assert_eq!(body_of(client.get(&address)).await, None);
+            assert_eq!(super::super::failing_sources(), down);
+        }
+        let body = body_of(client.get(&address)).await;
+        assert_eq!(body.unwrap(), b"values");
+        assert_eq!(super::super::failing_sources(), 0);
+    }
+
+    #[test]
+    fn a_day_without_prices_is_not_a_failure() {
+        let missing = Err(Failure::Status(404));
+        assert_eq!(reached(ELPRISET, &missing), Ok(()));
+        assert_eq!(reached("api.example", &missing), Err(Failure::Status(404)));
+        let down = Err(Failure::Status(503));
+        assert_eq!(reached(ELPRISET, &down), Err(Failure::Status(503)));
     }
 
     #[tokio::test]

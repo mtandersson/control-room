@@ -33,7 +33,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let bind = bind_address()?;
     let private_live = private_live(bind).await?;
-    let mut router = http::router_with_basemap(Basemap::from_environment());
+    let mut router = http::router_for(Basemap::from_environment(), private_live.is_some());
     if let Some(service) = private_live {
         router = router.merge(service);
         eprintln!("Private live view enabled: real values for the local owner only.");

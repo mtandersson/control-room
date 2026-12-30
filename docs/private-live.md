@@ -92,6 +92,13 @@ and one every two seconds. In a container, pass it through with `-e FINGRID`.
 Fingrid's day-ahead capacity datasets (24–27, 142–145) stopped updating in
 October 2024 and are not used; capacity comes from JAO.
 
+A source that fails three times in a row is named in the log with the kind of
+failure, such as `HTTP 503` or `no answer in time`, and again when it answers.
+`/health/ready` counts those that are failing in `failing_sources`. It still
+answers 200, since restarting the server does not bring a source back. An answer
+that arrives but cannot be understood is not counted there; its values are
+marked stale.
+
 ## Europe overview
 
 The private view's map and its second flow table cover Europe: day-ahead prices for 45 bidding zones, physical flows on
