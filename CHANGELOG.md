@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/mtandersson/control-room/compare/v0.2.0...v0.3.0) (2026-12-30)
+
+
+### New features
+
+* **live:** follow the system theme and open a zone panel from the map ([36d9eea](https://github.com/mtandersson/control-room/commit/36d9eeabd3e2182209f6163173d09568af733614))
+* **live:** open on a full-window map with prices, flows and capacity use ([45764a1](https://github.com/mtandersson/control-room/commit/45764a18cf40745193571ddd744855dd4bcfc44b))
+* **live:** read Europe's data from ENTSO-E with an ENTSOE token ([1d0eb19](https://github.com/mtandersson/control-room/commit/1d0eb193a3ce8aaebb5d2b55567a53828f6adfb0))
+* **live:** read production per type and grid frequency ([0dd1e68](https://github.com/mtandersson/control-room/commit/0dd1e686587f8eba83becd31a7acd8ccc0220f0a))
+* **live:** show Great Britain's price, flows and generation ([e3aa9bb](https://github.com/mtandersson/control-room/commit/e3aa9bb443c4d30af03454c6ac1a6c5dbe315f7b))
+* **map:** add hand-placed flow arrow paths for every border ([81a4a21](https://github.com/mtandersson/control-room/commit/81a4a21a31c204c444d875bfe6b87398654c9e06))
+
+
+### Performance
+
+* **http:** compress and cache the embedded frontend ([32eabfd](https://github.com/mtandersson/control-room/commit/32eabfd7981fc664948506c3b79247266f6359aa))
+
 ## [0.2.0](https://github.com/mtandersson/control-room/compare/v0.1.0...v0.2.0) (2026-12-30)
 
 
