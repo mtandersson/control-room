@@ -45,6 +45,13 @@ const europe = zone => ({
 });
 const production = zone => ({ zone, generation_status: 'ok', generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
 const frequency = { areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
+// A whole year, then a month in which only one fuel is known.
+const mix = (zone, level) => ({
+  mode: 'private-live-mix', zone, level: level ?? 'zone', levels: ['zone', 'country'], country: 'SE', status: 'ok',
+  months: [...Array.from({ length: 12 }, (_, i) => ({ month: `2024-${String(i + 1).padStart(2, '0')}`, estimated: false, gwh: { nuclear: 750, hydro: 250, wind: 0 } })),
+    { month: '2025-01', estimated: true, gwh: { nuclear: 600, hydro: 200, wind: 200 } }],
+  source: { provider: 'esett', ...credit('esett', 'Invented settlement') },
+});
 
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
@@ -53,6 +60,7 @@ const normal = {
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
   '/api/v1/live/frequency': () => ({ body: frequency }),
+  '/api/v1/live/mix': query => ({ body: mix(query.get('zone'), query.get('level')) }),
 };
 let answers = { ...normal };
 const never = () => new Promise(() => {});
@@ -180,6 +188,18 @@ try {
   await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*95 %/s.test(r.textContent))`);
   await open('/?view=history');
   await until(`/2026-01-14/.test(document.body.textContent) && /2025-11/.test(document.body.textContent)`);
+
+  // The production mix: chart and table per year and month, zone and country.
+  const mixRow = n => text(`section[aria-labelledby=mix-title] tbody tr:nth-child(${n})`);
+  await until(`document.querySelector('section[aria-labelledby=mix-title] .chart svg path')!==null`);
+  assert.match(await mixRow(1), /^2025\* e\s*60\.0 %\s*20\.0 %\s*20\.0 %\s*1\.0$/);
+  assert.match(await mixRow(2), /^2024\s*75\.0 %\s*25\.0 %\s*–\s*12\.0$/, 'zeros before the first wind power are unknown');
+  await click('section[aria-labelledby=mix-title] button', 'Months');
+  await click('section[aria-labelledby=mix-title] button', 'Energy');
+  await until(`/^2025-01 e\\s*0\\.60/.test(document.querySelector('section[aria-labelledby=mix-title] tbody tr')?.textContent.trim())`);
+  await click('section[aria-labelledby=mix-title] button', 'Country');
+  await until(`document.querySelector('#mix-title')?.textContent.endsWith('Sweden')`);
+  assert.ok(requests.includes('/api/v1/live/mix?zone=SE3&level=country'));
   await open('/?view=sources');
   await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
   await click('button', 'Open the synthetic demo');

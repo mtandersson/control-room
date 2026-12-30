@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { GROUPS, countryName, partial, perMonth, perYear, share, withoutLeadingZeros } from '../src/dashboard/mix-model.ts';
+import { DARK, LIGHT } from '../src/dashboard/theme.ts';
+
+const month = (id, gwh, estimated = false) => ({ month: id, estimated, gwh });
+const year = (y, gwh) => Array.from({ length: 12 }, (_, i) => month(`${y}-${String(i + 1).padStart(2, '0')}`, gwh));
+
+test('years sum their months and say when they are not whole', () => {
+  const [whole, part] = perYear([...year(2024, { hydro: 10, coal: 5, gas: 5 }), month('2025-01', { hydro: 30 }, true)]);
+  assert.equal(whole.total, 240);
+  assert.deepEqual(whole.groups, { hydro: 120, burned: 120 });
+  assert.equal(whole.types.coal, 60);
+  assert.equal(partial(whole), false);
+  assert.equal(partial(part), true);
+  assert.equal(part.estimated, true);
+});
+test('zeros before the first production are unknown, later ones are real', () => {
+  const months = withoutLeadingZeros([month('2010-12', { hydro: 5, wind: 0 }), month('2011-01', { hydro: 5, wind: 2 }), month('2011-02', { hydro: 5, wind: 0 })]);
+  assert.deepEqual(months.map(m => m.gwh.wind), [undefined, 2, 0]);
+  assert.deepEqual(withoutLeadingZeros([month('2008-01', { wind: 0 }), month('2008-02', { wind: 1 })]).map(m => m.month), ['2008-02']);
+});
+test('a type nobody has grouped still counts', () => {
+  const [p] = perMonth([month('2025-01', { hydro: 1, fusion: 3 })], null);
+  assert.equal(p.groups.other, 3);
+  assert.equal(p.total, 4);
+  assert.equal(partial(p), false);
+});
+test('months are the newest 24 or one year', () => {
+  const months = [2022, 2023, 2024].flatMap(y => year(y, { hydro: 1 }));
+  assert.equal(perMonth(months, null)[0].id, '2023-01');
+  assert.equal(perMonth(months, '2022').at(-1).id, '2022-12');
+});
+test('a figure for only some of the months is marked', () => {
+  const [p] = perYear([month('2024-01', { coal: 1, hydro: 1 }), month('2024-02', { thermal: 1, hydro: 1 })]);
+  assert.deepEqual([...p.short].sort(), ['coal', 'thermal']);
+});
+test('years and months without figures keep their place', () => {
+  const months = [month('2015-12', { hydro: 1 }), month('2017-02', { hydro: 1 })];
+  assert.deepEqual(perYear(months).map(p => [p.id, p.months, p.groups.hydro]), [['2015', 1, 1], ['2016', 0, undefined], ['2017', 1, 1]]);
+  assert.equal(perMonth(months, null).length, 15);
+  assert.equal(perMonth(months, null)[1].id, '2016-01');
+  assert.deepEqual(perMonth(months, '2016'), []);
+});
+test('a missing type has no share', () => {
+  assert.equal(share(undefined, 10), null);
+  assert.equal(share(1, 0), null);
+  assert.equal(share(5, 20), 25);
+});
+test('every group has a colour in both themes, and countries a name', () => {
+  for (const { id } of GROUPS) assert.ok(DARK.mix[id] && LIGHT.mix[id]);
+  assert.equal(countryName('EL'), 'Greece');
+  assert.equal(countryName('UK'), 'United Kingdom');
+  assert.equal(countryName('SE'), 'Sweden');
+});
