@@ -3,6 +3,7 @@
 //! or their client.
 //! See `docs/private-live.md`.
 mod entsoe;
+mod epias;
 mod europe;
 mod gb;
 mod mix;
@@ -12,6 +13,7 @@ mod power;
 mod service;
 mod trend;
 
+pub use epias::Login;
 pub use service::{Fetch, Post, Service};
 
 use crate::rights::Confidential;
@@ -27,6 +29,10 @@ pub const FINGRID_KEY: &str = "FINGRID";
 /// Optional ENTSO-E Transparency Platform token. Without it the Europe view
 /// reads ENTSO-E data through the Rebase Grid API only.
 pub const ENTSOE_KEY: &str = "ENTSOE";
+/// Optional account on EPİAŞ' transparency platform, both or neither. Without
+/// it Türkiye has no price.
+pub const EPIAS_USERNAME: &str = "EPIAS_USERNAME";
+pub const EPIAS_PASSWORD: &str = "EPIAS_PASSWORD";
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -43,11 +49,12 @@ pub async fn router(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
+    epias: Option<Login>,
 ) -> Result<axum::Router, reqwest::Error> {
     let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
     let entsoe = entsoe_key.is_some();
     // One shared client; each key still goes to its own origin only.
-    let (fetch, post) = service::network(grid_key, fingrid_key, entsoe_key)?;
+    let (fetch, post, epias) = service::network(grid_key, fingrid_key, entsoe_key, epias)?;
     let mut se = Service::new(fetch.clone());
     if fingrid {
         se = se.with_fingrid();
@@ -55,6 +62,9 @@ pub async fn router(
     let mut europe = europe::Europe::new(fetch.clone(), keyed);
     if entsoe {
         europe = europe.with_entsoe();
+    }
+    if let Some(post) = epias {
+        europe = europe.with_epias(post);
     }
     let europe = europe.with_local_cache().await;
     let mix = mix::Mix::new(fetch.clone()).with_local_cache().await;

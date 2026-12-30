@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 34] = [
+static GRANTS: [ReviewedGrant; 35] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -102,6 +102,14 @@ static GRANTS: [ReviewedGrant; 34] = [
         "Source: OPEM, day-ahead market results (Moldova). Non-commercial, internal use only; not for republication.",
         "https://opem.md/tranzactionare-produse/6",
         "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "epias",
+        "day-ahead-price",
+        "Source: EPİAŞ Transparency Platform, day-ahead market clearing price (Türkiye). Private use; not for republication.",
+        "https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html",
+        "https://seffaflik.epias.com.tr/",
     ),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
@@ -147,7 +155,7 @@ static GRANTS: [ReviewedGrant; 34] = [
         PRIVATE_LIVE_EUROPE_SCOPE,
         "ecb",
         "day-ahead-price",
-        "GBP converted to EUR with the European Central Bank reference rate.",
+        "GBP and TRY converted to EUR with the European Central Bank reference rate.",
         "https://www.ecb.europa.eu/services/disclaimer/html/index.en.html",
         "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
     ),

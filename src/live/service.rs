@@ -45,7 +45,7 @@ pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send +
 /// many-series read needs it.
 pub type Post = Arc<dyn Fn(Url, Vec<u8>) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
-async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
+pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
     let mut response = request.send().await.ok()?;
     if response.status() != reqwest::StatusCode::OK {
         return None;
@@ -64,13 +64,15 @@ pub(super) fn network(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
-) -> Result<(Fetch, Post), reqwest::Error> {
+    epias: Option<super::epias::Login>,
+) -> Result<(Fetch, Post, Option<Post>), reqwest::Error> {
     let client = Client::builder()
         .https_only(true)
         .redirect(Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("control-room")
         .build()?;
+    let epias = epias.map(|login| super::epias::post(client.clone(), login));
     let key = grid_key.map(Arc::new);
     let fingrid_key = fingrid_key.map(Arc::new);
     let entsoe_key = entsoe_key.map(Arc::new);
@@ -102,7 +104,7 @@ pub(super) fn network(
         }
         Box::pin(body_of(request))
     });
-    Ok((fetch, post))
+    Ok((fetch, post, epias))
 }
 
 /// Last good value of one source. A failed refresh keeps it, marked stale.

@@ -1,14 +1,16 @@
 //! Europe-wide day-ahead prices, physical flows and transfer capacity from the
 //! Rebase Grid API and, with a token, directly from ENTSO-E, which is then
-//! read first. Great Britain's comes from its own sources (`gb`), and Ukraine
-//! and Moldova have prices in their own currency (`national`).
+//! read first. Great Britain's comes from its own sources (`gb`), and Ukraine,
+//! Moldova and Türkiye have prices in their own currency (`national`).
 //! Series are read one at a time, paced to the APIs' limits, so
 //! the cache fills progressively. Each series is kept in the private SQLite
 //! cache, and collection stops when nobody has asked for the view for a while.
 use super::entsoe;
 use super::gb;
 use super::national::{self, National};
-use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
+use super::service::{
+    Fetch, Post, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url,
+};
 use crate::demo::ZONES as PLACES;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
 use axum::{
@@ -188,8 +190,8 @@ enum Direct {
 }
 
 /// `entsoe` adds what only a token can read: zones the Grid API lacks, and
-/// NTC on connections it has no capacity measure for.
-fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
+/// NTC on connections it has no capacity measure for. `epias` adds Türkiye.
+fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
     let spec = |group, entity: &str, name: String, provider, unit, direct| Spec {
         id: SeriesId {
             entity: entity.to_owned(),
@@ -230,10 +232,7 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
     ] {
         specs.push(spec(Group::Price, "GB", name.into(), provider, unit, None));
     }
-    for own in national::ZONES
-        .iter()
-        .filter(|n| entsoe || !n.needs_entsoe())
-    {
+    for own in national::ZONES.iter().filter(|n| n.readable(entsoe, epias)) {
         let direct = own
             .needs_entsoe()
             .then(|| Direct::Price(eic(own.zone), own.currency));
@@ -452,6 +451,8 @@ pub struct Europe {
     fetch: Fetch,
     keyed: bool,
     entsoe: bool,
+    /// Asks EPİAŞ, logged in; Türkiye has no price without it.
+    epias: Option<Post>,
     catalog: Catalog,
     specs: Vec<Spec>,
     /// When the Grid API may be asked next.
@@ -473,6 +474,7 @@ fn rights_provider(provider: &str, direct: bool) -> &'static str {
         ("opem", _) => "opem",
         ("nbu", _) => "nbu",
         ("bnm", _) => "bnm",
+        ("epias", _) => "epias",
         (_, true) => "entsoe",
         (_, false) => "rebase-entsoe",
     }
@@ -482,11 +484,12 @@ impl Europe {
     /// `keyed` says that `fetch` authenticates to the Grid API.
     pub fn new(fetch: Fetch, keyed: bool) -> Self {
         let catalog = catalog();
-        let specs = specs(&catalog, false);
+        let specs = specs(&catalog, false, false);
         Self {
             fetch,
             keyed,
             entsoe: false,
+            epias: None,
             catalog,
             specs,
             grid_slot: Mutex::default(),
@@ -499,7 +502,14 @@ impl Europe {
     /// authenticate to the Transparency Platform.
     pub fn with_entsoe(mut self) -> Self {
         self.entsoe = true;
-        self.specs = specs(&self.catalog, true);
+        self.specs = specs(&self.catalog, true, self.epias.is_some());
+        self
+    }
+
+    /// Read Türkiye's price. `post` must log in to EPİAŞ.
+    pub fn with_epias(mut self, post: Post) -> Self {
+        self.epias = Some(post);
+        self.specs = specs(&self.catalog, self.entsoe, true);
         self
     }
 
@@ -584,9 +594,9 @@ impl Europe {
         let own = match spec.id.name.as_str() {
             gb::DAY_AHEAD => Some(gb::day_ahead(&self.fetch).await),
             gb::INDEX => Some(gb::market_index(&self.fetch, now).await),
-            gb::RATE => Some(gb::rate(&self.fetch, now).await),
+            gb::RATE => Some(gb::rate(&self.fetch, "GBP", now).await),
             gb::FLOW => Some(gb::flow(&self.fetch, &spec.id.entity, now).await),
-            name => national::read(&self.fetch, name, back, now).await,
+            name => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
         };
         if let Some(points) = own {
             let value = |(start, end, value)| Value { start, end, value };
@@ -846,7 +856,7 @@ impl Europe {
                     "GB" => Some(OwnPrice::british(cache, now)),
                     id => national::ZONES
                         .iter()
-                        .find(|n| n.zone == id && (self.entsoe || !n.needs_entsoe()))
+                        .find(|n| n.zone == id && n.readable(self.entsoe, self.epias.is_some()))
                         .map(|n| OwnPrice::national(n, cache, now)),
                 };
                 let (mut status, mut current) = (price.map_or("none", status), current);
@@ -1358,9 +1368,11 @@ mod tests {
                 assert!(catalog.zones.iter().any(|z| &z.id == end), "{end}");
             }
         }
-        let ids: std::collections::BTreeSet<_> =
-            specs(&catalog, true).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids.len(), specs(&catalog, true).len());
+        let ids: std::collections::BTreeSet<_> = specs(&catalog, true, true)
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids.len(), specs(&catalog, true, true).len());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1450,6 +1462,30 @@ mod tests {
         let sources = body["sources"].to_string();
         assert!(sources.contains("OPEM") && sources.contains("National Bank of Moldova"));
         assert!(!sources.contains("National Bank of Ukraine"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turkiye_has_a_price_only_with_an_account() {
+        let read = async |europe: Europe| {
+            let app = router(europe);
+            request(&app, "localhost").await;
+            tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+            let (_, body) = request(&app, "localhost").await;
+            let zones = body["zones"].as_array().unwrap();
+            let zone = zones.iter().find(|z| z["id"] == "TR").unwrap().clone();
+            (zone, body["sources"].to_string())
+        };
+        let europe = || Europe::new(fake(Arc::default()), true);
+        let (zone, sources) = read(europe()).await;
+        assert_eq!(zone["status"], "none");
+        assert!(!sources.contains("EPİAŞ"));
+        let (zone, sources) = read(europe().with_epias(super::super::epias::fake())).await;
+        // 2500 TRY at 50 per euro.
+        assert_eq!(zone["price"]["value"], 50.0);
+        assert_eq!(zone["source"], "epias");
+        let note = zone["note"].as_str().unwrap();
+        assert!(note.contains("2500.00 TRY at 50.0000 TRY/€"), "{note}");
+        assert!(sources.contains("EPİAŞ"));
     }
 
     #[test]

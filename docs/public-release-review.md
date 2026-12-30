@@ -9,7 +9,7 @@ private and its grants stay restricted to the local owner.
 ## Result
 
 **Private use:** no terms were found that clearly rule out the use the live view
-makes of any source, by one person for their own information. OPEM, JAO and MAVIR
+makes of any source, by one person for their own information. OPEM, JAO, EPİAŞ and MAVIR
 are less certain than the rest, see [the end](#when-the-reviews-expire). The app is not going to be
 published (decided 30 December 2026); the rest of this page matters only if that
 changes.
@@ -34,7 +34,7 @@ unclear or conflict; treat as No until answered in writing.
 | Day-ahead price, SE1–SE4 fallback | elprisetjustnu.se | No | The [site][elpris] allows any use, but says it takes the prices from ENTSO-E; it shows no right to pass them on |
 | Day-ahead price, GB | NESO (Nord Pool N2EX) | Ask | The [dataset][n2ex] is tagged with NESO's open licence, but that [licence][neso] leaves out third-party rights NESO cannot license, and the prices are Nord Pool's |
 | Market index price, GB | Elexon `APXMIDP` | Ask | The [BMRS licence][bmrs] leaves out third-party rights in the same way, and the index comes from a power exchange |
-| GBP to EUR rate | ECB | Yes | [Free use][ecb] with source; say that the price was converted |
+| GBP and TRY to EUR rates | ECB | Yes | [Free use][ecb] with source; say that the price was converted |
 | Physical flow, Europe | ENTSO-E, direct or via Rebase | Yes, with exceptions | Article 12.1.g is on the list (CC BY 4.0). Not covered: data from Moldova and Türkiye, and from the IFA and Nemo Link interconnectors |
 | Physical flow, Sweden | Svenska kraftnät | Yes | [CC BY 4.0][svk]; not for operational or time-critical use |
 | Physical flow, FI–SE1 and FI–SE3 | Fingrid 60, 61 | Yes | [CC BY 4.0][fingrid] |
@@ -52,6 +52,7 @@ unclear or conflict; treat as No until answered in writing.
 | Frequency, continental | MAVIR via Rebase | No | MAVIR's [site terms][mavir] let news and information be quoted for information, but forbid publishing other content without permission. They do not mention data |
 | Day-ahead price, Ukraine | ENTSO-E | No | As for other ENTSO-E prices |
 | Day-ahead price, Moldova | OPEM | No | OPEM's [terms][opem] allow non-commercial, internal use with source, and forbid modifying or republishing without written consent |
+| Day-ahead price, Türkiye | EPİAŞ | No | Shown to registered accounts only, and no terms of use for the data were found on its sites |
 | UAH to EUR rate | National Bank of Ukraine | Ask | [Use with source][nbu], but changes need its approval; it is not clear whether a converted price is one |
 | MDL to EUR rate | National Bank of Moldova | Yes | [CC BY 4.0][bnm]; say that the price was converted |
 | Transfer capacity, LT–LV and LT–PL | Litgrid via Rebase | Yes | [CC BY 4.0][litgrid] |
@@ -159,7 +160,7 @@ move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in the three files. Leave the
 `*_RIGHTS_VERSION` names as they are: they are stored with each observation, and
 a new name would make unchanged values look revised.
 
-Three sources rest on narrower ground than the others in private use:
+Four sources rest on narrower ground than the others in private use:
 
 - **OPEM** allows non-commercial use, and downloads for a company's internal use.
   It forbids modifying the data without written consent. The live view shows the
@@ -168,6 +169,9 @@ Three sources rest on narrower ground than the others in private use:
 - **JAO** allows internal use but prohibits bots. For the Nordic data, Nordic RCC
   answered yes to a research team that asked about downloading it through the API
   at a modest rate. The Core data is read from Rebase, not from JAO.
+- **EPİAŞ** offers its data to registered accounts through a documented API. No
+  terms of use for the data were found; the text accepted at registration was
+  not available for this review.
 - **MAVIR**'s terms let news and information be used within the law. Other content
   may not be reproduced or published without permission. Data and private use are
   not mentioned.

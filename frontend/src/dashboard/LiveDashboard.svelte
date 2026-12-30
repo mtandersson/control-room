@@ -185,7 +185,7 @@
   const sourceNames: Record<string, string> = {
     svk: 'Svenska kraftnät', fingrid: 'Fingrid', energinet: 'Energinet',
     entsoe: 'ENTSO-E', 'rebase-entsoe': 'ENTSO-E via Rebase', elprisetjustnu: 'Elpriset just nu',
-    neso: 'Nord Pool via NESO', elexon: 'Elexon', opem: 'OPEM'
+    neso: 'Nord Pool via NESO', elexon: 'Elexon', opem: 'OPEM', epias: 'EPİAŞ'
   };
   const provider = (id: string | null) => id ? sourceNames[id] ?? id : 'Unavailable';
   const readings = (series: LiveSeries, unit: string) =>
