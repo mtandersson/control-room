@@ -4,6 +4,7 @@
 //! See `docs/private-live.md`.
 mod entsoe;
 mod europe;
+mod gb;
 mod parse;
 mod power;
 mod service;

@@ -107,6 +107,24 @@ across everything that uses it.
 Flows and capacity older than 12 hours are not shown. The list of zones and
 connections is fixed in `src/live/europe_catalog.json`.
 
+## Great Britain
+
+Great Britain left the day-ahead coupling that the other zones' prices come
+from, so it is read from its own sources. None needs a key.
+
+| Shown | Source | Notes |
+| --- | --- | --- |
+| Day-ahead price | NESO data portal, "N2EX GB Day-Ahead Price" (Nord Pool auction) | GBP, hourly, GMT |
+| Price when the auction has none for the hour | Elexon Insights market index, `APXMIDP` | GBP, half-hourly, a within-day measure; labelled as such |
+| GBP to EUR | ECB daily reference rate | The rate and its date are shown with the price |
+| Flows on the six GB borders | Elexon `FUELINST`, five minutes, summed over the border's links | The Grid API's ENTSO-E series is used if Elexon has nothing recent |
+| Generation per fuel (`/api/v1/live/production?zone=GB`) | Elexon `FUELINST` | Transmission-connected plants only, so embedded solar and wind are missing |
+
+The NESO data is published under the
+[NESO Open Licence](https://www.neso.energy/data-portal/ngeso-open-licence) and
+the Elexon data under the
+[BMRS data licence](https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/).
+
 ## Production and frequency
 
 Two routes behind the zone panel and the Areas view, both from the Rebase Grid API.

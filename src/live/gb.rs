@@ -1,0 +1,343 @@
+//! Great Britain, read from its own open sources, because it left the day-ahead
+//! coupling that the Rebase Grid series come from:
+//!
+//! - day-ahead price: Nord Pool N2EX auction as published by NESO, in GBP
+//! - fallback price: Elexon's APX market index, a within-day measure, in GBP
+//! - GBP to EUR: the European Central Bank's daily reference rate
+//! - flows and generation per fuel: Elexon Insights `FUELINST`
+//!
+//! None of them needs a key.
+use super::service::{Fetch, iso, url};
+use crate::sources::elexon::Link;
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+const ELEXON: &str = "https://data.elexon.co.uk/bmrs/api/v1";
+const NESO: &str = "https://api.neso.energy/api/3/action/datastore_search";
+/// "N2EX GB Day-Ahead Price" in NESO's data portal.
+const N2EX: &str = "4f27eea5-7038-4f73-9740-e3e4ad47c26a";
+const ECB: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
+/// A rate older than this is not used; the ECB pauses at most a few days.
+pub(super) const RATE_DAYS: i64 = 7;
+
+/// Series names in the cache. Entity is `GB`, or the border for flows.
+pub(super) const DAY_AHEAD: &str = "neso.n2ex_day_ahead";
+pub(super) const INDEX: &str = "elexon.market_index";
+pub(super) const RATE: &str = "ecb.eur_per_gbp";
+pub(super) const FLOW: &str = "elexon.fuelinst_flow";
+
+pub(super) type Point = (DateTime<Utc>, DateTime<Utc>, f64);
+
+fn ordered(points: BTreeMap<DateTime<Utc>, (DateTime<Utc>, f64)>) -> Vec<Point> {
+    points
+        .into_iter()
+        .map(|(start, (end, value))| (start, end, value))
+        .collect()
+}
+
+/// GB's links to one neighbouring zone, and whether the Grid border runs out
+/// of GB. `FUELINST` counts power into GB as positive.
+fn links(border: &str) -> Option<(&'static [Link], f64)> {
+    Some(match border {
+        "border:BE~GB" => (&[Link::Nemo], 1.0),
+        "border:DK-DK1~GB" => (&[Link::Viking], 1.0),
+        "border:FR~GB" => (&[Link::Ifa, Link::Ifa2, Link::ElecLink], 1.0),
+        "border:GB~IE" => (&[Link::EastWest, Link::Greenlink, Link::Moyle], -1.0),
+        "border:GB~NL" => (&[Link::BritNed], -1.0),
+        "border:GB~NO-NO2" => (&[Link::NorthSeaLink], -1.0),
+        _ => return None,
+    })
+}
+
+#[derive(Deserialize)]
+struct Fuel {
+    #[serde(rename = "publishTime")]
+    published: DateTime<Utc>,
+    #[serde(rename = "startTime")]
+    start: DateTime<Utc>,
+    #[serde(rename = "fuelType")]
+    kind: String,
+    generation: f64,
+}
+
+/// Five-minute rows, the latest publication of each winning.
+async fn fuelinst(
+    fetch: &Fetch,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    only: &[Link],
+) -> Option<BTreeMap<(String, DateTime<Utc>), f64>> {
+    #[derive(Deserialize)]
+    struct Page {
+        data: Vec<Fuel>,
+    }
+    let (from, to) = (iso(from), iso(to));
+    let mut query = vec![
+        ("publishDateTimeFrom", from.as_str()),
+        ("publishDateTimeTo", to.as_str()),
+    ];
+    query.extend(only.iter().map(|link| ("fuelType", link.code())));
+    let body = fetch(url(&format!("{ELEXON}/datasets/FUELINST"), &query)).await?;
+    let mut page: Page = serde_json::from_slice(&body).ok()?;
+    page.data.sort_by_key(|row| row.published);
+    Some(
+        page.data
+            .into_iter()
+            .map(|row| ((row.kind, row.start), row.generation))
+            .collect(),
+    )
+}
+
+/// Net flow over all links of a border. An interval missing any link is left
+/// out rather than shown as a smaller flow.
+pub(super) async fn flow(fetch: &Fetch, border: &str, now: DateTime<Utc>) -> Option<Vec<Point>> {
+    let (links, sign) = links(border)?;
+    let rows = fuelinst(fetch, now - Duration::hours(12), now, links).await?;
+    let mut sums: BTreeMap<DateTime<Utc>, (usize, f64)> = BTreeMap::new();
+    for ((kind, start), value) in rows {
+        if links.iter().any(|link| link.code() == kind) {
+            let sum = sums.entry(start).or_default();
+            sum.0 += 1;
+            sum.1 += value;
+        }
+    }
+    Some(
+        sums.into_iter()
+            .filter(|(_, (count, _))| *count == links.len())
+            .map(|(start, (_, value))| (start, start + Duration::minutes(5), sign * value))
+            .collect(),
+    )
+}
+
+/// Generation per fuel in MW, without the interconnectors. Only plants on the
+/// transmission grid are counted.
+pub(super) async fn generation(
+    fetch: &Fetch,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Option<BTreeMap<String, Vec<Point>>> {
+    let mut kinds: BTreeMap<String, Vec<Point>> = BTreeMap::new();
+    for ((code, start), value) in fuelinst(fetch, from, to, &[]).await? {
+        let kind = match code.as_str() {
+            "BIOMASS" => "biomass",
+            "CCGT" => "fossil_gas_ccgt",
+            "OCGT" => "fossil_gas_ocgt",
+            "COAL" => "fossil_hard_coal",
+            "OIL" => "fossil_oil",
+            "NUCLEAR" => "nuclear",
+            "NPSHYD" => "hydro_run_of_river",
+            "PS" => "hydro_pumped_storage",
+            "WIND" => "wind",
+            "OTHER" => "other",
+            _ => continue,
+        };
+        kinds.entry(kind.to_owned()).or_default().push((
+            start,
+            start + Duration::minutes(5),
+            value,
+        ));
+    }
+    Some(kinds)
+}
+
+/// The N2EX day-ahead auction, hourly in GMT, GBP/MWh.
+pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
+    #[derive(Deserialize)]
+    struct Reply {
+        success: bool,
+        result: Records,
+    }
+    #[derive(Deserialize)]
+    struct Records {
+        records: Vec<Record>,
+    }
+    #[derive(Deserialize)]
+    struct Record {
+        #[serde(rename = "Date")]
+        date: NaiveDate,
+        #[serde(rename = "Delivery Period")]
+        period: String,
+        #[serde(rename = "Price")]
+        price: Option<serde_json::Value>,
+    }
+    let body = fetch(url(
+        NESO,
+        &[
+            ("resource_id", N2EX),
+            ("sort", "Date desc,_id desc"),
+            ("limit", "96"),
+        ],
+    ))
+    .await?;
+    let reply: Reply = serde_json::from_slice(&body).ok()?;
+    if !reply.success {
+        return None;
+    }
+    let mut points = BTreeMap::new();
+    for record in reply.result.records {
+        // No price set for the hour.
+        let Some(price) = record.price else { continue };
+        // The portal has served numeric columns both as numbers and as text.
+        let price = price
+            .as_f64()
+            .or_else(|| price.as_str().and_then(|p| p.parse().ok()))?;
+        let time = NaiveTime::parse_from_str(record.period.get(..5)?, "%H:%M").ok()?;
+        let start = record.date.and_time(time).and_utc();
+        points.insert(start, (start + Duration::hours(1), price));
+    }
+    Some(ordered(points))
+}
+
+/// Elexon's APX market index for the last day, half-hourly, GBP/MWh.
+pub(super) async fn market_index(fetch: &Fetch, now: DateTime<Utc>) -> Option<Vec<Point>> {
+    #[derive(Deserialize)]
+    struct Page {
+        data: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "startTime")]
+        start: DateTime<Utc>,
+        #[serde(rename = "dataProvider")]
+        provider: String,
+        price: f64,
+        volume: f64,
+    }
+    let body = fetch(url(
+        &format!("{ELEXON}/balancing/pricing/market-index"),
+        &[
+            ("from", &iso(now - Duration::hours(24))),
+            ("to", &iso(now)),
+            ("dataProviders", "APXMIDP"),
+        ],
+    ))
+    .await?;
+    let page: Page = serde_json::from_slice(&body).ok()?;
+    Some(ordered(
+        page.data
+            .into_iter()
+            // Zero volume means that no index was formed.
+            .filter(|row| row.provider == "APXMIDP" && row.volume > 0.0)
+            .map(|row| (row.start, (row.start + Duration::minutes(30), row.price)))
+            .collect(),
+    ))
+}
+
+/// EUR per GBP and the day the ECB set it.
+pub(super) async fn rate(fetch: &Fetch, now: DateTime<Utc>) -> Option<Vec<Point>> {
+    let body = fetch(url(ECB, &[])).await?;
+    let (date, pounds) = parse_rate(std::str::from_utf8(&body).ok()?)?;
+    let start = date.and_time(NaiveTime::MIN).and_utc();
+    (now - start < Duration::days(RATE_DAYS))
+        .then(|| vec![(start, start + Duration::days(1), 1.0 / pounds)])
+}
+
+/// The quoted rate is pounds per euro.
+fn parse_rate(xml: &str) -> Option<(NaiveDate, f64)> {
+    let after = |text: &'static str, from: &str| {
+        let rest = &from[from.find(text)? + text.len()..];
+        Some(rest[..rest.find('\'')?].to_owned())
+    };
+    let date = after("time='", xml)?.parse().ok()?;
+    let pounds: f64 = after("currency='GBP' rate='", xml)?.parse().ok()?;
+    (pounds > 0.0 && pounds.is_finite()).then_some((date, pounds))
+}
+
+/// Invented answers in the sources' own shapes.
+#[cfg(test)]
+pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
+    use serde_json::json;
+    let now = Utc::now();
+    let recent = now - Duration::seconds(30);
+    let body = match url.host_str()? {
+        "www.ecb.europa.eu" => {
+            return Some(
+                format!(
+                    "<Cube time='{}'><Cube currency='GBP' rate='0.8'/></Cube>",
+                    now.date_naive()
+                )
+                .into_bytes(),
+            );
+        }
+        "api.neso.energy" => {
+            let records: Vec<_> = (-3..=3)
+                .map(|h| {
+                    let at = now + Duration::hours(h);
+                    json!({"Date": at.date_naive(), "Delivery Period": at.format("%H:00 - ").to_string(), "Price": 80})
+                })
+                .collect();
+            json!({"success": true, "result": {"records": records}})
+        }
+        _ if url.path().ends_with("FUELINST") => {
+            let mut codes: Vec<String> = url
+                .query_pairs()
+                .filter(|(k, _)| k == "fuelType")
+                .map(|(_, v)| v.into_owned())
+                .collect();
+            if codes.is_empty() {
+                codes = vec!["WIND".into(), "INTFR".into()];
+            }
+            let data: Vec<_> = codes
+                .iter()
+                .map(|code| json!({"publishTime": now, "startTime": recent, "fuelType": code, "generation": 100}))
+                .collect();
+            json!({ "data": data })
+        }
+        _ => {
+            json!({"data": [{"startTime": recent, "dataProvider": "APXMIDP", "price": 50, "volume": 1}]})
+        }
+    };
+    serde_json::to_vec(&body).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn serve(body: serde_json::Value) -> Fetch {
+        Arc::new(move |_| {
+            let bytes = serde_json::to_vec(&body).unwrap();
+            Box::pin(async move { Some(bytes) })
+        })
+    }
+
+    #[tokio::test]
+    async fn border_flow_needs_every_link_and_follows_the_grid_direction() {
+        let row = |start: &str, published: &str, kind: &str, mw: i32| json!({"publishTime": published, "startTime": start, "fuelType": kind, "generation": mw});
+        let (early, late) = ("2030-01-01T10:00:00Z", "2030-01-01T10:05:00Z");
+        let fetch = serve(json!({"data": [
+            row(early, late, "INTEW", 100),
+            row(early, early, "INTEW", 999),
+            row(early, early, "INTGRNL", -30),
+            row(early, early, "INTIRL", 10),
+            row(late, late, "INTEW", 100),
+        ]}));
+        let points = flow(&fetch, "border:GB~IE", Utc::now()).await.unwrap();
+        assert_eq!(points.len(), 1);
+        // 80 MW into GB is -80 MW on the GB → IE border.
+        assert_eq!(points[0].2, -80.0);
+        assert!(flow(&fetch, "border:DE-LU~FR", Utc::now()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn day_ahead_hours_are_read_as_gmt() {
+        let fetch = serve(json!({"success": true, "result": {"records": [
+            {"Date": "2030-07-01", "Delivery Period": "23:00 - 00:00", "Price": 90.5},
+            {"Date": "2030-07-01", "Delivery Period": "22:00 - 23:00", "Price": null},
+        ]}}));
+        let points = day_ahead(&fetch).await.unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(iso(points[0].0), "2030-07-01T23:00:00Z");
+        assert_eq!(iso(points[0].1), "2030-07-02T00:00:00Z");
+    }
+
+    #[test]
+    fn rate_is_read_from_the_ecb_document() {
+        let xml = "<Cube time='2030-01-02'><Cube currency='USD' rate='1.1'/><Cube currency='GBP' rate='0.8'/></Cube>";
+        assert_eq!(parse_rate(xml), Some(("2030-01-02".parse().unwrap(), 0.8)));
+        assert_eq!(parse_rate("<html>"), None);
+    }
+}

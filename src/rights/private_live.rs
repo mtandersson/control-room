@@ -66,7 +66,51 @@ const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/ar
 /// Production per type and grid frequency.
 pub const PRIVATE_LIVE_POWER_SCOPE: &str = "private-live|power";
 
-static GRANTS: [ReviewedGrant; 22] = [
+const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/";
+const BMRS_CREDIT: &str =
+    "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
+
+static GRANTS: [ReviewedGrant; 27] = [
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "neso",
+        "day-ahead-price",
+        "Supported by National Energy SO Open Data. Nord Pool N2EX GB day-ahead price.",
+        "https://www.neso.energy/data-portal/ngeso-open-licence",
+        "https://www.neso.energy/data-portal/day-ahead-power-exchange-prices-nordpool",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "elexon",
+        "day-ahead-price",
+        BMRS_CREDIT,
+        BMRS_TERMS,
+        "https://bmrs.elexon.co.uk/market-index-prices",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "elexon",
+        "physical-flow",
+        BMRS_CREDIT,
+        BMRS_TERMS,
+        "https://bmrs.elexon.co.uk/interconnector-flows",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "ecb",
+        "day-ahead-price",
+        "GBP converted to EUR with the European Central Bank reference rate.",
+        "https://www.ecb.europa.eu/services/disclaimer/html/index.en.html",
+        "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "elexon",
+        "generation",
+        BMRS_CREDIT,
+        BMRS_TERMS,
+        "https://bmrs.elexon.co.uk/generation-by-fuel-type",
+    ),
     grant(
         "rebase-entsoe",
         "day-ahead-price",
@@ -198,7 +242,7 @@ static GRANTS: [ReviewedGrant; 22] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-bmrs",
         "frequency",
-        "Contains BMRS data © Elexon Limited copyright and database right 2026. Via Rebase Grid API.",
+        "Contains BMRS data © Elexon Limited copyright and database right 2026–2027. Via Rebase Grid API.",
         "https://www.elexon.co.uk/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
