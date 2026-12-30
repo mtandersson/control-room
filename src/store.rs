@@ -16,7 +16,12 @@ use std::{
 /// Marks a file as this application's: "CtlR".
 const APPLICATION_ID: i64 = 0x4374_6c52;
 /// In order. A released one is never edited; a change is a new file.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_initial.sql"),
+    include_str!("migrations/0002_schema_migrations.sql"),
+];
+/// The first version that keeps a list of them.
+const LISTED_FROM: i64 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -242,6 +247,7 @@ impl Store {
         let prepared = prepare(&mut connection, path, MIGRATIONS).await;
         connection.close().await?;
         prepared?;
+        eprintln!("Database schema version {}.", MIGRATIONS.len());
 
         let options = plain
             .foreign_keys(true)
@@ -481,6 +487,20 @@ async fn prepare(
     let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
     for sql in &migrations[version as usize..] {
         sqlx::raw_sql(sql).execute(&mut *tx).await?;
+    }
+    if newest >= LISTED_FROM {
+        for applied in version + 1..=newest {
+            sqlx::query(
+                "INSERT INTO schema_migrations(version,applied_s,app_version) VALUES(?,?,?)
+                 ON CONFLICT(version) DO UPDATE SET
+                 applied_s=excluded.applied_s, app_version=excluded.app_version",
+            )
+            .bind(applied)
+            .bind(Utc::now().timestamp())
+            .bind(env!("CARGO_PKG_VERSION"))
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     if sqlx::query("PRAGMA foreign_key_check")
         .fetch_optional(&mut *tx)
@@ -917,26 +937,50 @@ mod tests {
     async fn an_older_file_is_copied_and_upgraded_with_its_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        // As the first release made it, with a value.
+        prepare(&mut connection, &path, &MIGRATIONS[..1])
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
+             INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&path, private).unwrap();
+        }
         let store = Store::open(&path).await.unwrap();
+        assert_eq!(all(&store).await[0].2, [value(-60, 0, 5.0)]);
         let hour = vec![value(0, 60, 1.0)];
         store
             .save(answer(vec![(key("svk", ""), hour)]), at(0))
             .await;
+        // What was applied before the list existed has no time.
+        let listed = "SELECT version, applied_s IS NOT NULL, app_version FROM schema_migrations";
+        let rows: Vec<(i64, bool, Option<String>)> = sqlx::query_as(listed)
+            .fetch_all(&store.readers)
+            .await
+            .unwrap();
+        let own = Some(env!("CARGO_PKG_VERSION").to_owned());
+        assert_eq!(rows, [(1, false, None), (2, true, own.clone())]);
         store.writer.close().await;
         store.readers.close().await;
 
-        let connect = async || {
-            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
-                .await
-                .unwrap()
-        };
-        let mut connection = connect().await;
-        let broken = [
-            MIGRATIONS[0],
-            "ALTER TABLE series ADD COLUMN x TEXT; nonsense;",
-        ];
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let with = |last| [MIGRATIONS[0], MIGRATIONS[1], last];
+        let broken = with("ALTER TABLE series ADD COLUMN x TEXT; nonsense;");
         assert!(prepare(&mut connection, &path, &broken).await.is_err());
-        let good = [MIGRATIONS[0], "ALTER TABLE series ADD COLUMN x TEXT;"];
+        let good = with("ALTER TABLE series ADD COLUMN x TEXT;");
         prepare(&mut connection, &path, &good).await.unwrap();
         // Prepared again: nothing left to do.
         prepare(&mut connection, &path, &good).await.unwrap();
@@ -946,12 +990,18 @@ mod tests {
         .fetch_one(&mut connection)
         .await
         .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
+        let rows: Vec<(i64, bool, Option<String>)> = sqlx::query_as(listed)
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(rows[1..], [(2, true, own.clone()), (3, true, own)]);
         connection.close().await.unwrap();
 
-        // This version knows one migration, so the file is now too new for it.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(2))));
-        let copy = dir.path().join("db.sqlite.v1.bak");
+        // The file is now too new for this version.
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(3))));
+        let copy = dir.path().join("db.sqlite.v2.bak");
+        assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -961,6 +1011,23 @@ mod tests {
             }
         }
         assert_eq!(all(&Store::open(&copy).await.unwrap()).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_file_lists_every_version() {
+        let (_dir, store) = fresh().await;
+        let rows: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT version, applied_s>0 AND app_version<>'' FROM schema_migrations",
+        )
+        .fetch_all(&store.readers)
+        .await
+        .unwrap();
+        assert_eq!(rows, [(1, true), (2, true)]);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&store.readers)
+            .await
+            .unwrap();
+        assert_eq!(version, rows.len() as i64);
     }
 
     #[tokio::test]
