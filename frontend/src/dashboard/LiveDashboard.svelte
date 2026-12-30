@@ -29,7 +29,7 @@
         error = failure instanceof Error ? failure.message : 'Data unavailable.';
       }
       now = Date.now();
-      timer = setTimeout(poll, POLL_MS);
+      timer = setTimeout(poll, snapshot?.refreshing ? 2000 : POLL_MS);
     }
     poll();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -43,6 +43,7 @@
   </header>
   <div class="intro"><div><p class="eyebrow">SE1 – SE4</p><h2>Live overview<span>.</span></h2><p>Price, consumption, physical flows and transfer capacity for your own use. Sources publish with different delays, so every value shows its delivery time.</p></div></div>
   {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if snapshot?.refreshing}<p role="status">Showing cached values while sources refresh…</p>{/if}
   {#if !snapshot}
     {#if !error}<p role="status">Fetching from the sources…</p>{/if}
   {:else}

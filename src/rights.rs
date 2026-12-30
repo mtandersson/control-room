@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod confidential;
 mod neso;
 mod physical_flows;
-mod private_live;
+pub(crate) mod private_live;
 mod scope;
 pub use confidential::{Confidential, RuntimeSecretError};
 pub use neso::{

@@ -54,7 +54,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().and_then(|s| s.to_str()) {
         None if args.is_empty() => {
             let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
-            let private_live = private_live(&mode)?;
+            let private_live = private_live(&mode).await?;
             let mut application =
                 Application::build_with_basemap(&mode, Basemap::from_environment())
                     .await
@@ -80,7 +80,9 @@ fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
 }
 
 /// Owner-only real values; never combined with anonymous public history.
-fn private_live(mode: &ReadMode) -> Result<Option<live::Service>, Box<dyn std::error::Error>> {
+async fn private_live(
+    mode: &ReadMode,
+) -> Result<Option<live::Service>, Box<dyn std::error::Error>> {
     let enabled = live::enabled(
         std::env::var_os(live::OPT_IN),
         std::env::var_os(live::REMOTE_OPT_IN),
@@ -95,7 +97,11 @@ fn private_live(mode: &ReadMode) -> Result<Option<live::Service>, Box<dyn std::e
     }
     let key = Confidential::from_env(live::GRID_KEY).ok();
     let fingrid = Confidential::from_env(live::FINGRID_KEY).ok();
-    Ok(Some(live::Service::over_network(key, fingrid)?))
+    Ok(Some(
+        live::Service::over_network(key, fingrid)?
+            .with_local_cache()
+            .await,
+    ))
 }
 
 enum CollectionJob {

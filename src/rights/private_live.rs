@@ -1,5 +1,4 @@
-//! Owner-only policy for the opt-in private live view. Values are fetched into
-//! memory for the person running the instance and are never public. Every grant
+//! Owner-only policy for the opt-in private live view and its local cache. Every grant
 //! is `Restricted`, so an anonymous (public) viewer is always denied.
 use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey, Viewer};
 
@@ -108,6 +107,19 @@ static GRANTS: [ReviewedGrant; 9] = [
         "https://www.scb.se/en/services/open-data-api/",
     ),
 ];
+
+pub(crate) fn can_cache_live() -> bool {
+    let registry = private_live_registry();
+    GRANTS.iter().all(|grant| {
+        [super::Operation::Retain, super::Operation::ReadApi]
+            .into_iter()
+            .all(|op| {
+                registry
+                    .authorize(grant.key, &Viewer::local_owner(), op, |_| ())
+                    .is_ok()
+            })
+    })
+}
 
 pub fn private_live_registry() -> Registry<'static> {
     Registry::new(&GRANTS)

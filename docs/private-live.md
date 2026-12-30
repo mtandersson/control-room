@@ -24,7 +24,7 @@ In a container, where the server must bind `0.0.0.0`, publish the port on
 loopback only and state that you restrict access yourself:
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 \
+docker run --rm -v control-room-live:/data -p 127.0.0.1:8080:8080 \
   -e CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 \
   -e CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 \
   control-room:demo
@@ -59,11 +59,28 @@ and one every two seconds. In a container, pass it through with `-e FINGRID`.
 Fingrid's day-ahead capacity datasets (24–27, 142–145) stopped updating in
 October 2024 and are not used; capacity comes from JAO.
 
+## Local cache
+
+The private server keeps a single SQLite snapshot in `data/private-live.sqlite`
+relative to the working directory. The Docker example mounts a named volume
+at `/data` so this file survives container replacement. Set
+`CONTROL_ROOM_LIVE_CACHE` to a dedicated local file to change the location,
+or set `CONTROL_ROOM_LIVE_CACHE=` for memory-only operation. Keep the file
+private. To clear it, stop the server and remove the cache file.
+
+The snapshot contains parsed observations, timestamps and source status.
+Credentials and raw responses stay out of SQLite. The server falls back to
+memory if it cannot open the file. The public history API uses separate storage.
+
 ## Behaviour and limits
 
-- Sources are fetched when the page asks, at most once every five minutes, into
-  memory. Nothing is written to disk and there is no history beyond the fetched
-  window.
+- The first request after a restart reuses the saved values. After five minutes
+  the page shows cached data while one background task refreshes it. Without a
+  snapshot the first request waits for the sources.
+- The cache keeps the most recent price, load, flow, capacity and monthly
+  windows. Successful eSett requests are reused for one hour and SCB for
+  one day. Each successful eSett update merges corrections by date and keeps
+  up to 90 days of settled observations collected over time.
 - Each source fails on its own. An earlier value is kept and marked stale;
   synthetic values are never substituted.
 - Access is checked against a separate rights registry whose grants are
