@@ -33,14 +33,17 @@ provider jobs, current data permissions and checkpoint-backed storage.
 
 The tests use paused Tokio time and an artificial checkpoint/fetch executor.
 A separate integration test exercises the actual scheduler and shared SQLite
-history router with an invented observation. Source status endpoints, prioritized historic backfill and retention tooling remain
-separate work. No test establishes operational availability of a provider.
+history router with an invented observation. Source status endpoints, prioritized historic backfill and retention tooling
+remain separate work. No test establishes operational availability of a provider.
 
 ## Standard no-key collection
 
 The explicit command selects fixed reviewed source groups and their attributed
 read catalog (anonymous HTTP, not authenticated). It derives a bounded recent
-start for new jobs or resumes each durable scheduled cursor. No separate
+start for new jobs or resumes each durable scheduled cursor. Before a stream
+has its first successful checkpoint, a new process recomputes the bounded
+recent bootstrap; this is not a guarantee of earlier full history. Once a
+checkpoint exists, it is authoritative. No separate
 read-mode environment variables, API keys, database process or cron are needed.
 The one Store is shared by the collectors and HTTP history routes.
 
@@ -59,8 +62,10 @@ cargo run --locked -- collect all "$DATABASE"
   still apply. The actual provider may publish later.
 - `neso`: four rolling preliminary individually measured GB-end link jobs,
   with archive and rolling products presented independently. Complete London
-  settlement days respect DST; a six-hour cycle imports at most one elapsed
+  settlement days respect DST and the usual 08:30 UTC publication with an
+  allowance to 09:00 UTC. A six-hour cycle imports at most one elapsed
   settlement day per link and rechecks the latest eligible day for corrections.
+  Earlier preliminary revisions may require a separate manual import.
   Archive products are **not** automatically collected; previously imported
   authorized archive observations remain readable as separate series.
 - `all`: both groups (7 jobs), one HTTP service, shared SQLite Store, at most
