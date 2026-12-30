@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.4.0](https://github.com/mtandersson/control-room/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **live:** CONTROL_ROOM_LIVE_CACHE is replaced by CONTROL_ROOM_DATABASE. data/private-live.sqlite is no longer read and can be deleted. The server does not start if it cannot open the database.
+* import-flow, import-neso, scheduled-flow and collect are removed, and CONTROL_ROOM_ENABLE_PUBLIC_FLOWS, CONTROL_ROOM_ENABLE_NESO_NAMED_LINK_HISTORY and CONTROL_ROOM_PERSISTED_DB no longer have any effect. Existing history database files are not touched.
+
+### refactor
+
+* remove the public history mode ([76fc51b](https://github.com/mtandersson/control-room/commit/76fc51b72e601cf4c72e313480cb1338f850e7ee))
+
+
+### New features
+
+* **live:** add a wall screen view and scale the map on large windows ([79afb39](https://github.com/mtandersson/control-room/commit/79afb3988228adf614c67b85a5e762726f3fb777))
+* **live:** browse back up to seven days on the map ([0313f09](https://github.com/mtandersson/control-room/commit/0313f099a4abc98a20d74282d501948d0e8811f5)), refs [#126](https://github.com/mtandersson/control-room/issues/126)
+* **live:** collect in the background around the clock ([234dd4d](https://github.com/mtandersson/control-room/commit/234dd4d54564227fc7606548d58b636a7d98126d))
+* **live:** keep everything that is read in one database ([de6e639](https://github.com/mtandersson/control-room/commit/de6e63946b2e50104181fd0be0f1755215737202))
+* **live:** read production per type for every month ([bee1da9](https://github.com/mtandersson/control-room/commit/bee1da90c8969e38e0e5cc60d356d2a9f23d5249)), refs [#128](https://github.com/mtandersson/control-room/issues/128)
+* **live:** show a zone's price and consumption per day and month ([9c1ea92](https://github.com/mtandersson/control-room/commit/9c1ea9238ef86a5f39e78ef572f51706f2d63add)), refs [#126](https://github.com/mtandersson/control-room/issues/126) [#9](https://github.com/mtandersson/control-room/issues/9)
+* **live:** show net import and energy balance per zone ([5cbf414](https://github.com/mtandersson/control-room/commit/5cbf414250f9ce475807df3d757378bc1952e7de)), refs [#127](https://github.com/mtandersson/control-room/issues/127)
+* **live:** show offered capacity where no NTC is published ([4e8319c](https://github.com/mtandersson/control-room/commit/4e8319cd5ad59f2655cf4fb45f79ee7f12c7a20b))
+* **live:** show the production mix per year and month ([2806e90](https://github.com/mtandersson/control-room/commit/2806e90cb5c8305b008fe333facab05b0d44e8da)), refs [#128](https://github.com/mtandersson/control-room/issues/128)
+* **live:** show tomorrow's prices and a price table ([1c23a40](https://github.com/mtandersson/control-room/commit/1c23a40f2e059444e578ab0b8e2857bd7c0fdfa4))
+* **live:** show Türkiye's day-ahead price ([bb1cbce](https://github.com/mtandersson/control-room/commit/bb1cbce8763cf849a5f4b779816194db251b092d)), refs [#155](https://github.com/mtandersson/control-room/issues/155)
+* **live:** show Ukraine's and Moldova's prices and fill border gaps ([e45b616](https://github.com/mtandersson/control-room/commit/e45b6165f0afed1e06a0b2431a79495d8251654e))
+
+
+### Bug fixes
+
+* **ci:** publish latest from successful main builds ([f1dad69](https://github.com/mtandersson/control-room/commit/f1dad69e9101774c1b592f817d19b06e6ed748b9))
+* give up on a stalled request after a minute so the page asks again ([736ec87](https://github.com/mtandersson/control-room/commit/736ec87da32b4c751f0fb2afc2c2d01a78a1aceb))
+* **live:** keep Türkiye's price before 14:00 Turkish time ([0771bfa](https://github.com/mtandersson/control-room/commit/0771bfa8d244ac7f6ef202b2cc332dfb3d28e7e9))
+* **live:** move keyboard focus with the zone panel ([63e4130](https://github.com/mtandersson/control-room/commit/63e4130b070e79441ebb7233853e8a9fda9f66e7))
+* **live:** never show one hour under another, and complete the history ([d74d713](https://github.com/mtandersson/control-room/commit/d74d713eff2a2c660b21256db13af62e20461521))
+* **live:** take interval lengths from the points, not the series label ([6bdea22](https://github.com/mtandersson/control-room/commit/6bdea22175e0356b5adff45a1390ab6ff0a4f5a0))
+* **map:** give the background map light colours in the light theme ([a068404](https://github.com/mtandersson/control-room/commit/a06840431748213412024833b209eb40cb9f8a2e))
+* **map:** shorten and level the arrow between SE2 and NO3 ([0eccccc](https://github.com/mtandersson/control-room/commit/0eccccc39ee362153d62c8d2ca5affa53f9772ea))
+* **rights:** keep sources available until 30 December 2027 ([4493a9a](https://github.com/mtandersson/control-room/commit/4493a9a4b1daa795524ca9741fd723b8a02a4b31)), refs [#130](https://github.com/mtandersson/control-room/issues/130)
+
+
+### Performance
+
+* **live:** stop slow sources from holding up the first map ([58d150e](https://github.com/mtandersson/control-room/commit/58d150e7e5210acabaec65966215884a011060e0)), refs [#125](https://github.com/mtandersson/control-room/issues/125)
+
 ## [0.3.0](https://github.com/mtandersson/control-room/compare/v0.2.0...v0.3.0) (2026-12-30)
 
 
