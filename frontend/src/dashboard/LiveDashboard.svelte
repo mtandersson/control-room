@@ -41,7 +41,7 @@
   let europe = $state<EuropeSnapshot|null>(null);
   let europeError = $state('');
   let refetchEurope = () => {};
-  let mapData = $derived(withEurope(liveMap(anchors, snapshot, now), europe));
+  let mapData = $derived(withEurope(liveMap(anchors, snapshot, now), europe, now));
   let zoneLabel = $derived(anchors.find(a => a.id === geometryZone(zone))?.label ?? zone);
   // Zones outside Sweden are described by the Europe overview.
   let abroad = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
@@ -284,6 +284,12 @@
           onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow panelOpen={panel}
           covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
           {#snippet overlay()}
+        {#if when !== null}
+          <div class="past-note" role="status">
+            <span>Not now: <strong>{formatInstant(new Date(when).toISOString())}</strong></span>
+            <button type="button" onclick={() => chosen = null}>Back to now</button>
+          </div>
+        {/if}
         <div class="flow-choice" role="group" aria-label="Which flows to draw">
           <button type="button" aria-pressed={!allFlows} onclick={() => allFlows = false}>Largest flows</button>
           <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
@@ -500,7 +506,7 @@
   /* Beside the map the panel would leave a corner of the zoom buttons. */
   @media (min-width: 681px) { .with-panel :global(.maplibregl-ctrl-top-right) { display: none; } }
   /* On a very large window the bars and panels grow with the map's text. */
-  .map-view .topbar, .time-bar, .flow-choice, .legend, .link-card, .zone-panel, .wall-side { zoom: var(--s, 1); }
+  .map-view .topbar, .time-bar, .flow-choice, .past-note, .legend, .link-card, .zone-panel, .wall-side { zoom: var(--s, 1); }
   .live.wall-view { max-width: none; height: 100vh; height: 100svh; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .wall-map { min-width: 0; display: flex; flex-direction: column; }
   .wall-map :global(.map-wrap) { flex: 1; min-height: 0; height: auto; border-radius: 0; }
@@ -514,11 +520,16 @@
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
+  .past-note { position: absolute; z-index: 6; top: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; white-space: nowrap; font-size: 14px; background: var(--card); border: 2px solid var(--map-warn); border-radius: 999px; box-shadow: 0 6px 24px #0004; }
+  .past-note strong { color: var(--map-warn); }
+  .past-note button { border-radius: 999px; min-height: 34px; }
+  .with-panel .past-note { left: calc(50% - 210px * var(--s, 1)); }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
   @media (max-width: 680px) {
+    .past-note, .with-panel .past-note { top: 108px; left: 8px; right: 8px; transform: none; justify-content: space-between; font-size: 12px; }
     .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
   }

@@ -71,6 +71,13 @@ test('the production mix takes each type\'s newest value', () => {
   assert.equal(mix.total, 15);
   assert.equal(mix.from, '2025-01-01T00:45:00Z');
 });
+test('an expired overview price is not shown as the present one', () => {
+  const map = { zones: [{ id: 'FR', label: 'France', longitude: 2, latitude: 47 }], borders: [] };
+  const europe = { borders: [], zones: [{ id: 'FR', status: 'stale', price: { start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z', value: 4 } }] };
+  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T00:30:00Z')).zones[0].price.value, 4);
+  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T01:00:00Z')).zones[0].price, undefined);
+  assert.equal(withEurope(map, europe).zones[0].price.value, 4);
+});
 test('the theme button starts from auto and its first press changes the look', () => {
   assert.equal(themeFor('auto', LIGHT), LIGHT);
   for (const system of [DARK, LIGHT]) {
