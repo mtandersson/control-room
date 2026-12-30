@@ -1,11 +1,13 @@
 //! Europe-wide day-ahead prices, physical flows and transfer capacity from the
 //! Rebase Grid API and, with a token, directly from ENTSO-E, which is then
-//! read first. Great Britain's comes from its own sources (`gb`).
+//! read first. Great Britain's comes from its own sources (`gb`), and Ukraine
+//! and Moldova have prices in their own currency (`national`).
 //! Series are read one at a time, paced to the APIs' limits, so
 //! the cache fills progressively. Each series is kept in the private SQLite
 //! cache, and collection stops when nobody has asked for the view for a while.
 use super::entsoe;
 use super::gb;
+use super::national::{self, National};
 use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
 use crate::demo::ZONES as PLACES;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
@@ -41,7 +43,7 @@ const SHOWN_HOURS: i64 = 12;
 /// How far back the selected zone's flows are served, as production is.
 const FLOW_SERIES_HOURS: i64 = 30;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
-const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
+pub(super) const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
 const FLOW: &str = "exchange.physical_flow.physical_flow";
 
 #[derive(Deserialize)]
@@ -68,6 +70,10 @@ struct CatalogBorder {
     a: String,
     b: String,
     entity: String,
+    /// ENTSO-E area `b` reports its flows for here, where it is not the zone:
+    /// Austria's with Germany are filed under the country.
+    #[serde(default)]
+    flow_eic_b: Option<String>,
     capacity: Option<CatalogCapacity>,
 }
 #[derive(Deserialize)]
@@ -75,6 +81,24 @@ struct CatalogCapacity {
     /// May differ from the flow entity: JAO publishes Germany as `DE`.
     entity: String,
     kind: Kind,
+    /// Publisher, where it is not the usual one for the kind.
+    #[serde(default)]
+    provider: Option<Litgrid>,
+}
+/// The Lithuanian grid operator publishes NTC that ENTSO-E does not have.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Litgrid {
+    Litgrid,
+}
+impl CatalogCapacity {
+    fn provider(&self) -> &'static str {
+        match (self.provider, self.kind) {
+            (Some(Litgrid::Litgrid), _) => "litgrid",
+            (None, Kind::Ntc | Kind::Offered) => "entsoe",
+            (None, _) => "jao",
+        }
+    }
 }
 /// Which capacity measure a border has. They are not comparable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -155,7 +179,8 @@ struct Spec {
 /// ENTSO-E area codes of a series.
 #[derive(Clone)]
 enum Direct {
-    Price(String),
+    /// Area and the currency its price is set in.
+    Price(String, &'static str),
     /// Net of both directions, positive `from` → `to`.
     Flow(String, String),
     Ntc(String, String),
@@ -194,7 +219,7 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
                 PRICE.into(),
                 "entsoe",
                 "EUR/MWh",
-                Some(Direct::Price(zone.eic.clone())),
+                Some(Direct::Price(zone.eic.clone(), "EUR")),
             )
         });
     }
@@ -204,6 +229,34 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
         (gb::RATE, "ecb", "EUR/GBP"),
     ] {
         specs.push(spec(Group::Price, "GB", name.into(), provider, unit, None));
+    }
+    for own in national::ZONES
+        .iter()
+        .filter(|n| entsoe || !n.needs_entsoe())
+    {
+        let direct = own
+            .needs_entsoe()
+            .then(|| Direct::Price(eic(own.zone), own.currency));
+        let ((price, publisher), (rate, bank)) = (own.price, own.rate);
+        specs.push(Spec {
+            direct_only: own.needs_entsoe(),
+            ..spec(
+                Group::Price,
+                own.zone,
+                price.into(),
+                publisher,
+                own.price_unit,
+                direct,
+            )
+        });
+        specs.push(spec(
+            Group::Price,
+            own.zone,
+            rate.into(),
+            bank,
+            own.rate_unit,
+            None,
+        ));
     }
     for border in &catalog.borders {
         if border.a == "GB" || border.b == "GB" {
@@ -222,26 +275,31 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
             FLOW.into(),
             "entsoe",
             "MW",
-            Some(Direct::Flow(eic(&border.a), eic(&border.b))),
+            Some(Direct::Flow(
+                eic(&border.a),
+                border.flow_eic_b.clone().unwrap_or_else(|| eic(&border.b)),
+            )),
         ));
     }
     for border in &catalog.borders {
-        let (entity, kind, direct_only) = match &border.capacity {
+        let (entity, kind, provider, direct_only) = match &border.capacity {
             Some(c) if c.kind == Kind::Offered && !entsoe => continue,
-            Some(c) => (&c.entity, c.kind, c.kind == Kind::Offered),
-            None if entsoe => (&border.entity, Kind::Ntc, true),
+            Some(c) => (&c.entity, c.kind, c.provider(), c.kind == Kind::Offered),
+            None if entsoe => (&border.entity, Kind::Ntc, "entsoe", true),
             None => continue,
         };
         for (direction, from, to) in [
             ("forward", &border.a, &border.b),
             ("reverse", &border.b, &border.a),
         ] {
-            // JAO's flow-based values are not on the Transparency Platform.
-            let (provider, direct) = match kind {
-                Kind::Ntc => ("entsoe", Some(Direct::Ntc(eic(from), eic(to)))),
-                Kind::Offered => ("entsoe", Some(Direct::Offered(eic(from), eic(to)))),
-                _ => ("jao", None),
-            };
+            // The others' values are not on the Transparency Platform.
+            let direct = (provider == "entsoe").then(|| {
+                let (from, to) = (eic(from), eic(to));
+                match kind {
+                    Kind::Offered => Direct::Offered(from, to),
+                    _ => Direct::Ntc(from, to),
+                }
+            });
             specs.push(Spec {
                 direct_only,
                 ..spec(
@@ -398,9 +456,13 @@ fn allowed(provider: &str, series: &str) -> Option<crate::rights::Credit> {
 fn rights_provider(provider: &str, direct: bool) -> &'static str {
     match (provider, direct) {
         ("jao", _) => "rebase-jao",
+        ("litgrid", _) => "rebase-litgrid",
         ("neso", _) => "neso",
         ("elexon", _) => "elexon",
         ("ecb", _) => "ecb",
+        ("opem", _) => "opem",
+        ("nbu", _) => "nbu",
+        ("bnm", _) => "bnm",
         (_, true) => "entsoe",
         (_, false) => "rebase-entsoe",
     }
@@ -506,17 +568,17 @@ impl Europe {
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
     async fn read(&self, spec: &Spec, back: Duration) -> Option<(Vec<Value>, bool)> {
         let now = Utc::now();
-        if matches!(spec.provider, "neso" | "elexon" | "ecb") {
+        if !matches!(spec.provider, "entsoe" | "jao" | "litgrid") {
             allowed(rights_provider(spec.provider, false), spec.group.rights())?;
         }
-        let british = match spec.id.name.as_str() {
+        let own = match spec.id.name.as_str() {
             gb::DAY_AHEAD => Some(gb::day_ahead(&self.fetch).await),
             gb::INDEX => Some(gb::market_index(&self.fetch, now).await),
             gb::RATE => Some(gb::rate(&self.fetch, now).await),
             gb::FLOW => Some(gb::flow(&self.fetch, &spec.id.entity, now).await),
-            _ => None,
+            name => national::read(&self.fetch, name, back, now).await,
         };
-        if let Some(points) = british {
+        if let Some(points) = own {
             let value = |(start, end, value)| Value { start, end, value };
             return points.map(|p| (p.into_iter().map(value).collect(), false));
         }
@@ -556,7 +618,7 @@ impl Europe {
         allowed("entsoe", spec.group.rights())?;
         let get = |request| entsoe::read(&self.fetch, request, start, end);
         let points = match route {
-            Direct::Price(zone) => get(Request::Price { zone }).await?,
+            Direct::Price(zone, currency) => get(Request::Price { zone, currency }).await?,
             Direct::Ntc(from, to) => get(Request::Ntc { from, to }).await?,
             Direct::Offered(from, to) => get(Request::Offered { from, to }).await?,
             Direct::Flow(from, to) => {
@@ -769,19 +831,25 @@ impl Europe {
                 if selected == Some(zone.id.as_str()) {
                     series = points.into_iter().filter(around).collect();
                 }
-                // GB publishes no price to the source of the others.
-                let gb = (zone.id == "GB").then(|| British::read(cache, now));
+                // These publish no price in EUR to the source of the others.
+                let own = match zone.id.as_str() {
+                    "GB" => Some(OwnPrice::british(cache, now)),
+                    id => national::ZONES
+                        .iter()
+                        .find(|n| n.zone == id && (self.entsoe || !n.needs_entsoe()))
+                        .map(|n| OwnPrice::national(n, cache, now)),
+                };
                 let (mut status, mut current) = (price.map_or("none", status), current);
                 let (mut source, mut note) = (None, None);
-                if let Some(gb) = gb {
-                    status = gb.status;
-                    current = gb.current;
-                    source = gb.source;
-                    note = gb.note;
-                    used.extend(gb.used);
-                    if selected == Some("GB") {
-                        series = gb.series.into_iter().filter(around).collect();
-                        series_source = gb.series_source;
+                if let Some(own) = own {
+                    status = own.status;
+                    current = own.current;
+                    source = own.source;
+                    note = own.note;
+                    used.extend(own.used);
+                    if selected == Some(zone.id.as_str()) {
+                        series = own.series.into_iter().filter(around).collect();
+                        series_source = own.series_source;
                     }
                 }
                 Some(ZoneView {
@@ -843,18 +911,14 @@ impl Europe {
                 // Without a stated measure there is only what ENTSO-E has.
                 let measure = match &border.capacity {
                     Some(c) if c.kind == Kind::Offered && !self.entsoe => None,
-                    Some(c) => Some((&c.entity, c.kind)),
-                    None => self.entsoe.then_some((&border.entity, Kind::Ntc)),
+                    Some(c) => Some((&c.entity, c.kind, c.provider())),
+                    None => self.entsoe.then_some((&border.entity, Kind::Ntc, "entsoe")),
                 };
-                let capacity = measure.and_then(|(entity, kind)| {
+                let capacity = measure.and_then(|(entity, kind, publisher)| {
                     let mut read = |direction| {
                         let e = entry(entity, capacity_name(kind, direction));
                         let values = values(e);
                         if !values.is_empty() {
-                            let publisher = match kind {
-                                Kind::Ntc | Kind::Offered => "entsoe",
-                                Kind::Nordic | Kind::Core => "jao",
-                            };
                             for direct in origins(e) {
                                 let provider = rights_provider(publisher, direct);
                                 used.push((provider, "transfer-capacity"));
@@ -965,8 +1029,8 @@ struct ZoneView {
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
 }
-/// GB's price in EUR: the day-ahead auction, else Elexon's market index.
-struct British {
+/// A price converted to EUR from the zone's own currency.
+struct OwnPrice {
     status: &'static str,
     current: Option<Value>,
     series: Vec<Value>,
@@ -977,8 +1041,81 @@ struct British {
 }
 /// The market index is published after its half hour has ended.
 const INDEX_HOURS: i64 = 3;
-impl British {
-    fn read(cache: &Cache, now: DateTime<Utc>) -> Self {
+impl OwnPrice {
+    fn new(status: &'static str) -> Self {
+        Self {
+            status,
+            current: None,
+            series: Vec::new(),
+            series_source: None,
+            source: None,
+            note: None,
+            used: Vec::new(),
+        }
+    }
+
+    /// The rate of the shown time, or the earliest one kept after it; the
+    /// note states its date. A cached rate outlives a failing source, so its
+    /// age counts here too. Without one, the zone's status says why.
+    fn rate(entry: Option<&Entry>, now: DateTime<Utc>) -> Result<Value, &'static str> {
+        let rates = entry.and_then(|e| e.values.as_deref()).unwrap_or_default();
+        let rate = rates.iter().rfind(|v| v.start <= now).or(rates.first());
+        rate.copied()
+            .filter(|v| now - v.start < Duration::days(gb::RATE_DAYS))
+            .ok_or(match entry.map_or("pending", Entry::status) {
+                "pending" => "pending",
+                _ => "unavailable",
+            })
+    }
+
+    fn euro(v: Value, rate: Value) -> Value {
+        Value {
+            value: (v.value * rate.value * 100.0).round() / 100.0,
+            ..v
+        }
+    }
+
+    /// A day-ahead price, without any fallback.
+    fn national(zone: &National, cache: &Cache, now: DateTime<Utc>) -> Self {
+        let entry = |name: &str| {
+            cache.entries.get(&SeriesId {
+                entity: zone.zone.into(),
+                name: name.into(),
+            })
+        };
+        let price = entry(zone.price.0);
+        let mut own = Self::new(price.map_or("pending", Entry::status));
+        let points = price.and_then(|e| e.values.as_deref()).unwrap_or_default();
+        if points.is_empty() {
+            return own;
+        }
+        let rate = match Self::rate(entry(zone.rate.0), now) {
+            Ok(rate) => rate,
+            Err(status) => return Self::new(status),
+        };
+        own.series = points.iter().map(|v| Self::euro(*v, rate)).collect();
+        own.source = Some(zone.price.1);
+        own.series_source = own.source;
+        own.used = [zone.price.1, zone.rate.1]
+            .map(|provider| (provider, "day-ahead-price"))
+            .to_vec();
+        if let Some(v) = points.iter().find(|v| v.start <= now && now < v.end) {
+            own.current = Some(Self::euro(*v, rate));
+            own.note = Some(format!(
+                "{} · {:.2} {currency} at {:.4} {currency}/€ ({} {})",
+                zone.measure,
+                v.value,
+                1.0 / rate.value,
+                zone.bank,
+                rate.start.with_timezone(&zone.time).date_naive(),
+                currency = zone.currency,
+            ));
+        }
+        own
+    }
+
+    /// GB's day-ahead auction, else Elexon's market index.
+    fn british(cache: &Cache, now: DateTime<Utc>) -> Self {
         let entry = |name: &str| {
             cache.entries.get(&SeriesId {
                 entity: "GB".into(),
@@ -991,27 +1128,10 @@ impl British {
                 .unwrap_or_default()
         };
         let state = |name| entry(name).map_or("pending", Entry::status);
-        let mut british = British {
-            status: state(gb::DAY_AHEAD),
-            current: None,
-            series: Vec::new(),
-            series_source: None,
-            source: None,
-            note: None,
-            used: Vec::new(),
-        };
-        // A cached rate outlives a failing source, so its age counts here too.
-        let fresh = |v: &Value| now - v.start < Duration::days(gb::RATE_DAYS);
-        // The rate of the shown time, or the earliest one kept after it; the
-        // note states its date.
-        let rates = values(gb::RATE);
-        let rate = rates.iter().rfind(|v| v.start <= now).or(rates.first());
-        let Some(rate) = rate.copied().filter(fresh) else {
-            british.status = match state(gb::RATE) {
-                "pending" => "pending",
-                _ => "unavailable",
-            };
-            return british;
+        let mut british = Self::new(state(gb::DAY_AHEAD));
+        let rate = match Self::rate(entry(gb::RATE), now) {
+            Ok(rate) => rate,
+            Err(status) => return Self::new(status),
         };
         let auction = values(gb::DAY_AHEAD);
         let running = auction
@@ -1044,10 +1164,7 @@ impl British {
                 )
             }
         };
-        let euro = |v: Value| Value {
-            value: (v.value * rate.value * 100.0).round() / 100.0,
-            ..v
-        };
+        let euro = |v: Value| Self::euro(v, rate);
         british.status = state(name);
         british.note = Some(format!(
             "{measure} · £{:.2} at {:.4} €/£ (ECB {})",
@@ -1176,7 +1293,7 @@ mod tests {
         Arc::new(move |url: reqwest::Url| {
             calls.fetch_add(1, Ordering::SeqCst);
             if url.host_str() != Some("grid.rebase.energy") {
-                let body = gb::fake(&url);
+                let body = national::fake(&url).or_else(|| gb::fake(&url));
                 return Box::pin(async move { body });
             }
             let path: Vec<&str> = url.path().split('/').collect();
@@ -1305,6 +1422,57 @@ mod tests {
         assert_eq!(border("GB", "NL")["flow"]["source"], "elexon");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn moldova_is_converted_with_its_own_central_bank_rate() {
+        let app = router(Europe::new(fake(Arc::default()), true));
+        request(&app, "localhost").await;
+        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        let (_, body) = request(&app, "localhost").await;
+        let zones = body["zones"].as_array().unwrap();
+        let zone = |id: &str| zones.iter().find(|z| z["id"] == id).unwrap();
+        // 1000 MDL at 20 per euro.
+        assert_eq!(zone("MD")["price"]["value"], 50.0);
+        assert_eq!(zone("MD")["source"], "opem");
+        let note = zone("MD")["note"].as_str().unwrap();
+        assert!(note.contains("1000.00 MDL at 20.0000 MDL/€"), "{note}");
+        // Ukraine's price takes an ENTSO-E token.
+        assert_eq!(zone("UA")["status"], "none");
+        let sources = body["sources"].to_string();
+        assert!(sources.contains("OPEM") && sources.contains("National Bank of Moldova"));
+        assert!(!sources.contains("National Bank of Ukraine"));
+    }
+
+    #[test]
+    fn a_national_price_without_a_rate_is_not_shown() {
+        let now = Utc::now();
+        let zone = &national::ZONES[1];
+        let entry = |start: DateTime<Utc>, value| Entry {
+            values: Some(vec![Value {
+                start,
+                end: start + Duration::hours(1),
+                value,
+            }]),
+            ..Entry::default()
+        };
+        let id = |name: &str| SeriesId {
+            entity: "MD".into(),
+            name: name.into(),
+        };
+        let mut cache = Cache::default();
+        let price = entry(now - Duration::minutes(5), 1000.0);
+        cache.entries.insert(id(zone.price.0), price);
+        let own = OwnPrice::national(zone, &cache, now);
+        assert!(own.current.is_none() && own.series.is_empty());
+        assert_eq!(own.status, "pending");
+        let old = entry(now - Duration::days(gb::RATE_DAYS + 1), 0.05);
+        cache.entries.insert(id(zone.rate.0), old);
+        assert_eq!(OwnPrice::national(zone, &cache, now).status, "unavailable");
+        let fresh = entry(now - Duration::hours(20), 0.05);
+        cache.entries.insert(id(zone.rate.0), fresh);
+        let own = OwnPrice::national(zone, &cache, now);
+        assert_eq!(own.current.unwrap().value, 50.0);
+    }
+
     #[tokio::test]
     async fn an_old_flow_is_not_shown_as_the_latest() {
         let europe = Europe::new(fake(Arc::default()), true);
@@ -1428,6 +1596,13 @@ mod tests {
                     "price.amount",
                     77.0,
                 ),
+                "A44" if from == "10Y1001C--000182" => one(
+                    "<contract_MarketAgreement.type>A01</contract_MarketAgreement.type><currency_Unit.name>UAH</currency_Unit.name><price_Measure_Unit.name>MWH</price_Measure_Unit.name>",
+                    "price.amount",
+                    5000.0,
+                ),
+                "A11" if to == "10Y1001A1001A83F" => one(MW, "quantity", 300.0),
+                "A11" if from == "10Y1001A1001A83F" => one(MW, "quantity", 0.0),
                 "A11" if from == france => one(MW, "quantity", 500.0),
                 "A11" if to == france => one(MW, "quantity", 100.0),
                 "A31" if get("auction.Type") == "A01" && from == "10Y1001A1001A39I" => {
@@ -1458,6 +1633,18 @@ mod tests {
         // Direct where ENTSO-E has it, the Grid API where it has nothing.
         assert_eq!(find("zones", &[("id", "FR")])["price"]["value"], 77.0);
         assert_eq!(find("zones", &[("id", "ES")])["price"]["value"], 30.0);
+        // 5000 UAH at 50 per euro.
+        assert_eq!(find("zones", &[("id", "UA")])["price"]["value"], 100.0);
+        // Austria's flows with Germany are filed under the country.
+        assert_eq!(
+            find("borders", &[("a", "AT"), ("b", "DE_LU")])["flow"]["mw"],
+            300.0
+        );
+        // Litgrid's NTC, through the Grid API.
+        let baltic = find("borders", &[("a", "LT"), ("b", "PL")]);
+        assert_eq!(baltic["capacity_kind"], "ntc");
+        assert_eq!(baltic["capacity_now"]["a_to_b"], 10.0);
+        assert!(body["sources"].to_string().contains("Litgrid"));
         // Only ENTSO-E has Cyprus, and it has nothing here.
         assert_eq!(find("zones", &[("id", "CY")])["status"], "unavailable");
         // France is `b`: 100 MW towards it, 500 MW out of it.

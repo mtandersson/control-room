@@ -17,6 +17,7 @@ pub(super) type Points = BTreeMap<DateTime<Utc>, (DateTime<Utc>, f64)>;
 pub(super) enum Request<'a> {
     Price {
         zone: &'a str,
+        currency: &'a str,
     },
     /// One direction of the measured flow.
     Flow {
@@ -38,7 +39,7 @@ pub(super) enum Request<'a> {
 impl Request<'_> {
     fn areas(self) -> (&'static str, String, String) {
         match self {
-            Request::Price { zone } => ("A44", zone.into(), zone.into()),
+            Request::Price { zone, .. } => ("A44", zone.into(), zone.into()),
             Request::Flow { from, to } => ("A11", from.into(), to.into()),
             Request::Ntc { from, to } => ("A61", from.into(), to.into()),
             Request::Offered { from, to } => ("A31", from.into(), to.into()),
@@ -119,7 +120,7 @@ fn parse(body: &[u8], request: Request<'_>) -> Option<Points> {
         if text(series, "out_Domain.mRID")? != from || text(series, "in_Domain.mRID")? != to {
             return None;
         }
-        if matches!(request, Request::Price { .. }) {
+        if let Request::Price { currency, .. } = request {
             // Intraday auctions (A07) and a second sequence are other prices.
             if text(series, "contract_MarketAgreement.type")? != "A01" {
                 continue;
@@ -131,7 +132,7 @@ fn parse(body: &[u8], request: Request<'_>) -> Option<Points> {
             if sequence.is_some_and(|s| s != "1") {
                 continue;
             }
-            if text(series, "currency_Unit.name")? != "EUR"
+            if text(series, "currency_Unit.name")? != currency
                 || text(series, "price_Measure_Unit.name")? != "MWH"
             {
                 continue;
@@ -287,7 +288,14 @@ pub(super) mod tests {
             series("A07", 1, 55.0) + &series("A01", 2, 99.0),
             series("A01", 1, -3.5)
         );
-        let points = parse(body.as_bytes(), Request::Price { zone: "Z" }).unwrap();
+        let points = parse(
+            body.as_bytes(),
+            Request::Price {
+                zone: "Z",
+                currency: "EUR",
+            },
+        )
+        .unwrap();
         assert_eq!(values(&points), [-3.5]);
     }
 
