@@ -5,6 +5,8 @@
   import { capacityOf, gridArea, loadLevel, priceScale, shortZone } from './price-scale';
   import { DARK, watchTheme } from './theme';
   import ProductionBars from './ProductionBars.svelte';
+  import ZoneBalance from './ZoneBalance.svelte';
+  import { netImport } from './balance';
   import FrequencyChip from './FrequencyChip.svelte';
   import type { Frequency, Production } from './live-power';
   import EuropeFlows from './EuropeFlows.svelte';
@@ -131,6 +133,17 @@
   let zoneFlows = $derived(shown.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
     .sort((x, y) => Math.abs(y.flow.value!) - Math.abs(x.flow.value!)));
   let link = $derived(shown.borders.find(b => b.id === chosenLink) ?? null);
+  // The overview that the shown flows come from. Without it only the Swedish
+  // zones have all of their connections, and other zones get no sum.
+  let overview = $derived(when === null ? europe : past);
+  let net = $derived(overview || when === null && selected ? netImport(geometryZone(zone), zoneFlows) : null);
+  // Connections that the sum leaves out, since nothing recent is known.
+  let unread = $derived(overview ? overview.borders.filter(b => b.a === geometryZone(zone) || b.b === geometryZone(zone)).map(b => b.a === geometryZone(zone) ? b.b : b.a)
+    .filter(other => !zoneFlows.some(b => b.a === other || b.b === other)).map(shortZone) : []);
+  // Never the previous zone's flows, and not before all of its borders are read:
+  // a half-read zone would show a false difference.
+  let flowSeries = $derived(europe && europe.series_zone === geometryZone(zone)
+    && !europe.borders.some(b => b.flow_status === 'pending' && (b.a === geometryZone(zone) || b.b === geometryZone(zone))) ? europe.flow_series : null);
   const shareOf = (a: string, b: string) => mapData.borders.find(m => [m.a, m.b].sort().join() === [geometryZone(a), geometryZone(b)].sort().join())?.capacity?.share;
   let price = $derived(selected && at(selected.price, now));
   const sourceNames: Record<string, string> = {
@@ -210,6 +223,9 @@
   });
 </script>
 
+{#snippet netLine()}
+  {#if net}<p class="net"><span>Net {net.mw < 0 ? 'export' : 'import'}<small>{net.from === net.to ? formatInstant(net.to) : `readings from ${formatInstant(net.from)} to ${formatInstant(net.to)}`}</small>{#if unread.length}<small>No reading from {unread.join(', ')}; not included.</small>{/if}</span><strong>{rounded(Math.abs(net.mw))} MW</strong></p>{/if}
+{/snippet}
 <svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
 <main class={['dashboard', 'live', view === 'map' && 'map-view']}>
   <header class="topbar">
@@ -267,8 +283,11 @@
                 <span class="track">{#if b.capacity}<i class={loadLevel(b.capacity.share)} style:width={`${Math.min(100, b.capacity.share)}%`}></i>{/if}</span>
                 <span class={['share', loadLevel(b.capacity?.share)]}>{b.capacity ? `${b.capacity.share} %` : '–'}</span></li>
             {:else}<li>No measured connections.</li>{/each}</ul>
-            {#if when === null}<ProductionBars {production} error={productionError}/>
-            {:else}<p class="notice">Production and grid frequency are shown for the present only.</p>{/if}
+            {@render netLine()}
+            {#if when === null}
+              <ZoneBalance zone={geometryZone(zone)} {production} flows={flowSeries} error={productionError || europeError}/>
+              <ProductionBars {production} error={productionError}/>
+            {:else}<p class="notice">Energy balance, production and grid frequency are shown for the present only.</p>{/if}
             <div class="panel-foot">{#if when === null}<FrequencyChip {frequency} area={gridArea(geometryZone(zone))}/>{/if}<button type="button" class="plain-link" onclick={() => show('area')}>All about {shortZone(geometryZone(zone))} →</button></div>
           </aside>
         {/if}
@@ -339,7 +358,9 @@
           </div>
         {:else}<p class="notice">No monitored connections for this zone.</p>{/each}
       {/if}
+      {#if snapshot}{@render netLine()}{/if}
     </aside>
+    <section class="panel"><ZoneBalance zone={geometryZone(zone)} {production} flows={flowSeries} error={productionError || europeError}/></section>
     <section class="panel"><ProductionBars {production} error={productionError}/></section>
     {#if !snapshot}
       {#if !error}<p role="status">Fetching from the sources…</p>{/if}
@@ -409,7 +430,7 @@
     {:else}
     <section class="panel"><h2>Sources</h2><ul>{#each snapshot.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>
     <p><button type="button" onclick={openDemo}>Open the synthetic demo</button></p>
-    <section class="panel"><h2>Production and grid frequency</h2><p class="notice">Production per type: ENTSO-E via Rebase. Frequency: Svenska kraftnät (Nordic), MAVIR (continental), Elexon BMRS (Great Britain) and EirGrid (Ireland).</p></section>
+    <section class="panel"><h2>Production and grid frequency</h2><p class="notice">Production per type and consumption: ENTSO-E via Rebase. Frequency: Svenska kraftnät (Nordic), MAVIR (continental), Elexon BMRS (Great Britain) and EirGrid (Ireland).</p></section>
     {#if europe}<section class="panel"><h2>Europe</h2><ul>{#each europe.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>{/if}
     {/if}
   {/if}
@@ -479,6 +500,9 @@
   .live-table small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
   .live-table small.warn { color: var(--map-warn); }
   li { margin: 4px 0; font-size: 12px; }
+  .net { display: flex; justify-content: space-between; gap: 8px; margin: 0; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; }
+  .net strong { white-space: nowrap; }
+  .net small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
   .connections { list-style: none; margin: 0; padding: 0; }
   .connections li { margin: 0; display: grid; grid-template-columns: 84px 52px minmax(0,1fr) 48px; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
   .mw, .share { text-align: right; }

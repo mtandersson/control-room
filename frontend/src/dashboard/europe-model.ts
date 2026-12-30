@@ -1,4 +1,5 @@
 import type { MapSnapshot } from './model';
+import type { FlowSeries } from './balance';
 import { liveZone } from './live-model.ts';
 import { capacityOf } from './price-scale.ts';
 
@@ -14,6 +15,8 @@ export type EuropeSnapshot = {
   zones: EuropeZone[]; borders: EuropeBorder[];
   series_zone: string|null;
   series: { start: string; end: string; value: number }[];
+  /** Flows on each border of `series_zone`. */
+  flow_series: FlowSeries[];
   sources: { attribution: string; terms: string; source: string }[];
 };
 export const capacityName: Record<CapacityKind, string> = { nordic: 'Flow-based max, Nordic', core: 'Flow-based max, Core', ntc: 'Day-ahead NTC' };

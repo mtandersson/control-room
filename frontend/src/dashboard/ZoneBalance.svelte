@@ -1,0 +1,55 @@
+<script lang="ts">
+  import { formatInstant, formatValue } from './model';
+  import { incomplete, zoneBalance } from './balance';
+  import type { FlowSeries } from './balance';
+  import type { Production } from './live-power';
+  let { zone, production, flows, error }: { zone: string; production: Production|null; flows: FlowSeries[]|null; error: string } = $props();
+  let balance = $derived(production && flows ? zoneBalance(zone, production, flows) : null);
+  let rows = $derived(balance ? [
+    { name: 'Production', group: 'in', part: balance.production },
+    { name: 'Import', group: 'in', part: balance.imports },
+    { name: 'Consumption', group: 'out', part: balance.load },
+    { name: 'Into storage', group: 'out', part: balance.storage },
+    { name: 'Export', group: 'out', part: balance.exports },
+  ].filter(r => r.part || r.name !== 'Into storage') : []);
+  let largest = $derived(Math.max(1, ...rows.map(r => r.part?.mw ?? 0)));
+  const time = (ms: number) => formatInstant(new Date(ms).toISOString());
+  const signed = (mw: number) => `${mw >= .5 ? '+' : ''}${formatValue(Math.round(mw))}`;
+  let stale = $derived(production?.generation_status === 'stale' || production?.consumption_status === 'stale');
+</script>
+<section aria-label="Energy balance">
+  <div class="head"><h3>Energy balance</h3>{#if balance?.at != null}<span>MW, hour from {time(balance.at)}</span>{:else if balance}<span>MW, hourly means</span>{/if}</div>
+  {#if balance && rows.some(r => r.part)}
+    {#each [['in', 'In'], ['out', 'Out']] as [group, title] (group)}
+      <h4>{title}</h4>
+      <ul>{#each rows.filter(r => r.group === group) as row (row.name)}
+        <li><span>{row.name}</span><span class="track"><i style:width={`${Math.max(0, row.part?.mw ?? 0) / largest * 100}%`}></i></span><strong>{row.part ? formatValue(Math.round(row.part.mw)) : '—'}</strong>
+          {#if balance.at === null && row.part}<small>hour from {time(row.part.at)}</small>{/if}</li>
+      {/each}</ul>
+    {/each}
+    {#if balance.difference !== null}
+      <p class="difference"><span>Not accounted for (in − out)</span><strong>{signed(balance.difference)}</strong></p>
+      {#if incomplete(balance)}<p class="warn">The difference is large, so production, consumption or flows are probably incomplete at the source.</p>{/if}
+    {:else}
+      <p>{!balance.load ? 'No consumption values for this zone' : !balance.production ? 'No production values for this zone' : !balance.imports ? 'No flows read for this zone yet' : 'The parts have no hour in common'}, so in and out cannot be compared.</p>
+    {/if}
+    {#if balance.missing.length}<p>Not reported for the hour shown: {balance.missing.join(', ')}.</p>{/if}
+    {#if stale}<p>Last refresh failed; showing earlier values.</p>{/if}
+  {:else}
+    <p>{error || (balance ? 'No values for this zone.' : 'Reading production and flows…')}</p>
+  {/if}
+</section>
+<style>
+  .head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin:12px 0 4px; }
+  h3 { font-size:13px; margin:0; }
+  h4 { font-size:11px; font-weight:600; color:var(--muted); margin:6px 0 0; }
+  .head span, p { font-size:11px; color:var(--muted); margin:4px 0 0; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:grid; grid-template-columns:90px minmax(0,1fr) 56px; gap:0 8px; align-items:center; font-size:12px; padding:2px 0; }
+  li small { grid-column:2 / -1; color:var(--muted); }
+  .track { height:8px; border-radius:4px; background:var(--track); overflow:hidden; }
+  i { display:block; height:8px; background:var(--accent); }
+  strong { text-align:right; font-variant-numeric:tabular-nums; }
+  .difference { display:flex; justify-content:space-between; font-size:12px; color:inherit; border-top:1px solid var(--line); margin-top:6px; padding-top:6px; }
+  .warn { color:var(--map-warn); }
+</style>

@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 27] = [
+static GRANTS: [ReviewedGrant; 28] = [
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "neso",
@@ -210,6 +210,14 @@ static GRANTS: [ReviewedGrant; 27] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-entsoe",
         "generation",
+        "ENTSO-E Transparency Platform, via Rebase Grid API.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-entsoe",
+        "total-load",
         "ENTSO-E Transparency Platform, via Rebase Grid API.",
         ENTSOE_TERMS,
         "https://grid.rebase.energy/docs/v1/guides/sources/",
