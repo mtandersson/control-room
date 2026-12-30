@@ -1,12 +1,13 @@
-//! Private real values with an optional local SQLite cache: SE1–SE4 in detail
-//! and an overview of Europe. The default demo never constructs these routers
+//! Private real values with an optional local SQLite cache: SE1–SE4 in detail,
+//! an overview of Europe, and production and grid frequency. The default demo never constructs these routers
 //! or their client.
 //! See `docs/private-live.md`.
 mod europe;
 mod parse;
+mod power;
 mod service;
 
-pub use service::{Fetch, Service};
+pub use service::{Fetch, Post, Service};
 
 use crate::rights::Confidential;
 
@@ -29,20 +30,25 @@ pub enum ConfigError {
     Bind,
 }
 
-/// Both views' routes, reading over the network with whichever keys are set.
+/// All private routes, reading over the network with whichever keys are set.
 pub async fn router(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
 ) -> Result<axum::Router, reqwest::Error> {
     let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
     // One client for both, so that each key still goes to its own origin only.
-    let fetch = service::network(grid_key, fingrid_key)?;
+    let (fetch, post) = service::network(grid_key, fingrid_key)?;
     let mut se = Service::new(fetch.clone());
     if fingrid {
         se = se.with_fingrid();
     }
-    let europe = europe::Europe::new(fetch, keyed).with_local_cache().await;
-    Ok(service::router(se.with_local_cache().await).merge(europe::router(europe)))
+    let europe = europe::Europe::new(fetch.clone(), keyed)
+        .with_local_cache()
+        .await;
+    let power = power::Power::new(fetch, post).with_local_cache().await;
+    Ok(service::router(se.with_local_cache().await)
+        .merge(europe::router(europe))
+        .merge(power::router(power)))
 }
 
 /// Whether the mode is on. `remote` allows a non-loopback bind, for container
