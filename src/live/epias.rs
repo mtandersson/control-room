@@ -122,9 +122,12 @@ async fn read(post: &Post, first: NaiveDate, last: NaiveDate) -> Option<Vec<Poin
         at.with_timezone(&Istanbul)
             .to_rfc3339_opts(SecondsFormat::Secs, false)
     };
+    // Whole days are answered, up to the one `endDate` lies in. Before 14:00
+    // Turkish time EPİAŞ refuses an `endDate` later than the present, so the
+    // last day is named by its first moment.
     let query = serde_json::json!({
         "startDate": stamp(start),
-        "endDate": stamp(end - Duration::seconds(1)),
+        "endDate": stamp(bounds(last, Istanbul)?.0),
     });
     let body = post(url(PRICES, &[]), serde_json::to_vec(&query).ok()?).await?;
     parse(&body, start, end)
@@ -160,14 +163,16 @@ fn parse(body: &[u8], start: DateTime<Utc>, end: DateTime<Utc>) -> Option<Vec<Po
     )
 }
 
-/// Invented answers in the source's own shape: 2500 TRY for every hour asked
-/// for, but tomorrow is not out.
+/// Invented answers in the source's own shape, as before 14:00: 2500 TRY for
+/// every hour of the days asked for, and no answer past the present.
 #[cfg(test)]
 pub(super) fn fake() -> Post {
     Arc::new(|_, request| {
         let asked: serde_json::Value = serde_json::from_slice(&request).unwrap();
         let time = |key: &str| -> DateTime<Utc> { asked[key].as_str().unwrap().parse().unwrap() };
-        let (start, end) = (time("startDate"), time("endDate"));
+        let (start, until) = (time("startDate"), time("endDate"));
+        let last = until.with_timezone(&Istanbul).date_naive();
+        let end = bounds(last, Istanbul).unwrap().1;
         let items: Vec<_> = (0..)
             .map(|n| start + Duration::hours(n))
             .take_while(|at| *at < end)
@@ -177,7 +182,7 @@ pub(super) fn fake() -> Post {
                     "price": 2500.0, "priceUsd": 60.0, "priceEur": 49.0})
             })
             .collect();
-        let body = (start <= Utc::now())
+        let body = (until <= Utc::now())
             .then(|| serde_json::to_vec(&serde_json::json!({ "items": items })).unwrap());
         Box::pin(async move { body })
     })
