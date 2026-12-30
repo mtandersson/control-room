@@ -24,7 +24,19 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 
 ## Run the synthetic demo
 
-Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned development environment with `nix develop`.
+Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned
+flake development environment with `nix develop`. Alternatively, if `direnv`
+is installed and its [shell hook](https://direnv.net/docs/hook.html) is enabled,
+approve the checked-in `.envrc` once from this checkout:
+
+```sh
+direnv allow
+```
+
+The `.envrc` loads the same flake development shell; no application settings,
+provider credentials or data are loaded by it. Run the following build and
+start commands inside either the `nix develop` shell or the direnv-managed
+shell. Without Nix, use the required toolchain directly.
 
 ```sh
 npm ci --prefix frontend
