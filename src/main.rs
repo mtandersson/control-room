@@ -1,21 +1,26 @@
 use control_room::{
     basemap::Basemap,
     domain::Interval,
-    ingest::pilot::{ProviderBudget, ScheduledFlow},
+    ingest::{
+        StopReason,
+        neso::{NesoProviderBudget, ScheduledNeso},
+        pilot::{ProviderBudget, ScheduledFlow},
+    },
     rights::{
         Registry, neso_named_link_ingest_registry, physical_flow_ingest_registry,
         physical_flow_public_registry,
     },
-    runtime::{Application, ReadMode, StartupError},
+    runtime::{Application, CollectionMode, ReadMode, StartupError},
     sources::{
-        neso_pilot::{NesoPilot, import_live_day, validate_import_date},
+        neso::Dataset,
+        neso_pilot::{NesoPilot, PilotLink, import_live_day, validate_import_date},
         pilot::{Pilot, PilotClient, Purpose},
     },
     store::Store,
 };
 use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
 
-const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | import-neso NESO_SOURCE YYYY-MM-DD DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4; NESO_SOURCE = neso-{archive2026|daily}-{nemo-link|britned|north-sea-link|viking-link}";
+const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | import-neso NESO_SOURCE YYYY-MM-DD DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE | collect [nordic|neso|all] ABSOLUTE_DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4; NESO_SOURCE = neso-{archive2026|daily}-{nemo-link|britned|north-sea-link|viking-link}";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,13 +36,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("import-flow") => import_once(&args).await,
         Some("import-neso") => import_neso_once(&args).await,
         Some("scheduled-flow") => scheduled(&args).await,
+        Some("collect") => collect(&args).await,
         _ => Err(USAGE.into()),
+    }
+}
+
+enum CollectionJob {
+    Nordic(Pilot, ScheduledFlow),
+    Neso(NesoPilot, ScheduledNeso),
+}
+impl CollectionJob {
+    fn id(&self) -> String {
+        match self {
+            Self::Nordic(pilot, _) => pilot.id().to_owned(),
+            Self::Neso(pilot, _) => pilot.catalog_id(),
+        }
+    }
+    async fn run(
+        self,
+        slots: Arc<tokio::sync::Semaphore>,
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> StopReason {
+        match self {
+            Self::Nordic(_, job) => job.run(slots, stop).await,
+            Self::Neso(_, job) => job.run(slots, stop).await,
+        }
     }
 }
 
 async fn serve(
     application: Application,
-    jobs: Vec<ScheduledFlow>,
+    jobs: Vec<CollectionJob>,
     private_store: Option<Store>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bind: SocketAddr = std::env::var("CONTROL_ROOM_BIND")
@@ -51,7 +80,7 @@ async fn serve(
     );
     if !jobs.is_empty() {
         eprintln!(
-            "Scheduled flow import enabled for {} explicitly selected pilot(s); synthetic demo remains independent.",
+            "Scheduled flow import enabled for {} prepared pilot(s); synthetic demo remains independent.",
             jobs.len()
         );
     }
@@ -62,8 +91,9 @@ async fn serve(
         let slots = slots.clone();
         let receiver = receiver.clone();
         tasks.push(tokio::spawn(async move {
+            let id = job.id();
             let reason = job.run(slots, receiver).await;
-            eprintln!("Scheduled flow runner stopped: {reason:?}");
+            eprintln!("Scheduled flow runner {id} stopped: {reason:?}");
         }));
     }
     let signal_stop = stop.clone();
@@ -214,9 +244,10 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
             Pilot::EnerginetDk2Se4 => energinet.clone(),
         };
         // Finish validating every job before starting any I/O.
-        jobs.push(
+        jobs.push(CollectionJob::Nordic(
+            pilot,
             ScheduledFlow::prepare(store.clone(), pilot, start, budget, client.clone()).await?,
-        );
+        ));
     }
     let basemap = Basemap::from_environment();
     let (application, private_store) = match mode {
@@ -237,9 +268,148 @@ async fn scheduled(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> 
     serve(application, jobs, private_store).await
 }
 
+/// Reject contradictory legacy read flags, relative paths and unreviewed
+/// source groups before opening a database or constructing any HTTP clients.
+fn collect_config<'a>(
+    args: &'a [OsString],
+    read_mode: &ReadMode,
+) -> Result<(CollectionMode, &'a Path), &'static str> {
+    let [_, group, path] = args else {
+        return Err(USAGE);
+    };
+    if read_mode != &ReadMode::Demo {
+        return Err(
+            "collect selects both collection and eligible public history; omit the separate history environment settings",
+        );
+    }
+    let mode = group
+        .to_str()
+        .and_then(CollectionMode::from_id)
+        .ok_or(USAGE)?;
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err("collect requires an absolute local SQLite file path");
+    }
+    Ok((mode, path))
+}
+
+async fn collect(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let read_mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
+    let (mode, path) = collect_config(args, &read_mode)?;
+    let registry = mode.registry()?;
+    // Check eligibility before creating a database. If one provider's grant is
+    // expired, it must not block other currently authorized, disjoint sources.
+    let mut keys = Vec::new();
+    if mode.nordic() {
+        keys.extend(Pilot::ALL.into_iter().map(Pilot::key));
+    }
+    if mode.neso() {
+        keys.extend(PilotLink::ALL.into_iter().map(|link| {
+            NesoPilot {
+                dataset: Dataset::Daily,
+                link,
+            }
+            .key()
+        }));
+    }
+    if !keys.iter().any(|key| {
+        use control_room::rights::{Operation, RightsKey, Viewer, series_scope};
+        let scope = series_scope(key);
+        let right = RightsKey {
+            provider: key.provider.as_str(),
+            series: key.upstream_series.as_str(),
+            scope: &scope,
+        };
+        let viewer = Viewer::anonymous();
+        [Operation::Ingest, Operation::Retain, Operation::ReadApi]
+            .into_iter()
+            .all(|op| registry.authorize(right, &viewer, op, |_| ()).is_ok())
+    }) {
+        return Err("no currently authorized collection pilot is available".into());
+    }
+    let store = open_store(path, registry).await?;
+    let mut jobs = Vec::new();
+    // Prepare all streams locally before listener startup. A stale/invalid
+    // cursor, unavailable rights or broken source disables only that runner,
+    // never resets/skips its durable cursor or substitutes other data.
+    if mode.nordic() {
+        let client = Arc::new(PilotClient::new()?);
+        let svk = Arc::new(ProviderBudget::new(Pilot::SvkSe3Se4));
+        let energinet = Arc::new(ProviderBudget::new(Pilot::EnerginetDk2Se4));
+        for pilot in Pilot::ALL {
+            let budget = match pilot {
+                Pilot::SvkSe3Se4 | Pilot::SvkDk2Se4 => svk.clone(),
+                Pilot::EnerginetDk2Se4 => energinet.clone(),
+            };
+            match ScheduledFlow::prepare_recent(store.clone(), pilot, budget, client.clone()).await
+            {
+                Ok(job) => jobs.push(CollectionJob::Nordic(pilot, job)),
+                Err(error) => eprintln!("Collection pilot {} unavailable: {error}", pilot.id()),
+            }
+        }
+    }
+    if mode.neso() {
+        let budget = Arc::new(NesoProviderBudget::new());
+        for link in PilotLink::ALL {
+            // The archive remains a separate manually imported product. Do
+            // not automatically treat the archive as a rolling provider.
+            let pilot = NesoPilot {
+                dataset: Dataset::Daily,
+                link,
+            };
+            match ScheduledNeso::prepare_recent(store.clone(), pilot, budget.clone()).await {
+                Ok(job) => jobs.push(CollectionJob::Neso(pilot, job)),
+                Err(error) => eprintln!(
+                    "Collection pilot {} unavailable: {error}",
+                    pilot.catalog_id()
+                ),
+            }
+        }
+    }
+    if jobs.is_empty() {
+        eprintln!(
+            "No collection pilot could start; serving retained history only. Inspect the safe source diagnostics before retrying."
+        );
+    }
+    let application =
+        Application::from_collection_store_with_basemap(store, mode, Basemap::from_environment())?;
+    serve(application, jobs, None).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_cli_is_explicit_absolute_and_rejects_ambiguous_legacy_flags() {
+        let args = ["collect", "all", "/data/control-room.sqlite"].map(OsString::from);
+        assert_eq!(
+            collect_config(&args, &ReadMode::Demo),
+            Ok((CollectionMode::All, Path::new("/data/control-room.sqlite")))
+        );
+        let read = ReadMode::CombinedFlowHistory {
+            database: "/data/control-room.sqlite".into(),
+        };
+        assert!(collect_config(&args, &read).is_err());
+        for group in ["demo", "https://example.invalid", "all,neso", ""] {
+            let invalid = ["collect", group, "/data/control-room.sqlite"].map(OsString::from);
+            assert!(collect_config(&invalid, &ReadMode::Demo).is_err());
+        }
+        let relative = ["collect", "nordic", "local.sqlite"].map(OsString::from);
+        assert!(collect_config(&relative, &ReadMode::Demo).is_err());
+    }
+    #[tokio::test]
+    async fn invalid_collection_group_does_not_create_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-created.sqlite");
+        let args = [
+            OsString::from("collect"),
+            OsString::from("invalid"),
+            path.into_os_string(),
+        ];
+        assert!(collect(&args).await.is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn public_scheduler_requires_exact_same_absolute_store_and_explicit_flag() {
         let path = Path::new("/data/flows.sqlite");
