@@ -8,7 +8,6 @@
 //!
 //! None of them needs a key.
 use super::service::{Fetch, iso, url};
-use crate::sources::elexon::Link;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -36,16 +35,22 @@ fn ordered(points: BTreeMap<DateTime<Utc>, (DateTime<Utc>, f64)>) -> Vec<Point> 
         .collect()
 }
 
-/// GB's links to one neighbouring zone, and whether the Grid border runs out
-/// of GB. `FUELINST` counts power into GB as positive.
-fn links(border: &str) -> Option<(&'static [Link], f64)> {
+/// `FUELINST` codes of GB's links to one neighbouring zone, and whether the
+/// Grid border runs out of GB. `FUELINST` counts power into GB as positive.
+fn links(border: &str) -> Option<(&'static [&'static str], f64)> {
     Some(match border {
-        "border:BE~GB" => (&[Link::Nemo], 1.0),
-        "border:DK-DK1~GB" => (&[Link::Viking], 1.0),
-        "border:FR~GB" => (&[Link::Ifa, Link::Ifa2, Link::ElecLink], 1.0),
-        "border:GB~IE" => (&[Link::EastWest, Link::Greenlink, Link::Moyle], -1.0),
-        "border:GB~NL" => (&[Link::BritNed], -1.0),
-        "border:GB~NO-NO2" => (&[Link::NorthSeaLink], -1.0),
+        // Nemo
+        "border:BE~GB" => (&["INTNEM"], 1.0),
+        // Viking
+        "border:DK-DK1~GB" => (&["INTVKL"], 1.0),
+        // IFA, IFA2 and ElecLink
+        "border:FR~GB" => (&["INTFR", "INTIFA2", "INTELEC"], 1.0),
+        // East-West, Greenlink and Moyle
+        "border:GB~IE" => (&["INTEW", "INTGRNL", "INTIRL"], -1.0),
+        // BritNed
+        "border:GB~NL" => (&["INTNED"], -1.0),
+        // North Sea Link
+        "border:GB~NO-NO2" => (&["INTNSL"], -1.0),
         _ => return None,
     })
 }
@@ -66,7 +71,7 @@ async fn fuelinst(
     fetch: &Fetch,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-    only: &[Link],
+    only: &[&str],
 ) -> Option<BTreeMap<(String, DateTime<Utc>), f64>> {
     #[derive(Deserialize)]
     struct Page {
@@ -77,7 +82,7 @@ async fn fuelinst(
         ("publishDateTimeFrom", from.as_str()),
         ("publishDateTimeTo", to.as_str()),
     ];
-    query.extend(only.iter().map(|link| ("fuelType", link.code())));
+    query.extend(only.iter().map(|&code| ("fuelType", code)));
     let body = fetch(url(&format!("{ELEXON}/datasets/FUELINST"), &query)).await?;
     let mut page: Page = serde_json::from_slice(&body).ok()?;
     page.data.sort_by_key(|row| row.published);
@@ -96,7 +101,7 @@ pub(super) async fn flow(fetch: &Fetch, border: &str, now: DateTime<Utc>) -> Opt
     let rows = fuelinst(fetch, now - Duration::hours(12), now, links).await?;
     let mut sums: BTreeMap<DateTime<Utc>, (usize, f64)> = BTreeMap::new();
     for ((kind, start), value) in rows {
-        if links.iter().any(|link| link.code() == kind) {
+        if links.contains(&kind.as_str()) {
             let sum = sums.entry(start).or_default();
             sum.0 += 1;
             sum.1 += value;
@@ -304,6 +309,22 @@ mod tests {
             let bytes = serde_json::to_vec(&body).unwrap();
             Box::pin(async move { Some(bytes) })
         })
+    }
+
+    #[test]
+    fn every_british_border_has_its_own_links() {
+        let expected: [(&str, &[&str], f64); 6] = [
+            ("border:BE~GB", &["INTNEM"], 1.0),
+            ("border:DK-DK1~GB", &["INTVKL"], 1.0),
+            ("border:FR~GB", &["INTFR", "INTIFA2", "INTELEC"], 1.0),
+            ("border:GB~IE", &["INTEW", "INTGRNL", "INTIRL"], -1.0),
+            ("border:GB~NL", &["INTNED"], -1.0),
+            ("border:GB~NO-NO2", &["INTNSL"], -1.0),
+        ];
+        for (border, codes, sign) in expected {
+            assert_eq!(links(border), Some((codes, sign)), "{border}");
+        }
+        assert_eq!(links("border:DE-LU~FR"), None);
     }
 
     #[tokio::test]

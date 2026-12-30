@@ -135,7 +135,7 @@ export function boundaryAnchor(shapeA:Shape,shapeB:Shape):FlowAnchor|null {
   return closest&&Number.isFinite(best)?result('gap',middle(...closest),...closest):null;
 }
 
-/** Shared immutable polygon cache for both demo and historical map views.
+/** Shared immutable polygon cache for the demo and live maps.
  * A reversed lookup returns the same center, with orientation re-ordered. */
 export function pairAnchors(geometries:ReadonlyMap<string,Shape>) {
   const cache=new Map<string,FlowAnchor|null>();
@@ -153,14 +153,12 @@ export function pairAnchors(geometries:ReadonlyMap<string,Shape>) {
 }
 
 export const GLYPH_LENGTH_PX=32;
-export const GLYPH_LANE_PX=22;
 export type ScreenGlyph={center:Coordinate;start:Coordinate;end:Coordinate;head:Coordinate;bearing:number;kind:'arrow'|'zero'|'missing'};
 /** The arrow is a constant-size screen glyph, not a geographically scaled
- * path. Lane displacement remains canonical on sign reversal. */
-export function screenGlyph(anchor:FlowAnchor,project:(p:Coordinate)=>Coordinate,value:number|null,lane=0):ScreenGlyph|null {
-  const base=project(anchor.center),a=project(anchor.towardA),b=project(anchor.towardB);
-  const u=unit(minus(b,a));if(!u||![...base,...a,...b,lane].every(Number.isFinite))return null;
-  const center:Coordinate=[base[0]-u[1]*lane*GLYPH_LANE_PX,base[1]+u[0]*lane*GLYPH_LANE_PX];
+ * path. */
+export function screenGlyph(anchor:FlowAnchor,project:(p:Coordinate)=>Coordinate,value:number|null):ScreenGlyph|null {
+  const center=project(anchor.center),a=project(anchor.towardA),b=project(anchor.towardB);
+  const u=unit(minus(b,a));if(!u||![...center,...a,...b].every(Number.isFinite))return null;
   const sign=value!==null&&value<0?-1:1,dir:Coordinate=[u[0]*sign,u[1]*sign],half=GLYPH_LENGTH_PX/2;
   const start:Coordinate=[center[0]-dir[0]*half,center[1]-dir[1]*half];
   const end:Coordinate=[center[0]+dir[0]*half,center[1]+dir[1]*half];

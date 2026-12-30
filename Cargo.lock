@@ -210,7 +210,6 @@ dependencies = [
  "chrono-tz",
  "dotenvy",
  "futures-util",
- "httpdate",
  "mime_guess",
  "reqwest",
  "roxmltree",

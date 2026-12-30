@@ -21,7 +21,7 @@ sentinels=(.env frontend/.env.local frontend/src/.env.production
   frontend/src/dashboard/assets/local.PMTILES
   frontend/src/dashboard/assets/credentials.json
   src/local.db-wal src/local.sqlite src/private.pem src/.npmrc
-  src/.aws/credentials migrations/local.db frontend/tests/fixture.bin
+  src/.aws/credentials frontend/tests/fixture.bin
   data/local.sqlite root-credential.txt)
 for sentinel in "${sentinels[@]}"; do
   mkdir -p "$context/$(dirname "$sentinel")"
@@ -37,7 +37,7 @@ for expected in Cargo.toml Cargo.lock LICENSE scripts/third-party-notices.sh \
   third-party/pmtiles-LICENSE third-party/murmurhash-js-LICENSE \
   third-party/crc-catalog-LICENSE frontend/package.json frontend/package-lock.json \
   frontend/index.html frontend/tsconfig.json frontend/vite.config.ts \
-  frontend/src/dashboard/assets/zones.geojson src/main.rs migrations/0001_domain.sql; do
+  frontend/src/dashboard/assets/zones.geojson src/main.rs; do
   grep -Fxq "context/$expected" "$work/paths" || { echo "Missing required context input: $expected" >&2; exit 1; }
 done
 for sentinel in "${sentinels[@]}"; do
@@ -46,7 +46,7 @@ for sentinel in "${sentinels[@]}"; do
   fi
 done
 # Nothing outside these compile-time paths should enter the build context.
-if ! awk '/^context\// && $0 !~ /^context\/(Dockerfile|LICENSE|Cargo\.(toml|lock)|third-party(\/.*)?|scripts\/?|scripts\/third-party-notices\.sh|frontend\/?|frontend\/(package(-lock)?\.json|index\.html|tsconfig\.json|vite\.config\.ts)|frontend\/src(\/.*)?|src(\/.*)?|migrations(\/.*)?)?$/ { bad=1 } END { exit bad+0 }' "$work/paths"; then
+if ! awk '/^context\// && $0 !~ /^context\/(Dockerfile|LICENSE|Cargo\.(toml|lock)|third-party(\/.*)?|scripts\/?|scripts\/third-party-notices\.sh|frontend\/?|frontend\/(package(-lock)?\.json|index\.html|tsconfig\.json|vite\.config\.ts)|frontend\/src(\/.*)?|src(\/.*)?)?$/ { bad=1 } END { exit bad+0 }' "$work/paths"; then
   echo 'Unexpected path in Docker context' >&2; exit 1
 fi
 echo 'PASS: required source inputs retained; invented secrets and local artifacts excluded from actual Docker context.'

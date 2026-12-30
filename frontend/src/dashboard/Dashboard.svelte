@@ -6,7 +6,6 @@
   import type { Border, Snapshot, Series, Reading } from './model';
   import { zoneList, isGeometryZone, hasMarketInGeometry } from './geometry';
   import './dashboard.css';
-  let { historyAvailable=false, openHistory }: {historyAvailable?:boolean;openHistory?:()=>void}=$props();
 
   let latest = $state(iso(Date.parse(DEMO_ANCHOR)));
   let at = $state(iso(Date.parse(DEMO_ANCHOR)));
@@ -138,7 +137,7 @@
 <main class="dashboard">
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div>
-    <div class="top-meta">{#if historyAvailable}<button type="button" onclick={openHistory}>Historical observations</button>{/if}<span class="demo-chip">DEMO · SYNTHETIC DATA</span><span class="mode-chip"><span class={["status-dot", isLatest && "live"]}></span>{isLatest ? 'Latest demo' : 'Historical replay'}</span></div>
+    <div class="top-meta"><span class="demo-chip">DEMO · SYNTHETIC DATA</span><span class="mode-chip"><span class={["status-dot", isLatest && "live"]}></span>{isLatest ? 'Latest demo' : 'Historical replay'}</span></div>
   </header>
   <div class="panels overview">
     <section class="panel main-panel" aria-labelledby="map-title">

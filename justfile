@@ -14,7 +14,7 @@ dev:
     cargo build --locked
 
     export CONTROL_ROOM_BIND=127.0.0.1:8080
-    watchexec --restart --watch src --watch migrations --watch Cargo.toml --watch Cargo.lock -- cargo run --locked &
+    watchexec --restart --watch src --watch Cargo.toml --watch Cargo.lock -- cargo run --locked &
     backend=$!
     trap 'kill "$backend" ${frontend:-} 2>/dev/null || true; wait' EXIT
     (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort) &

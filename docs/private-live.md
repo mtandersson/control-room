@@ -302,7 +302,7 @@ private. To clear it, stop the server and remove the cache file.
 The SE1–SE4 view stores one snapshot and the Europe view one row per series.
 The file contains parsed observations, timestamps and source status.
 Credentials and raw responses stay out of SQLite. The server falls back to
-memory if it cannot open the file. The public history API uses separate storage.
+memory if it cannot open the file.
 
 ## Behaviour and limits
 
@@ -322,8 +322,7 @@ memory if it cannot open the file. The public history API uses separate storage.
 - Each source fails on its own. An earlier value is kept and marked stale;
   synthetic values are never substituted.
 - Access is checked against a separate rights registry whose grants are
-  restricted to the local owner. Anonymous (public) viewers are denied, and the
-  mode cannot be combined with the public history API. The review expires on
+  restricted to the local owner. Anonymous (public) viewers are denied. The review expires on
   30 December 2027, after which the sources show as unavailable until re-reviewed.
 - "Spot value" is price × consumption for the same interval, not a household bill.
 

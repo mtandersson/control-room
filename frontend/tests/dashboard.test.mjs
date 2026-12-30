@@ -26,6 +26,8 @@ test('zero prices have no sign and small negative ones keep theirs', () => {
   assert.equal(formatValue(-0),'0');
   assert.equal(formatValue(Math.round(-0.4)),'0');
   assert.equal(formatValue(-0.01),'-0.01');
+  assert.equal(formatValue(0.001),'0.001');
+  assert.equal(formatValue(-0.001),'-0.001');
 });
 test('the price table states missing intervals and tells the repeated hour apart', () => {
   // The clock goes back on 25 October 2026: 02:00-03:00 occurs twice.
@@ -103,46 +105,6 @@ test('screen label packing prioritizes active labels and avoids overlap/offscree
 });
 
 
-import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, hasRetainedBounds, historyMap, HISTORY_EPOCH, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
-const historyDescriptor=(id='svk-dk2-se4',provider='svk',a='DK2',b='SE4',resolution_seconds=900)=>({id,provider,upstream_series:'fixture',scope:`physical-flow|${a}|${b}|${resolution_seconds}s`,resolution_seconds,expected_delay_seconds:86400,unit:'MW',currency:null,attribution:{name:'Fixture',licence:'Fixture',source_url:'https://example.com'}});
-const historyPoint=(value_milli,status='available')=>({start:'2026-01-15T12:00:00Z',end:'2026-01-15T12:15:00Z',value_milli,status,quality:'reported',published_at:null,first_seen:'2026-01-16T12:00:00Z',source_revision:1,adapter_version:'1',rights_version:'1',delivery_age_seconds:86400});
-test('historical data map filters overlapping sources, preserves signed values, never substitutes last known or price',()=>{
-  const svk=historyDescriptor();const ener=historyDescriptor('energinet-dk2-se4','energinet','DK2','SE4',300);
-  const snapshot={mode:'persisted',at:'2026-01-15T12:00:00Z',as_of:'2026-01-16T12:00:00Z',readings:[{series:svk,reading:historyPoint(null,'unavailable'),last_known:{reading:historyPoint(123456),age_at_requested_seconds:600,stale:false}},{series:ener,reading:historyPoint(-125001),last_known:null}]};
-  const map=historyMap(snapshot,'svk');assert.equal(map.borders.length,1);assert.equal(map.borders[0].flow.value,null);assert.ok(map.zones.every(z=>!('price' in z)));
-  assert.equal(historyMap(snapshot,'energinet').borders[0].flow.value,-125.001);assert.equal(historyMap({...snapshot,mode:'demo'},'svk').borders.length,0);
-  assert.equal(formatPoint(historyPoint(123456)), '123.456');assert.equal(numberValue(historyPoint(0)),0);assert.equal(numberValue(historyPoint(Number.MAX_SAFE_INTEGER+1)),null);
-  assert.equal(borderOf({...svk,scope:'physical-flow|DK2|SE4|300s'}),null);assert.equal(borderOf({...svk,unit:'EUR/MWh'}),null);
-});
-test('only an authorized catalog with ordered paired retained bounds is ready for historical readings',()=>{
- const cap={mode:'persisted',as_of:'2026-01-16T12:00:00Z',series:[{series:historyDescriptor(),earliest_start:null,latest_end:null}]};
- assert.equal(hasRetainedBounds(cap),false);
- assert.equal(hasRetainedBounds({...cap,series:[]}),false);
- assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:00:00Z'}]}),false);
- assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:15:00Z',latest_end:'2026-01-15T12:00:00Z'}]}),false);
- assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:00:00Z',latest_end:'2026-01-15T12:15:00Z'}]}),true);
-});
-test('historical controls choose a reported interval/source and bound native-aligned windows',()=>{
- const a={series:historyDescriptor(),earliest_start:'2026-01-10T00:00:00Z',latest_end:'2026-01-15T12:15:00Z'};
- const b={series:historyDescriptor('energinet-dk2-se4','energinet','DK2','SE4',300),earliest_start:null,latest_end:'2026-01-15T12:20:00Z'};
- const cap={mode:'persisted',as_of:'2026-01-16T12:00:00Z',series:[a,b]};
- assert.equal(defaultCoverage(cap,null).series.id,b.series.id);assert.equal(defaultCoverage(cap,a.series.id).series.id,a.series.id);
- assert.deepEqual(windowFor('2026-01-15T12:12:34Z',300,24),['2026-01-14T12:15:00.000Z','2026-01-15T12:15:00.000Z']);
- assert.equal(inputTime('2026-02-31T12:00'),null);assert.equal(inputTime('2026-01-15T12:00'),'2026-01-15T12:00:00.000Z');
- assert.equal(sourceLink('javascript:alert(1)'),null);assert.equal(sourceLink('https://user:pass@example.com'),null);assert.equal(ageLabel(86400),'1 d 0 h');
-});
-
-test('history accepts exact native points and documented gaps, rejects mismatched pages and empty catalog',()=>{
- const descriptor=historyDescriptor();const from='2026-01-15T12:00:00Z',to='2026-01-15T12:15:00Z',as_of='2026-01-16T12:00:00Z';
- const point=historyPoint(123456);const page={mode:'persisted',series:descriptor,as_of,from,to,next_from:null,points:[point]};
- assert.ok(validHistoryPage(page,descriptor,from,to,as_of));assert.ok(!validHistoryPage({...page,points:[]},descriptor,from,to,as_of));
- assert.ok(!validHistoryPage({...page,next_from:to},descriptor,from,to,as_of));
- const gap={...point,value_milli:null,status:'documented_gap',quality:null,documented_gap:{description:'Source-declared gap'}};assert.ok(validNativePoint(gap,descriptor));assert.equal(numberValue(gap),null);assert.ok(!validNativePoint({...gap,value_milli:0},descriptor));
- const snapshot={mode:'persisted',at:from,as_of,readings:[{series:descriptor,reading:gap,last_known:null}]};assert.equal(acceptedSnapshot(snapshot,from,as_of).readings.length,1);
- assert.throws(()=>acceptedSnapshot({...snapshot,mode:'demo'},from,as_of));assert.throws(()=>acceptedSnapshot({...snapshot,at:to},to,as_of));
- assert.equal(usableCoverage({mode:'persisted',as_of,series:[]}).length,0);
-});
-
 test('display periods have one clock per endpoint and preserve timezone, midnight and repeated DST hours',()=>{
  const start='2026-01-15T12:00Z',end='2026-01-15T12:15Z';
  assert.equal(formatDay(start),'15 Jan 2026');
@@ -152,24 +114,6 @@ test('display periods have one clock per endpoint and preserve timezone, midnigh
  assert.equal(period({start:'2026-01-15T22:45Z',end:'2026-01-15T23:00Z'}),'15 Jan 2026 · 23:45 GMT+1 – 16 Jan 2026, 00:00 GMT+1');
  assert.equal(period({start:'2026-10-25T00:45Z',end:'2026-10-25T01:00Z'}),'25 Oct 2026 · 02:45 GMT+2 – 02:00 GMT+1');
  assert.equal(chartTick(Date.parse(start)), '15 Jan\n13:00 GMT+1');
-});
-
-test('native thousandths never display a nonzero flow as zero; map and table share precision',()=>{
- for (const [milli,signed,directed] of [[1,'0.001','DK2 → SE4'],[-1,'-0.001','SE4 → DK2'],[4,'0.004','DK2 → SE4'],[-4,'-0.004','SE4 → DK2'],[0,'0','No net flow']]) {
-  const point=historyPoint(milli);
-  const snapshot={mode:'persisted',at:point.start,as_of:'2026-01-16T12:00Z',readings:[{series:historyDescriptor(),reading:point,last_known:null}]};
-  const border=historyMap(snapshot,'svk').borders[0];
-  assert.equal(direction(border),directed);
-  assert.equal(formatPoint(point),signed);
-  assert.equal(formatValue(Math.abs(border.flow.value)),signed.replace('-',''));
- }
- assert.equal(formatPoint(historyPoint(null,'unavailable')),'Unavailable');
-});
-
-test('historical windows at the Unix epoch never request negative timestamps',()=>{
- assert.deepEqual(windowFor(HISTORY_EPOCH,900,24),[HISTORY_EPOCH,'1970-01-01T00:15:00.000Z']);
- assert.deepEqual(windowFor('1970-01-01T00:05:00Z',300,6),[HISTORY_EPOCH,'1970-01-01T00:10:00.000Z']);
- assert.deepEqual(windowFor('1970-01-02T00:00:00Z',900,24),['1970-01-01T00:15:00.000Z','1970-01-02T00:15:00.000Z']);
 });
 
 import { majorPlaces, labelCrossesFlow } from '../src/dashboard/place-labels.ts';
@@ -204,9 +148,7 @@ test('offline context label avoids horizontal/vertical/diagonal physical lines a
  assert.equal(labelCrossesFlow(box,{ax:200,ay:0,bx:200,by:200}),false);
 });
 
-import "./named-link.test.mjs";
-
-import { boundaryAnchor, pairAnchors, screenGlyph, GLYPH_LENGTH_PX, GLYPH_LANE_PX } from '../src/dashboard/flow-anchors.ts';
+import { boundaryAnchor, pairAnchors, screenGlyph, GLYPH_LENGTH_PX } from '../src/dashboard/flow-anchors.ts';
 const rectangle=(x0,y0,x1,y1)=>({type:'Polygon',coordinates:[[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]]]});
 test('schematic placement uses a shared seam or the nearest separated polygon edges, never zone centers',()=>{
  const a=rectangle(0,0,1,1),b=rectangle(1,0,2,1),gap=rectangle(4,0,5,1);
@@ -227,15 +169,10 @@ test('every catalogued zone pair has a finite deterministic schematic anchor inc
  const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
  const ids=new Map(geo.features.map(f=>[({SE_3:'SE3',SE_4:'SE4',DK_2:'DK2'})[f.properties.zone]??f.properties.zone,f.geometry]));
  const catalog=await readFile(new URL('../../src/demo/catalog.rs',import.meta.url),'utf8');
- // Test the actual current catalog plus both named-history geometry aliases,
- // without fixing the catalog size or requiring an extra copy of its entries.
+ // The actual current catalog, without fixing its size.
  const pairs=[...catalog.matchAll(/border!\("([^\"]+)", "([^\"]+)"\)/g)].map(([,a,b])=>[a,b]);
- // These separately reviewed historical aliases must always be tested even
- // if a future demo catalog does not include them. Deduplicate the union.
- pairs.push(['GB','NO_2'],['DK_1','GB']);
- const unique=[...new Map(pairs.map(p=>[p.join('|'),p])).values()];
  const resolve=pairAnchors(ids);
- for(const [a,b] of unique){
+ for(const [a,b] of pairs){
   const anchor=resolve(a,b);assert.ok(anchor,`${a}↔${b} placement`);
   assert.ok([anchor.center,anchor.towardA,anchor.towardB].flat().every(Number.isFinite),`${a}↔${b} finite`);
   assert.ok(['boundary','gap'].includes(anchor.kind));
@@ -246,19 +183,19 @@ test('every catalogued zone pair has a finite deterministic schematic anchor inc
  assert.equal(resolve('DE_LU','DK_1').kind,'boundary','simplified outlines may intersect without a common segment');
  for(const [a,b] of [['DK2','SE4'],['GB','NO_2'],['DK_1','GB']])assert.equal(resolve(a,b).kind,'gap');
 });
-test('short glyph length, sign, zero/missing and parallel lanes are stable at all settled viewport scales',()=>{
+test('short glyph length, sign, zero and missing are stable at all settled viewport scales',()=>{
  const anchor=boundaryAnchor(rectangle(0,0,1,1),rectangle(1,0,2,1));
  const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
  for(const zoom of [2,3.8,5,8]){
   const scale=2**zoom,project=([x,y])=>[x*scale+200,-y*scale+100];
-  const forward=screenGlyph(anchor,project,625,-0.5),reverse=screenGlyph(anchor,project,-625,-0.5);
+  const forward=screenGlyph(anchor,project,625),reverse=screenGlyph(anchor,project,-625);
   assert.equal(forward.kind,'arrow');assert.ok(forward.end[0]>forward.start[0]);
   assert.deepEqual(forward.center,reverse.center);assert.deepEqual(forward.start,reverse.end);assert.deepEqual(forward.end,reverse.start);
   assert.ok(Math.abs(dist(forward.start,forward.end)-GLYPH_LENGTH_PX)<1e-8);
   assert.ok(Math.abs(Math.cos((forward.bearing-reverse.bearing)*Math.PI/180)+1)<1e-8);
-  const other=screenGlyph(anchor,project,0,0.5),missing=screenGlyph(anchor,project,null,0.5);
+  const other=screenGlyph(anchor,project,0),missing=screenGlyph(anchor,project,null);
   assert.equal(other.kind,'zero');assert.equal(missing.kind,'missing');assert.deepEqual(other.center,missing.center);
-  assert.ok(Math.abs(dist(other.center,forward.center)-GLYPH_LANE_PX)<1e-8);
+  assert.deepEqual(other.center,forward.center);
  }
  assert.equal(screenGlyph(anchor,()=>[0,0],123),null,'invalid viewport projection must omit glyph');
 });

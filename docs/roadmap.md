@@ -2,6 +2,8 @@
 
 This is a plan, not a claim that the features exist. Each issue should produce a reviewed PR with explicit acceptance tests; keep the single-process architecture. Cross-cutting constraints: no personal configuration or credentials in Git, no unlicensed data fixtures, no fake real-time values.
 
+Decided 30 December 2026: the app stays private. The public parts of steps 5 and 7, built for a few physical flow series, were removed again; real values are shown in the [private live view](private-live.md).
+
 ## Phase 0 – Foundation
 
 1. Initialise Rust application, embedded frontend, lockfiles, CI and one-container smoke test.
