@@ -27,7 +27,7 @@
   const restore = () => { const asked=new URLSearchParams(location.search).get('mode'); mode = asked==='persisted'?'persisted':live&&asked!=='demo'?'live':'demo'; initialized=true; };
   function switchMode(next:Mode) {
     const url=new URL(location.href);
-    for(const key of ['at','series','zone','border','as_of']) url.searchParams.delete(key);
+    for(const key of ['at','series','zone','border','as_of','view']) url.searchParams.delete(key);
     if(next==='persisted' || (next==='demo'&&live)) url.searchParams.set('mode',next); else url.searchParams.delete('mode');
     history.pushState(null,'',url); mode=next;
   }

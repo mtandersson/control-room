@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { capacityOf, priceScale, NO_PRICE } from '../src/dashboard/price-scale.ts';
 import { test } from 'node:test';
 import { orderedBorders, shareOfMaximum, withEurope, zoneConnections } from '../src/dashboard/europe-model.ts';
 
@@ -31,4 +32,20 @@ test('a zone abroad keeps the fresher Swedish reading of a shared connection', (
   const map = { zones: [], borders: [{ id: 'S', a: 'SE3', b: 'FI', flow: { value: 5, start: 'then', source: 'fingrid' } }] };
   const rows = zoneConnections({ borders: [border('FI', 'SE3', 7), border('EE', 'FI', 2)] }, map, 'FI');
   assert.deepEqual(rows.map(r => [r.a, r.b, r.mw, r.source]), [['SE3', 'FI', 5, 'fingrid'], ['EE', 'FI', 2, 'rebase-entsoe']]);
+});
+
+test('price colours follow the prices on screen and never guess', () => {
+  const scale = priceScale([10, 20, 30, 40, 50, 60]);
+  assert.equal(scale.bins.length, 6);
+  assert.notEqual(scale.color(10), scale.color(60));
+  assert.equal(scale.color(null), NO_PRICE);
+  assert.equal(priceScale([]).bins.length, 0);
+  assert.equal(priceScale([7, 7, 7]).bins.length, 1);
+  assert.equal(priceScale([7, 7, 7, 7, 7, 7, 90]).bins.length, 2);
+});
+test('capacity share is absent without a maximum and may exceed 100 %', () => {
+  assert.equal(capacityOf({ mw: -150 }, 100, 'ntc').share, 150);
+  assert.equal(capacityOf({ mw: 5 }, null, 'ntc'), undefined);
+  assert.equal(capacityOf({ mw: 5 }, 0, 'ntc'), undefined);
+  assert.equal(capacityOf(null, 100, 'ntc'), undefined);
 });

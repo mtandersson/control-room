@@ -1,4 +1,6 @@
 import type { MapSnapshot } from './model';
+import { liveZone } from './live-model.ts';
+import { capacityOf } from './price-scale.ts';
 
 export type CapacityKind = 'nordic'|'core'|'ntc';
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
@@ -54,7 +56,9 @@ export function withEurope(map: MapSnapshot, europe: EuropeSnapshot | null): Map
   const pair = (a: string, b: string) => [a, b].sort().join('|');
   const measured = new Set(map.borders.filter(b => b.flow.value !== null).map(b => pair(b.a, b.b)));
   const added = europe.borders.flatMap(b => b.flow && !measured.has(pair(b.a, b.b)) ? [{ id: `${b.a}-${b.b}`, a: b.a, b: b.b,
-    flow: { value: Math.round(b.flow.mw), unit: 'MW', start: b.flow.at, end: '', source, quality: 'reported' } }] : []);
+    canonicalA: liveZone(b.a), canonicalB: liveZone(b.b),
+    flow: { value: Math.round(b.flow.mw), unit: 'MW', start: b.flow.at, end: '', source, quality: 'reported' },
+    capacity: b.capacity_kind ? capacityOf(b.flow, maximumAlongFlow(b), b.capacity_kind) : undefined }] : []);
   const replaced = new Set(added.map(b => pair(b.a, b.b)));
   return {
     zones: map.zones.map(z => z.price?.value != null ? z : { ...z, price: prices.get(z.id) ?? z.price }),

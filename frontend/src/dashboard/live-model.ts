@@ -1,4 +1,5 @@
 import type { MapSnapshot, Zone } from './model';
+import { capacityOf } from './price-scale.ts';
 
 export type LivePoint = { start: string; end: string; value: number };
 export type LiveSeries = { fallback_starts?: string[]; status: 'ok'|'stale'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
@@ -71,6 +72,7 @@ export function liveMap(anchors: ZoneAnchor[], snapshot: LiveSnapshot | null, no
   const borders = (snapshot?.borders ?? []).filter(b => !b.link).map(b => ({
     id: b.a + '-' + b.b, a: geometryZone(b.a), b: geometryZone(b.b),
     canonicalA: b.a, canonicalB: b.b,
+    capacity: capacityOf(b.flow, maximumInFlowDirection(b), 'nordic'),
     flow: {
       value: b.flow?.mw ?? null, unit: 'MW', start: b.flow?.at ?? '', end: '',
       source: b.flow_source ?? '', quality: b.flow ? 'reported' : 'missing'
