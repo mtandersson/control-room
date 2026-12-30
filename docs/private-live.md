@@ -119,7 +119,14 @@ here, and Cyprus and Ukraine have one only with `ENTSOE`. No exchange was found
 that publishes one for Bosnia and Herzegovina, and Türkiye's shows its prices only to
 registered accounts. Great Britain, Ukraine and Moldova have their own sections
 below.
-Forward-filled ENTSO-E points are shown as reported.
+
+ENTSO-E leaves a point out when its value equals the one before
+([curve type A03](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Introduction_of_different_time_series_v1.4.1.pdf),
+section 4.3). Reading it back is decoding, not estimation, so those points are
+shown like the others. The Grid API marks them `a03_forward_fill`; for flows they
+are nearly always the zeros of the direction the power does not take. Nothing is
+carried past the end of the period ENTSO-E published. Within a period, a value
+that was never reported cannot be told apart from a repeated one.
 
 The first read of each series after a start reaches seven days back, except
 Great Britain's flows (12 hours), market index (24 hours) and exchange rate (the
@@ -180,7 +187,8 @@ actual generation per type from ENTSO-E for the last 30 hours, plus eSett's
 settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
 type without values is left out, and one the API cannot read keeps its earlier
-values, marked stale. Forward-filled ENTSO-E points are shown as reported.
+values, marked stale. Repeated ENTSO-E points are read as described under
+[Europe overview](#europe-overview).
 `consumption` holds the zone's `load` for the same hours and, per type, what
 storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
 asked for, at most every 15 minutes, in four requests,
