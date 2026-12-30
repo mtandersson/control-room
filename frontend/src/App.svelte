@@ -2,10 +2,13 @@
   import { onMount } from 'svelte';
   import Dashboard from './dashboard/Dashboard.svelte';
   import HistoryDashboard from './dashboard/HistoryDashboard.svelte';
+  import LiveDashboard from './dashboard/LiveDashboard.svelte';
   import { getJson } from './dashboard/model';
   import { hasRetainedBounds, usableCoverage } from './dashboard/history-model';
   import type { Capabilities } from './dashboard/history-model';
-  let mode = $state<'demo'|'persisted'>('demo');
+  type Mode = 'demo'|'persisted'|'live';
+  let mode = $state<Mode>('demo');
+  let live = $state(false);
   let initialized = $state(false);
   let capabilities = $state<Capabilities|null>(null);
   let capabilityEpoch = $state(0);
@@ -19,11 +22,13 @@
   let initialChecks=0, everRetained=false, generation=0, mounted=false;
   let currentRequest:AbortController|undefined;
   let pollTimer:ReturnType<typeof setTimeout>|undefined;
-  const restore = () => { mode = new URLSearchParams(location.search).get('mode')==='persisted'?'persisted':'demo'; initialized=true; };
-  function switchMode(next:'demo'|'persisted') {
+  // A server with the private live view opts in explicitly, so it is the
+  // default there. Everywhere else the synthetic demo stays the default.
+  const restore = () => { const asked=new URLSearchParams(location.search).get('mode'); mode = asked==='persisted'?'persisted':live&&asked!=='demo'?'live':'demo'; initialized=true; };
+  function switchMode(next:Mode) {
     const url=new URL(location.href);
     for(const key of ['at','series','zone','border','as_of']) url.searchParams.delete(key);
-    if(next==='persisted') url.searchParams.set('mode','persisted'); else url.searchParams.delete('mode');
+    if(next==='persisted' || (next==='demo'&&live)) url.searchParams.set('mode',next); else url.searchParams.delete('mode');
     history.pushState(null,'',url); mode=next;
   }
   function stopPoll() {
@@ -61,13 +66,19 @@
     }
   }
   onMount(()=>{
-    mounted=true;restore();void refreshCapabilities();
+    mounted=true;void refreshCapabilities();
+    const probe=new AbortController();
+    // A separate probe so that opening the page never triggers an upstream fetch.
+    fetch('/api/v1/live/se/available',{signal:probe.signal}).then(result=>{ live=result.status===204; }).catch(()=>{}).finally(()=>{ if(!probe.signal.aborted) restore(); });
     addEventListener('popstate',restore);
-    return()=>{mounted=false;generation++;stopPoll();currentRequest?.abort();removeEventListener('popstate',restore);};
+    return()=>{mounted=false;generation++;stopPoll();currentRequest?.abort();probe.abort();removeEventListener('popstate',restore);};
   });
 </script>
 {#if initialized}
-  {#if mode==='demo'}
+  {#if mode==='live'}
+    <LiveDashboard openDemo={()=>switchMode('demo')}/>
+  {:else if mode==='demo'}
+    {#if live}<p class="live-return"><button type="button" onclick={()=>switchMode('live')}>← Real data, SE1–SE4</button></p>{/if}
     <Dashboard historyAvailable={capabilities!==null} openHistory={()=>switchMode('persisted')}/>
   {:else if capabilities&&retained}
     <HistoryDashboard {capabilities} {capabilityEpoch} {refreshing} refreshRetained={refreshCapabilities} openDemo={()=>switchMode('demo')}/>

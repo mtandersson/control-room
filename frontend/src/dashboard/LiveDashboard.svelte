@@ -1,0 +1,102 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import PriceChart from './PriceChart.svelte';
+  import { formatInstant, formatValue, getJson } from './model';
+  import { at, latest, maximumInFlowDirection, spotValuePerHour, suspectLatest } from './live-model';
+  import type { LiveSeries, LiveSnapshot } from './live-model';
+  import './dashboard.css';
+  let { openDemo }: { openDemo: () => void } = $props();
+  const POLL_MS = 60_000;
+  let snapshot = $state<LiveSnapshot|null>(null);
+  let error = $state('');
+  let now = $state(Date.now());
+  let zone = $state('SE3');
+  let selected = $derived(snapshot?.zones.find(z => z.id === zone));
+  const readings = (series: LiveSeries, unit: string) =>
+    series.points.map(p => ({ ...p, unit, source: series.source ?? '', quality: 'reported' }));
+  const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
+  const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
+  onMount(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const result = await getJson<LiveSnapshot>('/api/v1/live/se', {}, controller.signal);
+        if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
+        snapshot = result; error = '';
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        error = failure instanceof Error ? failure.message : 'Data unavailable.';
+      }
+      now = Date.now();
+      timer = setTimeout(poll, POLL_MS);
+    }
+    poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  });
+</script>
+
+<main class="dashboard">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Swedish bidding zones</p></div></div>
+    <div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="demo-chip">PRIVATE · REAL DATA</span></div>
+  </header>
+  <div class="intro"><div><p class="eyebrow">SE1 – SE4</p><h2>Live overview<span>.</span></h2><p>Price, consumption, physical flows and transfer capacity for your own use. Sources publish with different delays, so every value shows its delivery time.</p></div></div>
+  {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if !snapshot}
+    {#if !error}<p role="status">Fetching from the sources…</p>{/if}
+  {:else}
+    <section class="panel" aria-labelledby="zones-title">
+      <h2 id="zones-title">Zones</h2>
+      <div class="table-scroll"><table class="live-table"><thead><tr><th>Zone</th><th>Price now<small>EUR/MWh</small></th><th>Consumption<small>MW</small></th><th>Spot value of that load<small>EUR per hour</small></th></tr></thead>
+        <tbody>{#each snapshot.zones as z (z.id)}
+          <tr><th scope="row"><button type="button" class="plain-link" aria-pressed={zone === z.id} onclick={() => zone = z.id}>{z.id}</button></th>
+            <td>{formatValue(at(z.price, now)?.value)}<small>{note(z.price.status) || (z.price.source === 'elprisetjustnu' ? 'Fallback source' : '')}</small></td>
+            <td>{rounded(latest(z.load)?.value)}<small>{note(z.load.status)} {latest(z.load) ? `at ${formatInstant(latest(z.load)!.start)}` : ''}</small>{#if suspectLatest(z.load)}<small class="warn">Sudden change in the newest values; likely to be revised.</small>{/if}</td>
+            <td>{rounded(spotValuePerHour(z.price, z.load))}</td></tr>
+        {/each}</tbody></table></div>
+      <p class="notice">Spot value is wholesale price times consumption in the same quarter. It is not a household cost: taxes, grid fees and supplier margins are not included. The newest consumption quarters can still be revised.</p>
+    </section>
+    {#if selected}
+      <div class="live-charts">
+        <section class="panel"><h2>{zone} day-ahead price · EUR/MWh</h2>
+          {#if selected.price.points.length}<PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>{:else}<p class="notice">No price values.</p>{/if}
+        </section>
+        <section class="panel"><h2>{zone} consumption since yesterday · MW</h2>
+          {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>{:else}<p class="notice">No consumption values.</p>{/if}
+        </section>
+      </div>
+    {/if}
+    <section class="panel" aria-labelledby="borders-title">
+      <h2 id="borders-title">Flows and transfer capacity</h2>
+      <p class="notice">{note(snapshot.flow_status) && `Flows: ${note(snapshot.flow_status)}`} {note(snapshot.capacity_status) && `Capacity: ${note(snapshot.capacity_status)}`}</p>
+      <div class="table-scroll"><table class="live-table"><thead><tr><th>Connection</th><th>Latest flow<small>MW and direction</small></th><th>Maximum then<small>MW, same direction</small></th><th>Maximum now<small>MW → / ←</small></th></tr></thead>
+        <tbody>{#each snapshot.borders as border (border.a + border.b + (border.link ?? ''))}
+          <tr><th scope="row">{border.a} – {border.b}{#if border.link}<small>{border.link}</small>{/if}</th>
+            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
+            <td>{rounded(maximumInFlowDirection(border))}</td>
+            <td>{rounded(border.capacity_now?.a_to_b)} / {rounded(border.capacity_now?.b_to_a)}</td></tr>
+        {/each}</tbody></table></div>
+      <p class="notice">Maximum is JAO's flow-based maximum exchange for one connection on its own. The values cannot all be reached at once and must not be added together.</p>
+    </section>
+    {#if snapshot.monthly_use}
+      <section class="panel"><h2>Monthly consumption · GWh</h2>
+        <div class="table-scroll"><table class="live-table"><thead><tr><th>Month</th>{#each snapshot.zones as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
+          <tbody>{#each [...snapshot.monthly_use.months.entries()].reverse() as [i, month] (month)}<tr><th scope="row">{month.replace('M', '-')}</th>{#each snapshot.monthly_use.gwh as values, zoneIndex (zoneIndex)}<td>{rounded(values[i])}</td>{/each}</tr>{/each}</tbody></table></div>
+        <p class="notice">{note(snapshot.monthly_status)} Official statistics, largely model-based, published with about two months' delay.</p>
+      </section>
+    {/if}
+    <section class="panel"><h2>Sources</h2><ul>{#each snapshot.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>
+  {/if}
+</main>
+
+<style>
+  section { margin-bottom: 14px; }
+  .live-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; }
+  .table-scroll { overflow-x: auto; }
+  .live-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .live-table th, .live-table td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .live-table small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+  .live-table small.warn { color: #f4d28e; }
+  li { margin: 4px 0; font-size: 12px; }
+</style>
