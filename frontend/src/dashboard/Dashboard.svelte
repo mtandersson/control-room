@@ -153,7 +153,7 @@
       <EnergyMap snapshot={snapshotForSelection} selected={zone} initialRegion="europe" onSelect={selectZone} onSelectBorder={selectBorder} selectedSeries={borderId??undefined} {showPrice} {showFlow} />
       <div class="map-legend" aria-label="Map legend">
         <div><strong>PRICE · EUR/MWh</strong><div class="key-items"><span><i style="background:#5479d5"></i>&lt; 0</span><span><i style="background:#296b83"></i>0–25</span><span><i style="background:#2b918f"></i>&gt;25–75</span><span><i style="background:#a18c4b"></i>&gt;75–150</span><span><i style="background:#bc6848"></i>&gt;150</span><span><i style="background:#233240"></i>No data</span></div></div>
-        <div><strong>PHYSICAL NET FLOW · MW</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div><p class="notice">Select a flow path or label to inspect its signed MW history. Physical flows only, not scheduled exchanges. Ambiguous crossings can be selected using the pair table below.</p></div>
+        <div><strong>PHYSICAL NET FLOW · MW</strong><div class="key-items"><span class="arrow-key">⟶ wider = more</span><span>● zero</span><span>┄ missing</span></div><p class="notice">Select a short boundary or separated-zone gap indicator, or its label, to inspect signed MW history. Indicators are schematic, not cable routes. Physical flows only, not scheduled exchanges. Use the pair table when nearby indicators overlap.</p></div>
       </div>
       <div class="timeline">
         <div class="section-header"><div><p class="eyebrow">02 / DELIVERY TIME</p><h3>{isLatest ? 'Latest demo interval' : 'Historical replay'}</h3></div><button type="button" class="primary" disabled={isLatest} onclick={() => at = latest}>Back to latest</button></div>
@@ -180,7 +180,7 @@
       <hr>
       <div class="section-header"><div><p class="eyebrow">04 / EXCHANGES</p><h2>Adjacent physical flows</h2></div></div>
       <table class="border-table"><caption class="sr-only">Flows connected to {zone}</caption><thead><tr><th>Pair · Direction</th><th>Absolute MW</th></tr></thead><tbody>{#each borders as b (b.id)}<tr><th scope="row"><button type="button" class="plain-link" data-flow-choice={b.id} aria-pressed={borderId===b.id} onclick={()=>selectBorder(b.id)}>{b.a} / {b.b}</button><small>{direction(b)}</small><small>{period(b.flow)}</small></th><td>{magnitude(b)}<small>{b.flow.value === null ? 'Missing' : 'Synthetic'}</small></td></tr>{:else}<tr><td colspan="2">No adjacent flow readings.</td></tr>{/each}</tbody></table>
-      <p class="notice">One signed net-flow observation per zone pair. Paths are schematic; this does not represent individual power lines.</p>
+      <p class="notice">One signed net-flow observation per zone pair. Boundary and gap indicators are schematic; they do not represent individual power lines.</p>
       <hr><p class="eyebrow">05 / PROVENANCE</p><h2>Data status</h2><p class="notice">Source: synthetic demo. All observations are generated examples. No live market source, API credentials or forecast model are in use.</p>
     </aside>
   </div>
