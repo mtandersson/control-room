@@ -7,10 +7,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const [configured, unconfigured, denied, union, namedOnly] = process.argv.slice(2).map(value=>new URL(value));
-assert.ok(configured&&unconfigured&&denied&&union&&namedOnly);
-for(const url of [configured,unconfigured,denied,union,namedOnly]) assert.equal(url.hostname,'127.0.0.1');
-const origins=new Set([configured.origin,unconfigured.origin,denied.origin,union.origin,namedOnly.origin]);
+const [configured, unconfigured, denied, union, namedOnly, refreshable, empty] = process.argv.slice(2).map(value=>new URL(value));
+assert.ok(configured&&unconfigured&&denied&&union&&namedOnly&&refreshable&&empty);
+for(const url of [configured,unconfigured,denied,union,namedOnly,refreshable,empty]) assert.equal(url.hostname,'127.0.0.1');
+const origins=new Set([configured.origin,unconfigured.origin,denied.origin,union.origin,namedOnly.origin,refreshable.origin,empty.origin]);
 const profile=await mkdtemp(join(tmpdir(),'control-room-invented-browser-'));
 const flags=['--headless=new','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,'--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--disable-dev-shm-usage','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'];
 // Isolated CI runner/local sandbox only, never the owner's browser profile.
@@ -148,6 +148,10 @@ async function call(method,params={}){const mid=++id;let timer;const p=new Promi
 async function evaluate(expression){const r=await call('Runtime.evaluate',{expression,returnByValue:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
 async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,150));}throw new Error('Timed out: '+expression);}
  await call('Page.enable');await call('Runtime.enable');await call('Network.enable');await call('Fetch.enable',{patterns:[{urlPattern:'*',requestStage:'Request'}]});
+ // Accelerate only the 15-second availability timer on the isolated empty
+ // test origins. Requests and mutable Store observations remain actual Rust
+ // responses. This verifies the hard polling budget without a five-minute CI wait.
+ await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{if(!${JSON.stringify([refreshable.origin,empty.origin,denied.origin,unconfigured.origin])}.includes(location.origin))return;const original=window.setTimeout;window.__availabilityTimers=0;window.setTimeout=function(fn,ms,...rest){if(ms===15000){window.__availabilityTimers++;return original.call(this,fn,250,...rest);}return original.call(this,fn,ms,...rest);};})()`});
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
  await call('Page.navigate',{url:configured.href});
  await until(`document.querySelector('.demo-chip')!==null && document.querySelector('[data-zone=SE4]')!==null && document.querySelector('.chart svg')!==null && [...document.querySelectorAll('button')].some(b=>b.textContent==='Historical observations')`);
@@ -192,7 +196,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.ok(!new URL(await evaluate(`location.href`)).searchParams.has('mode'));
  const unavailable=new URL(unconfigured);unavailable.searchParams.set('mode','persisted');await call('Page.navigate',{url:unavailable.href});await until(`document.querySelector('[role=alert]')?.textContent.includes('No synthetic data has been substituted')`);
  const absentMessage=await evaluate(`document.querySelector('[role=alert]').textContent`);
- assert.equal(await evaluate(`document.querySelector('.demo-chip')!==null`),false);assert.equal(await evaluate(`document.querySelector('.chart')!==null`),false);
+ assert.equal(await evaluate(`document.querySelector('.demo-chip')!==null`),false);assert.equal(await evaluate(`document.querySelector('.chart')!==null`),false);assert.equal(await evaluate(`window.__availabilityTimers`),0);
  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Open synthetic demo').click()`);await until(`document.querySelector('.demo-chip')!==null`);
  assert.ok(!await evaluate(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Historical observations')`));
  // The denied endpoint actually uses an empty rights registry, not a
@@ -205,7 +209,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.equal((await fetch(deniedSeries)).status,404,'a known denied series is not addressable');
  const deniedLink=new URL(denied);deniedLink.searchParams.set('mode','persisted');await call('Page.navigate',{url:deniedLink.href});await until(`document.querySelector('[role=alert]')?.textContent.includes('No synthetic data has been substituted')`);
  assert.equal(await evaluate(`document.querySelector('[role=alert]').textContent`),absentMessage,'empty authorized catalog must be indistinguishable from unavailable route');
- assert.equal(await evaluate(`document.querySelector('.chart')!==null`),false);
+ assert.equal(await evaluate(`document.querySelector('.chart')!==null`),false);assert.equal(await evaluate(`window.__availabilityTimers`),0);
  await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Open synthetic demo').click()`);await until(`document.querySelector('.demo-chip')!==null`);
  assert.ok(!await evaluate(`[...document.querySelectorAll('button')].some(b=>b.textContent==='Historical observations')`));
  // Named-only source products: default geography covers Europe, not Nordic
@@ -279,6 +283,72 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  const namedHref=await evaluate(`location.href`);assert.equal(new URL(namedHref).searchParams.get('series'),'neso-daily-fixture-one');
  await call('Page.navigate',{url:namedHref});await until(`document.querySelector('.history-input select')?.value==='neso-daily-fixture-one' && document.querySelector('.price-table summary')?.textContent.includes('(48)')`);
  assert.ok(!requests.slice(namedStart).some(u=>['/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)),'named-only and union historical interactions never request demo readings');
+ // An explicit source which is no longer authorized cannot silently select
+ // the latest alternative, including a URL preserved after refresh failure.
+ for(const retainedTime of ['2026-10-25T00:00:00Z',null]) {
+  const removedUrl=new URL(configured);removedUrl.search=new URLSearchParams({mode:'persisted',series:'neso-daily-fixture-one',...(retainedTime?{at:retainedTime}:{})}).toString();
+  const removedStart=requests.length;await call('Page.navigate',{url:removedUrl.href});
+  await until(`document.querySelector('[role=alert]')?.textContent.includes('No other series has been substituted')`);
+  assert.equal(await evaluate(`document.querySelector('.chart')!==null||document.querySelector('.demo-chip')!==null`),false);
+  const view=new URL(await evaluate(`location.href`));assert.equal(view.searchParams.get('series'),'neso-daily-fixture-one');if(retainedTime)assert.equal(Date.parse(view.searchParams.get('at')),Date.parse(retainedTime));
+  assert.ok(!requests.slice(removedStart).some(u=>['/api/v1/persisted/snapshot','/api/v1/persisted/series','/api/v1/snapshot','/api/v1/series'].includes(new URL(u).pathname)));
+  await evaluate(`(()=>{const el=document.querySelector('.history-input select');el.value='svk-se3-se4';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(`document.querySelector('.history-input select')?.value==='svk-se3-se4'&&document.querySelector('.price-table summary')?.textContent.includes('(96)')`);
+  assert.equal(Date.parse(new URL(await evaluate(`location.href`)).searchParams.get('at')),Date.parse(retainedTime??'2026-10-25T23:45:00Z'));
+ }
+ // Actual mutable initially-empty test store: no retained chart until a
+ // loopback-only test mutation stages the first invented observation.
+ // The ordinary entry point advertises the authorized archive even before
+ // the writer has retained its first observation; the demo remains labelled.
+ await call('Page.navigate',{url:refreshable.href});
+ await until(`document.querySelector('.demo-chip')!==null&&[...document.querySelectorAll('button')].some(b=>b.textContent==='Historical observations')`);
+ await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Historical observations').click()`);
+ await until(`document.querySelector('[role=status]')?.textContent.includes('Waiting for retained observations')`);
+ assert.equal(await evaluate(`document.querySelector('.demo-chip')!==null||document.querySelector('.chart')!==null`),false);
+ const refreshStart=requests.length;
+ const freshUrl=new URL(refreshable);freshUrl.search=new URLSearchParams({mode:'persisted',series:'svk-se3-se4',at:'2026-10-25T00:00:00Z'}).toString();
+ await call('Page.navigate',{url:freshUrl.href});
+ await until(`document.querySelector('[role=status]')?.textContent.includes('Waiting for retained observations')`);
+ assert.equal(await evaluate(`document.querySelector('.chart')!==null||document.querySelector('.demo-chip')!==null`),false);
+ assert.ok(!requests.slice(refreshStart).some(u=>['/api/v1/persisted/snapshot','/api/v1/persisted/series'].includes(new URL(u).pathname)));
+ assert.equal((await fetch(new URL('/__fixture/retain',refreshable),{method:'POST'})).status,204);
+ const retainedRow=()=>evaluate(`document.querySelector('.zones-panel tr[data-series="svk-se3-se4"] td')?.textContent.trim()`);
+ await until(`document.querySelector('.mode-chip')?.textContent.includes('NOT LIVE')&&document.querySelector('.history-input select')?.value==='svk-se3-se4'&&document.querySelector('.zones-panel tr[data-series="svk-se3-se4"] td')?.textContent.trim()==='10'&&document.querySelector('.price-table summary')?.textContent.includes('(96)')`);
+ assert.equal(new URL(await evaluate(`location.href`)).searchParams.get('at'),'2026-10-25T00:00:00.000Z');
+ const countCapabilities=()=>requests.slice(refreshStart).filter(u=>new URL(u).origin===refreshable.origin&&new URL(u).pathname==='/api/v1/persisted/capabilities').length;
+ const afterFirst=countCapabilities();assert.ok(afterFirst>=2,'automatic check discovers retained observations');await delay(600);assert.equal(countCapabilities(),afterFirst,'polling stops when retained bounds appear');
+ const refreshButton=`[...document.querySelectorAll('button')].find(b=>b.textContent==='Refresh retained observations')`;
+ // Hold the first refresh's real snapshot and series after HTTP success,
+ // ignoring the aborted signal so we can deliver them after a later refresh.
+ await evaluate(`(()=>{const original=window.fetch;window.__heldRefresh=[];window.__releaseRefresh=[];window.__refreshHold=true;window.fetch=async(input,init)=>{const u=new URL(String(input),location.origin);if(window.__refreshHold&&['/api/v1/persisted/snapshot','/api/v1/persisted/series'].includes(u.pathname)){const response=await original(input,{...init,signal:undefined});window.__heldRefresh.push(u.pathname);await new Promise(r=>window.__releaseRefresh.push(r));return response;}return original(input,init);};})()`);
+ const initialCutoff=await evaluate(`document.querySelector('.knowledge-cutoff').dateTime`);
+ await evaluate(`${refreshButton}.click()`);await until(`window.__heldRefresh.length===2`);
+ const heldCutoff=await evaluate(`document.querySelector('.knowledge-cutoff').dateTime`);
+ assert.notEqual(heldCutoff,initialCutoff);
+ assert.equal(await evaluate(`document.querySelector('.zones-panel tr[data-series="svk-se3-se4"]')!==null`),false,'old retained values never appear under newer cutoff while loading');
+ await evaluate(`window.__refreshHold=false`);
+ assert.equal((await fetch(new URL('/__fixture/retain',refreshable),{method:'POST'})).status,204);
+ await evaluate(`${refreshButton}.click()`);
+ await until(`document.querySelector('.zones-panel tr[data-series="svk-se3-se4"] td')?.textContent.trim()==='25'&&document.querySelector('.price-table summary')?.textContent.includes('(96)')&&document.querySelector('.price-table tbody tr:last-child td')?.textContent.trim()==='25'`);
+ const newCutoff=await evaluate(`document.querySelector('.knowledge-cutoff').dateTime`);assert.notEqual(newCutoff,heldCutoff);
+ assert.equal(new URL(await evaluate(`location.href`)).searchParams.get('at'),'2026-10-25T00:00:00.000Z');
+ assert.equal(await evaluate(`document.querySelector('.history-input select').value`),'svk-se3-se4');
+ await evaluate(`window.__releaseRefresh.forEach(release=>release());window.__releaseRefresh=[]`);await delay(400);
+ assert.equal(await retainedRow(),'25');assert.equal(await evaluate(`document.querySelector('.price-table tbody tr:last-child td').textContent.trim()`),'25');assert.equal(await evaluate(`document.querySelector('.knowledge-cutoff').dateTime`),newCutoff);
+ await evaluate(`[...document.querySelectorAll('button')].find(b=>b.textContent==='Latest reported interval').click()`);
+ await until(`document.querySelector('.zones-panel tr[data-series="svk-se3-se4"] td')?.textContent.trim()==='80'`);
+ assert.equal(new URL(await evaluate(`location.href`)).searchParams.get('at'),'2026-10-25T02:00:00.000Z');
+ assert.ok(!requests.slice(refreshStart).some(u=>['/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)),'refresh history never requests generated data');
+ // A permanently empty authorized store stops at the documented hard budget,
+ // remains manually refreshable and never starts a chart or synthetic mode.
+ const emptyStart=requests.length;const emptyUrl=new URL(empty);emptyUrl.searchParams.set('mode','persisted');await call('Page.navigate',{url:emptyUrl.href});
+ await until(`document.body.textContent.includes('Automatic availability checks paused')`);
+ const emptyCount=()=>requests.slice(emptyStart).filter(u=>new URL(u).origin===empty.origin&&new URL(u).pathname==='/api/v1/persisted/capabilities').length;
+ assert.equal(emptyCount(),21);assert.equal(await evaluate(`window.__availabilityTimers`),20);
+ await delay(600);assert.equal(emptyCount(),21);
+ await evaluate(`${refreshButton}.click()`);await until(`document.body.textContent.includes('Automatic availability checks paused')`);assert.equal(emptyCount(),22);
+ assert.equal(await evaluate(`document.querySelector('.chart')!==null||document.querySelector('.demo-chip')!==null`),false);
+ assert.ok(!requests.slice(emptyStart).some(u=>['/api/v1/persisted/series','/api/v1/persisted/snapshot','/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)));
  await call('Fetch.disable');
  assert.ok(requests.every(u=>{const url=new URL(u);return !/^https?:$/.test(url.protocol)||origins.has(url.origin);}), 'browser attempted a non-loopback network request');
  assert.equal(exceptions.length,0);
@@ -287,4 +357,4 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
   clearTimeout(startupTimer);
   try{ws?.close();}finally{await stopBrowser();}
  }
- console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, named-only/union products, separate parallel link lanes/signs, GB measurement end, mobile/keyboard and no external requests; test browser and profile closed.');
+ console.log('PASS: history/demo separation, 5/15-minute pagination, source selection, documented gap / evidence and last-known not mapped, URL restore, mobile, absent-config and denied-catalog fallback, named-only/union products, separate parallel link lanes/signs, GB measurement end, mobile/keyboard, bounded initially empty collection refresh, retained selected time and stale cutoff protection, no external requests; test browser and profile closed.');
