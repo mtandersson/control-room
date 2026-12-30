@@ -342,11 +342,11 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  // A permanently empty authorized store stops at the documented hard budget,
  // remains manually refreshable and never starts a chart or synthetic mode.
  const emptyStart=requests.length;const emptyUrl=new URL(empty);emptyUrl.searchParams.set('mode','persisted');await call('Page.navigate',{url:emptyUrl.href});
- await until(`document.body.textContent.includes('Automatic availability checks paused')`);
+ await until(`document.body?.textContent.includes('Automatic availability checks paused')`);
  const emptyCount=()=>requests.slice(emptyStart).filter(u=>new URL(u).origin===empty.origin&&new URL(u).pathname==='/api/v1/persisted/capabilities').length;
  assert.equal(emptyCount(),21);assert.equal(await evaluate(`window.__availabilityTimers`),20);
  await delay(600);assert.equal(emptyCount(),21);
- await evaluate(`${refreshButton}.click()`);await until(`document.body.textContent.includes('Automatic availability checks paused')`);assert.equal(emptyCount(),22);
+ await evaluate(`${refreshButton}.click()`);await until(`document.body?.textContent.includes('Automatic availability checks paused')`);assert.equal(emptyCount(),22);
  assert.equal(await evaluate(`document.querySelector('.chart')!==null||document.querySelector('.demo-chip')!==null`),false);
  assert.ok(!requests.slice(emptyStart).some(u=>['/api/v1/persisted/series','/api/v1/persisted/snapshot','/api/v1/series','/api/v1/snapshot'].includes(new URL(u).pathname)));
  await call('Fetch.disable');
