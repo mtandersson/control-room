@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
   import PriceTable from './PriceTable.svelte';
@@ -45,6 +45,7 @@
   let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
   let panel = $state(false);
+  let panelTitle = $state<HTMLElement>();
   let allFlows = $state(false);
   let theme = $state(DARK);
   const HOUR = 3_600_000;
@@ -102,9 +103,16 @@
   function selectZone(id: string) {
     zone = liveZone(id);
     refetchEurope();
-    if (view === 'map') { chosenLink = null; panel = true; address('map', true); } else address(view, false);
+    if (view === 'map') { chosenLink = null; panel = true; address('map', true); void tick().then(() => panelTitle?.focus()); } else address(view, false);
   }
   function closePanel() { if (panel) { panel = false; address('map', false); } }
+  // Closing hands the keyboard back to the zone the panel was opened from.
+  async function dismissPanel() {
+    if (!panel) return;
+    const id = geometryZone(zone);
+    closePanel(); await tick();
+    (document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
+  }
   const sendsFrom = (b: { a: string; b: string; flow: { value: number|null } }) => (b.flow.value ?? 0) >= 0 ? b.a : b.b;
   function selectLink(id: string) { closePanel(); chosenLink = id; }
   // Read production only for a zone someone is looking at.
@@ -170,7 +178,7 @@
     };
     const initial = new URLSearchParams(location.search).get('zone');
     if (initial) { zone = initial; panel = view === 'map'; }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { chosenLink = null; closePanel(); } };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { chosenLink = null; void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => theme = next);
     const power = new AbortController();
@@ -272,7 +280,7 @@
         {/if}
         {#if panel}
           <aside class="zone-panel" aria-label={`${zoneLabel} details`}>
-            <div class="panel-head"><h2>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={closePanel}>×</button></div>
+            <div class="panel-head"><h2 tabindex="-1" bind:this={panelTitle}>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={dismissPanel}>×</button></div>
             <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh {when === null ? 'now' : 'then'}</span></p>
             <DayPrices readings={dayReadings} at={shownTime} past={when !== null} {loading} colorFor={scale.color} ink={theme} {provider}/>
             <h3>{when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
@@ -483,7 +491,7 @@
   .link-card .close { position: absolute; top: 6px; right: 6px; padding: 2px 9px; }
   .zone-panel { z-index: 6; right: 10px; top: 10px; bottom: 10px; width: 400px; max-width: calc(100% - 20px); overflow: auto; padding: 14px 18px; border-radius: 12px; }
   .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .panel-head h2 { font-size: 22px; margin: 0; }
+  .panel-head h2 { font-size: 22px; margin: 0; outline: 0; }
   .panel-head button { font-size: 20px; min-width: 40px; min-height: 40px; }
   .now { font-size: 34px; font-weight: 800; margin: 2px 0; }
   .now span { font-size: 14px; font-weight: 500; color: var(--muted); }
