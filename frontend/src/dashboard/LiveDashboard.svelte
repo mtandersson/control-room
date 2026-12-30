@@ -1,15 +1,20 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
-  import { capacityOf, priceScale, NO_PRICE } from './price-scale';
+  import { capacityOf, gridArea, loadLevel, priceScale, shortZone } from './price-scale';
+  import { DARK, watchTheme } from './theme';
+  import ProductionBars from './ProductionBars.svelte';
+  import FrequencyChip from './FrequencyChip.svelte';
+  import type { Frequency, Production } from './live-power';
   import EuropeFlows from './EuropeFlows.svelte';
   import { capacityName, withEurope, zoneConnections } from './europe-model';
   import type { EuropeSnapshot } from './europe-model';
-  import { direction, formatInstant, formatValue, getJson } from './model';
+  import { dayStart, direction, formatInstant, formatValue, getJson } from './model';
   import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
   import type { LiveSeries, LiveSnapshot, ZoneAnchor } from './live-model';
   import './dashboard.css';
+  import './live.css';
   let { openDemo }: { openDemo: () => void } = $props();
   const POLL_MS = 60_000;
   let snapshot = $state<LiveSnapshot|null>(null);
@@ -18,9 +23,9 @@
   let zone = $state('SE3');
   let anchors = $state<ZoneAnchor[]>([]);
   let mapError = $state(false);
-  const VIEWS = [['map','Map'],['area','Area'],['links','Links'],['history','History'],['sources','Sources']] as const;
-  type View = typeof VIEWS[number][0];
-  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
+  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History']] as const;
+  type View = typeof VIEWS[number][0]|'sources';
+  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
   let view = $state<View>(viewFrom());
   let chosenLink = $state<string|null>(null);
   let europe = $state<EuropeSnapshot|null>(null);
@@ -35,18 +40,58 @@
   let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'rebase-entsoe', quality: 'reported' })));
   let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
-  function show(next: View) {
+  let panel = $state(false);
+  let allFlows = $state(false);
+  let theme = $state(DARK);
+  let frequency = $state<Frequency|null>(null);
+  let production = $state<Production|null>(null);
+  let productionError = $state('');
+  let width = $state(1440);
+  let height = $state(900);
+  function address(next: View, open: boolean) {
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
-    if (next === 'area') url.searchParams.set('zone', zone); else url.searchParams.delete('zone');
-    history.pushState(null, '', url); view = next; chosenLink = null; window.scrollTo(0, 0);
+    if (next === 'area' || open) url.searchParams.set('zone', zone); else url.searchParams.delete('zone');
+    history.pushState(null, '', url);
+  }
+  function show(next: View) {
+    address(next, false); view = next; panel = false; chosenLink = null; window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
     zone = liveZone(id);
     refetchEurope();
-    show('area');
+    if (view === 'map') { chosenLink = null; panel = true; address('map', true); } else address(view, false);
   }
-  let scale = $derived(priceScale(mapData.zones.flatMap(z => z.price?.value != null ? [z.price.value] : [])));
+  function closePanel() { if (panel) { panel = false; address('map', false); } }
+  const sendsFrom = (b: { a: string; b: string; flow: { value: number|null } }) => (b.flow.value ?? 0) >= 0 ? b.a : b.b;
+  function selectLink(id: string) { closePanel(); chosenLink = id; }
+  // Read production only for a zone someone is looking at.
+  let watched = $derived(panel || view === 'area' ? geometryZone(zone) : null);
+  $effect(() => {
+    const id = watched;
+    production = null; productionError = '';
+    if (!id) return;
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        production = await getJson<Production>('/api/v1/live/production', { zone: id! }, request.signal);
+        productionError = '';
+      } catch {
+        if (request.signal.aborted) return;
+        productionError = 'Production is unavailable for this zone.';
+        const earlier = untrack(() => production);
+        if (earlier) production = { ...earlier, generation_status: 'stale' };
+      }
+      timer = setTimeout(read, 5 * POLL_MS);
+    }
+    read();
+    return () => { request.abort(); clearTimeout(timer); };
+  });
+  let scale = $derived(priceScale(mapData.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme));
+  let zonePrice = $derived(mapData.zones.find(z => z.id === geometryZone(zone))?.price?.value ?? null);
+  let zoneFlows = $derived(mapData.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
+    .sort((x, y) => Math.abs(y.flow.value!) - Math.abs(x.flow.value!)));
   let link = $derived(mapData.borders.find(b => b.id === chosenLink) ?? null);
   const shareOf = (a: string, b: string) => mapData.borders.find(m => [m.a, m.b].sort().join() === [geometryZone(a), geometryZone(b)].sort().join())?.capacity?.share;
   let price = $derived(selected && at(selected.price, now));
@@ -57,6 +102,8 @@
   const provider = (id: string | null) => id ? sourceNames[id] ?? id : 'Unavailable';
   const readings = (series: LiveSeries, unit: string) =>
     series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
+  let allReadings = $derived(abroad ? abroadSeries : selected ? readings(selected.price, 'EUR/MWh') : []);
+  let priceReadings = $derived(allReadings.filter(r => Date.parse(r.start) >= dayStart(now) && Date.parse(r.start) < dayStart(now, 1)));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
   onMount(() => {
@@ -64,10 +111,24 @@
       view = viewFrom(); chosenLink = null;
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) { zone = asked; refetchEurope(); }
+      panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
-    if (initial) zone = initial;
-    addEventListener('popstate', restore);
+    if (initial) { zone = initial; panel = view === 'map'; }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { chosenLink = null; closePanel(); } };
+    addEventListener('popstate', restore); addEventListener('keydown', escape);
+    const stopTheme = watchTheme(next => theme = next);
+    const power = new AbortController();
+    let powerTimer: ReturnType<typeof setTimeout>;
+    async function pollFrequency() {
+      try { frequency = await getJson<Frequency>('/api/v1/live/frequency', {}, power.signal); }
+      catch {
+        if (power.signal.aborted) return;
+        if (frequency) frequency = { areas: frequency.areas.map(a => ({ ...a, status: 'stale' })) };
+      }
+      powerTimer = setTimeout(pollFrequency, POLL_MS);
+    }
+    pollFrequency();
     let europeRequest = new AbortController();
     let europeTimer: ReturnType<typeof setTimeout>;
     async function pollEurope() {
@@ -104,23 +165,41 @@
       timer = setTimeout(poll, snapshot?.refreshing ? 2000 : POLL_MS);
     }
     poll();
-    return () => { removeEventListener('popstate', restore); controller.abort(); clearTimeout(timer); europeRequest.abort(); clearTimeout(europeTimer); };
+    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); power.abort(); clearTimeout(powerTimer); controller.abort(); clearTimeout(timer); europeRequest.abort(); clearTimeout(europeTimer); };
   });
 </script>
 
+<svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
 <main class={['dashboard', 'live', view === 'map' && 'map-view']}>
   <header class="topbar">
-    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div>
+    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="demo-chip">PRIVATE · REAL DATA</span></div>
+    <div class="top-meta"><FrequencyChip {frequency} area="NSA"/></div>
   </header>
   {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <section class="map-page" aria-label="Prices and physical flows now">
       <h2 class="sr-only">Day-ahead prices and physical flows now</h2>
-      <div class="map-stage">
-        <EnergyMap live snapshot={mapData} selected={geometryZone(zone)} initialRegion="europe" onSelect={selectZone}
-          onSelectBorder={id => chosenLink = id} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow />
+      <div class={['map-stage', panel && 'with-panel']}>
+        <EnergyMap live {theme} {allFlows} snapshot={mapData} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
+          onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow panelOpen={panel}
+          covered={width > 680 ? { right: 420, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
+          {#snippet overlay()}
+        <div class="flow-choice" role="group" aria-label="Which flows to draw">
+          <button type="button" aria-pressed={!allFlows} onclick={() => allFlows = false}>Largest flows</button>
+          <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
+        </div>
+        <div class="legend">
+          <strong>Price now, €/MWh</strong>
+          <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
+          <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
+            <button type="button" class="plain-link" onclick={() => show('sources')}>Sources</button></div>
+          {#if snapshot?.refreshing}<p role="status">Refreshing sources…</p>{/if}
+          {#if europe && europe.progress.read < europe.progress.total}<p role="status">Europe: read {europe.progress.read} of {europe.progress.total} series.{europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
+          {#if europe?.progress.failed}<p>{europe.progress.failed} series will be retried.</p>{/if}
+          {#if europeError}<p class="error">Europe data: {europeError}</p>{/if}
+          {#if mapError}<p class="error">Zone markers unavailable.</p>{/if}
+        </div>
         {#if link}
           <div class="link-card" role="status">
             <button type="button" class="close" aria-label="Close" onclick={() => chosenLink = null}>×</button>
@@ -133,17 +212,26 @@
             {#if link.flow.start}<small>{formatInstant(link.flow.start)}</small>{/if}
           </div>
         {/if}
-      </div>
-      <div class="map-foot">
-        <span>Day-ahead price, €/MWh</span>
-        {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}
-        <span class="key"><i style:background={NO_PRICE}></i>no price</span>
-        <span>Flows in MW, % of capacity where known. Not cable routes.</span>
-        {#if snapshot?.refreshing}<span role="status">Refreshing sources…</span>{/if}
-        {#if europe && europe.progress.read < europe.progress.total}<span role="status">Europe: read {europe.progress.read} of {europe.progress.total} series.{europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</span>{/if}
-        {#if europe?.progress.failed}<span>{europe.progress.failed} series will be retried.</span>{/if}
-        {#if europeError}<span class="error">Europe data: {europeError}</span>{/if}
-        {#if mapError}<span class="error">Zone markers unavailable.</span>{/if}
+        {#if panel}
+          <aside class="zone-panel" aria-label={`${zoneLabel} details`}>
+            <div class="panel-head"><h2>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={closePanel}>×</button></div>
+            <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh now</span></p>
+            {#if priceReadings.length}
+              <h3>Price today <span>same colours as the map</span></h3>
+              <PriceChart readings={priceReadings} from={priceReadings[0].start} to={priceReadings.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme} height={150}/>
+            {:else}<p class="notice">No prices for today for this zone yet.</p>{/if}
+            <h3>Connections now <span>MW · share of capacity</span></h3>
+            <ul class="connections">{#each zoneFlows as b (b.id)}
+              <li><span>{b.flow.value === 0 ? 'with' : sendsFrom(b) === geometryZone(zone) ? 'to' : 'from'} <strong>{shortZone(b.a === geometryZone(zone) ? b.b : b.a)}</strong></span><strong class="mw">{rounded(Math.abs(b.flow.value!))}</strong>
+                <span class="track">{#if b.capacity}<i class={loadLevel(b.capacity.share)} style:width={`${Math.min(100, b.capacity.share)}%`}></i>{/if}</span>
+                <span class={['share', loadLevel(b.capacity?.share)]}>{b.capacity ? `${b.capacity.share} %` : '–'}</span></li>
+            {:else}<li>No measured connections.</li>{/each}</ul>
+            <ProductionBars {production} error={productionError}/>
+            <div class="panel-foot"><FrequencyChip {frequency} area={gridArea(geometryZone(zone))}/><button type="button" class="plain-link" onclick={() => show('area')}>All about {shortZone(geometryZone(zone))} →</button></div>
+          </aside>
+        {/if}
+          {/snippet}
+        </EnergyMap>
       </div>
     </section>
   {:else if view === 'area'}
@@ -162,9 +250,9 @@
         {:else}
           <p class="notice">{abroad.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
         {/if}
-        <p class="scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
+        <p class="chart-scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
         {#if abroadSeries.length}
-          <PriceChart readings={abroadSeries} from={abroadSeries[0].start} to={abroadSeries.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color}/>
+          <PriceChart readings={abroadSeries} from={abroadSeries[0].start} to={abroadSeries.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme}/>
         {/if}
         <h3>Physical flows · MW</h3>
         {#each abroadBorders as b (b.a + b.b)}
@@ -181,9 +269,9 @@
         {:else}
           <p class="notice">No current price for this zone.</p>
         {/if}
-        <p class="scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
+        <p class="chart-scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
         {#if selected?.price.points.length}
-          <PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color}/>
+          <PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme}/>
         {/if}
         {#if selected && latest(selected.load)}
           <p class="notice">Consumption · {rounded(latest(selected.load)?.value)} MW · {formatInstant(latest(selected.load)!.start)} {note(selected.load.status)}</p>
@@ -201,13 +289,14 @@
         {:else}<p class="notice">No monitored connections for this zone.</p>{/each}
       {/if}
     </aside>
+    <section class="panel"><ProductionBars {production} error={productionError}/></section>
     {#if !snapshot}
       {#if !error}<p role="status">Fetching from the sources…</p>{/if}
     {:else}
       {#if selected}
       <div class="live-charts">
         <section class="panel"><h2>{zone} consumption since yesterday · MW</h2>
-          {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>{:else}<p class="notice">No consumption values.</p>{/if}
+          {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" ink={theme}/>{:else}<p class="notice">No consumption values.</p>{/if}
         </section>
       </div>
     {/if}
@@ -269,6 +358,7 @@
     {:else}
     <section class="panel"><h2>Sources</h2><ul>{#each snapshot.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>
     <p><button type="button" onclick={openDemo}>Open the synthetic demo</button></p>
+    <section class="panel"><h2>Production and grid frequency</h2><p class="notice">Production per type: ENTSO-E via Rebase. Frequency: Svenska kraftnät (Nordic), MAVIR (continental), Elexon BMRS (Great Britain) and EirGrid (Ireland).</p></section>
     {#if europe}<section class="panel"><h2>Europe</h2><ul>{#each europe.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>{/if}
     {/if}
   {/if}
@@ -286,22 +376,39 @@
     .live { padding-bottom: 68px; }
     .live.map-view { padding-bottom: 56px; }
     .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 6px 0; }
-    .live .brand p, .live .brand-mark, .live .top-meta button { display: none; }
-    nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: #101e2c; border-top: 1px solid var(--line); }
+    .live .brand p, .live .brand-mark { display: none; }
+    nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
     nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
   }
   .map-page { flex: 1; min-height: 0; margin: 8px 0 0; display: flex; flex-direction: column; }
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
-  .map-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; font-size: 11px; color: var(--muted); }
-  .scale { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 8px 0 0; }
-  .key { display: inline-flex; align-items: center; gap: 5px; color: #d5e3ec; }
-  .key i { width: 18px; height: 10px; border-radius: 2px; }
-  .link-card { position: absolute; right: 10px; bottom: 34px; z-index: 5; display: grid; gap: 2px; min-width: 200px; max-width: calc(100% - 20px); padding: 12px 40px 12px 14px; background: #101e2cf5; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }
+  .flow-choice, .legend, .link-card, .zone-panel { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
+  .flow-choice { left: 210px; top: 8px; display: flex; gap: 3px; padding: 3px; border-radius: 10px; }
+  .flow-choice button { border: 0; background: transparent; font-size: 13px; }
+  .flow-choice button[aria-pressed=true] { background: #d8e8f5; color: #0b1521; }
+  .legend { left: 10px; bottom: 10px; width: min(440px, calc(100% - 20px)); padding: 10px 12px; border-radius: 12px; font-size: 11px; }
+  .legend .scale { display: flex; flex-wrap: wrap; margin-top: 5px; }
+  .legend .scale span { flex: 1; min-width: 52px; text-align: center; }
+  .legend .scale i { display: block; height: 10px; margin-bottom: 3px; }
+  .legend .keys { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 8px; }
+  .legend .keys b { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 5px; }
+  .legend .keys button { margin-left: auto; font-size: 11px; }
+  .legend p { margin: 4px 0 0; color: var(--muted); }
+  .legend p.error { color: var(--map-full); }
+  .link-card { left: 10px; top: 60px; display: grid; gap: 2px; min-width: 200px; max-width: calc(100% - 20px); padding: 12px 40px 12px 14px; border-radius: 10px; font-size: 12px; }
   .link-card .amount { font-size: 22px; font-weight: 700; }
   .link-card small { color: var(--muted); }
   .link-card .close { position: absolute; top: 6px; right: 6px; padding: 2px 9px; }
+  .zone-panel { z-index: 6; right: 10px; top: 10px; bottom: 10px; width: 400px; max-width: calc(100% - 20px); overflow: auto; padding: 14px 18px; border-radius: 12px; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .panel-head h2 { font-size: 22px; margin: 0; }
+  .panel-head button { font-size: 20px; min-width: 40px; min-height: 40px; }
+  .now { font-size: 34px; font-weight: 800; margin: 2px 0; }
+  .now span { font-size: 14px; font-weight: 500; color: var(--muted); }
+  .zone-panel h3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin: 12px 0 4px; }
+  .zone-panel h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
   .connection { display: grid; grid-template-columns: 1fr auto; padding: 10px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
   .connection em { font-style: normal; font-weight: 500; color: var(--muted); margin-left: 8px; }
   .connection small { grid-column: 1 / -1; color: var(--muted); margin-top: 4px; }
@@ -311,6 +418,27 @@
   .live-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   .live-table th, .live-table td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
   .live-table small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
-  .live-table small.warn { color: #f4d28e; }
+  .live-table small.warn { color: var(--map-warn); }
   li { margin: 4px 0; font-size: 12px; }
+  .connections { list-style: none; margin: 0; padding: 0; }
+  .connections li { margin: 0; display: grid; grid-template-columns: 84px 52px minmax(0,1fr) 48px; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .mw, .share { text-align: right; }
+  .track { height: 7px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .track i { display: block; height: 7px; background: var(--accent); }
+  .track i.warn { background: var(--map-warn); }
+  .track i.full { background: var(--map-full); }
+  .share.warn { color: var(--map-warn); font-weight: 700; }
+  .share.full { color: var(--map-full); font-weight: 700; }
+  .panel-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .chart-scale { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 8px 0 0; }
+  .key { display: inline-flex; align-items: center; gap: 5px; }
+  .key i { width: 18px; height: 10px; border-radius: 2px; }
+  @media (max-width: 680px) {
+    .flow-choice { left: 8px; top: 56px; }
+    .link-card { top: 108px; }
+    .legend { padding: 8px 10px; bottom: 44px; }
+    .map-stage :global(.map-reference) { display: none; }
+    .with-panel .legend, .with-panel .flow-choice { display: none; }
+    .zone-panel { left: 0; right: 0; bottom: 0; top: 40%; width: auto; max-width: none; border-radius: 18px 18px 0 0; }
+  }
 </style>

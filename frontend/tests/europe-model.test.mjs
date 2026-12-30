@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { capacityOf, priceScale, NO_PRICE } from '../src/dashboard/price-scale.ts';
+import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
+import { DARK, LIGHT } from '../src/dashboard/theme.ts';
+import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
 import { orderedBorders, shareOfMaximum, withEurope, zoneConnections } from '../src/dashboard/europe-model.ts';
 
@@ -38,7 +40,8 @@ test('price colours follow the prices on screen and never guess', () => {
   const scale = priceScale([10, 20, 30, 40, 50, 60]);
   assert.equal(scale.bins.length, 6);
   assert.notEqual(scale.color(10), scale.color(60));
-  assert.equal(scale.color(null), NO_PRICE);
+  assert.equal(scale.color(null), DARK.noPrice);
+  assert.equal(priceScale([1, 2], LIGHT).color(null), LIGHT.noPrice);
   assert.equal(priceScale([]).bins.length, 0);
   assert.equal(priceScale([7, 7, 7]).bins.length, 1);
   assert.equal(priceScale([7, 7, 7, 7, 7, 7, 90]).bins.length, 2);
@@ -48,4 +51,23 @@ test('capacity share is absent without a maximum and may exceed 100 %', () => {
   assert.equal(capacityOf({ mw: 5 }, null, 'ntc'), undefined);
   assert.equal(capacityOf({ mw: 5 }, 0, 'ntc'), undefined);
   assert.equal(capacityOf(null, 100, 'ntc'), undefined);
+});
+
+test('arrow colour and overview follow the share of capacity', () => {
+  assert.deepEqual([undefined, 69, 70, 89, 90, 116].map(loadLevel), ['normal', 'normal', 'warn', 'warn', 'full', 'full']);
+  assert.equal(isMinorFlow(699, undefined), true);
+  assert.equal(isMinorFlow(-700, undefined), false);
+  assert.equal(isMinorFlow(300, 95), false);
+  assert.equal(isMinorFlow(400, 85), false);
+  assert.equal(isMinorFlow(400, 69), true);
+  assert.equal(isMinorFlow(null, undefined), true);
+});
+test('the production mix takes each type\'s newest value', () => {
+  const mix = latestMix({ generation: [
+    { type: 'solar', points: [{ start: '2025-01-01T01:00:00Z', value: 5 }] },
+    { type: 'nuclear', points: [{ start: '2025-01-01T00:00:00Z', value: 1 }, { start: '2025-01-01T00:45:00Z', value: 10 }] },
+    { type: 'fossil_oil', points: [] }] });
+  assert.deepEqual(mix.rows.map(r => r.name), ['Nuclear', 'Solar']);
+  assert.equal(mix.total, 15);
+  assert.equal(mix.from, '2025-01-01T00:45:00Z');
 });
