@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
-import { DARK, LIGHT } from '../src/dashboard/theme.ts';
+import { DARK, LIGHT, nextMode, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
 import { orderedBorders, shareOfMaximum, withEurope, zoneConnections } from '../src/dashboard/europe-model.ts';
@@ -70,4 +70,13 @@ test('the production mix takes each type\'s newest value', () => {
   assert.deepEqual(mix.rows.map(r => r.name), ['Nuclear', 'Solar']);
   assert.equal(mix.total, 15);
   assert.equal(mix.from, '2025-01-01T00:45:00Z');
+});
+test('the theme button starts from auto and its first press changes the look', () => {
+  assert.equal(themeFor('auto', LIGHT), LIGHT);
+  for (const system of [DARK, LIGHT]) {
+    const first = nextMode('auto', system), second = nextMode(first, system);
+    assert.notEqual(themeFor(first, system), system);
+    assert.equal(themeFor(second, system), system);
+    assert.equal(nextMode(second, system), 'auto');
+  }
 });

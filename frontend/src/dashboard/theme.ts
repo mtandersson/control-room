@@ -21,6 +21,14 @@ export const LIGHT: Theme = {
   missing: '#5d7080', axis: '#52677a', grid: '#dde5ec', ink: '#14202b',
   mix: { nuclear: '#ee7fac', hydro: '#257de0', burned: '#f47230', wind: '#00b894', solar: '#f2a600', other: '#8b9aa6' },
 };
+/** The header button's choice. It is not stored: every visit starts on auto. */
+export type ThemeMode = 'auto'|'light'|'dark';
+export const themeFor = (mode: ThemeMode, system: Theme) => mode === 'auto' ? system : mode === 'light' ? LIGHT : DARK;
+/** Auto, then the look the system does not have, so the first press shows. */
+export function nextMode(mode: ThemeMode, system: Theme): ThemeMode {
+  const other = system.dark ? 'light' : 'dark', same = system.dark ? 'dark' : 'light';
+  return mode === 'auto' ? other : mode === other ? same : 'auto';
+}
 const QUERY = '(prefers-color-scheme: light)';
 /** Follows the system setting, including a change while the page is open. */
 export function watchTheme(apply: (theme: Theme) => void): () => void {
