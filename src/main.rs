@@ -23,8 +23,33 @@ use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
 
 const USAGE: &str = "usage: control-room [import-flow SOURCE FROM_RFC3339 TO_RFC3339 DATABASE | import-neso NESO_SOURCE YYYY-MM-DD DATABASE | scheduled-flow SOURCE[,SOURCE...] START_RFC3339 DATABASE | collect [nordic|neso|all] ABSOLUTE_DATABASE]; SOURCE = svk-se3-se4 | svk-dk2-se4 | energinet-dk2-se4; NESO_SOURCE = neso-{archive2026|daily}-{nemo-link|britned|north-sea-link|viking-link}";
 
+/// Settings from `.env` in the working directory, if present. Variables already
+/// set in the environment win. A parse error never echoes the line, which may
+/// hold a key.
+fn load_env_file() -> Result<(), &'static str> {
+    // `.env` is also a common name for a virtual environment directory.
+    if Path::new(".env").is_dir() {
+        return Ok(());
+    }
+    match dotenvy::from_path(".env") {
+        Ok(()) => {
+            eprintln!("Loaded settings from .env");
+            Ok(())
+        }
+        Err(error) if error.not_found() => Ok(()),
+        Err(_) => Err(".env could not be read or parsed; use one KEY=value per line"),
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Before the runtime starts: the process must still be single-threaded
+    // while the environment changes.
+    load_env_file()?;
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|s| s.to_str()) {
         None if args.is_empty() => {

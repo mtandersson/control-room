@@ -208,6 +208,7 @@ dependencies = [
  "axum",
  "chrono",
  "chrono-tz",
+ "dotenvy",
  "futures-util",
  "httpdate",
  "mime_guess",

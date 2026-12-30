@@ -68,7 +68,7 @@ For optional persistent imports or scheduled collection, follow [container persi
 
 ### Private live view for SE1–SE4 (operator only)
 
-`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. It is never public and stores nothing. See [private live view](docs/private-live.md).
+`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. It is never public and stores nothing. Settings and keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). See [private live view](docs/private-live.md).
 
 ### Optional local geographic context
 
