@@ -18,7 +18,7 @@ pub use service::{Fetch, Post, Service};
 
 use crate::rights::Confidential;
 
-use std::{ffi::OsString, net::SocketAddr};
+use std::{ffi::OsString, net::SocketAddr, sync::Arc};
 
 pub const OPT_IN: &str = "CONTROL_ROOM_ENABLE_PRIVATE_LIVE";
 pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
@@ -45,6 +45,7 @@ pub enum ConfigError {
 }
 
 /// All private routes, reading over the network with whichever keys are set.
+/// The values on the map are collected from here on, also when nobody looks.
 pub async fn router(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
@@ -66,11 +67,14 @@ pub async fn router(
     if let Some(post) = epias {
         europe = europe.with_epias(post);
     }
-    let europe = europe.with_local_cache().await;
+    let europe = Arc::new(europe.with_local_cache().await);
     let mix = mix::Mix::new(fetch.clone()).with_local_cache().await;
     let trend = trend::Trend::new(fetch.clone()).with_local_cache().await;
     let power = power::Power::new(fetch, post).with_local_cache().await;
-    Ok(service::router(se.with_local_cache().await)
+    let se = Arc::new(se.with_local_cache().await);
+    tokio::spawn(se.clone().collect());
+    tokio::spawn(europe.clone().collect());
+    Ok(service::router(se)
         .merge(europe::router(europe))
         .merge(power::router(power))
         .merge(mix::router(mix))

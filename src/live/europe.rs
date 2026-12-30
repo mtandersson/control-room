@@ -3,8 +3,8 @@
 //! read first. Great Britain's comes from its own sources (`gb`), and Ukraine,
 //! Moldova and Türkiye have prices in their own currency (`national`).
 //! Series are read one at a time, paced to the APIs' limits, so
-//! the cache fills progressively. Each series is kept in the private SQLite
-//! cache, and collection stops when nobody has asked for the view for a while.
+//! the cache fills progressively. Collection runs for as long as the server
+//! does, and each series is kept in the private SQLite cache.
 use super::entsoe;
 use super::gb;
 use super::national::{self, National};
@@ -20,7 +20,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use chrono_tz::Europe::Brussels;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
@@ -33,8 +34,6 @@ const OPEN_SPACING: std::time::Duration = std::time::Duration::from_millis(5500)
 /// A series read from ENTSO-E takes at most two requests, so this stays under
 /// 200 a minute of the 400 that one token allows.
 const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
-/// Collection continues this long after the latest request for the view.
-const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 /// A stored series: when it was read, its values and whether ENTSO-E gave them.
 /// The last flag says that the Grid API, or for GB its own sources, gave some.
 type Stored = (DateTime<Utc>, Vec<Value>, bool, bool);
@@ -45,6 +44,11 @@ const SHOWN_HOURS: i64 = 12;
 /// How far back the selected zone's flows are served, as production is.
 const FLOW_SERIES_HOURS: i64 = 30;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+/// The coupled auction's prices for tomorrow are usually out just before 13:00
+/// Central European time. A zone without them is asked this often meanwhile.
+const AUCTION: std::time::Duration = std::time::Duration::from_secs(600);
+/// Minutes after midnight between which that is done.
+const AUCTION_MINUTES: (i64, i64) = (12 * 60 + 45, 15 * 60);
 pub(super) const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
 const FLOW: &str = "exchange.physical_flow.physical_flow";
 
@@ -325,6 +329,36 @@ fn capacity_name(kind: Kind, direction: &str) -> String {
     format!("exchange_capacity.{base}.{direction}")
 }
 
+/// How long after a successful read at `now` the series is read again.
+fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> std::time::Duration {
+    let usual = spec.group.refresh();
+    if spec.id.name != PRICE {
+        return usual;
+    }
+    let local = now.with_timezone(&Brussels);
+    let on = |days: i64, minutes: i64| {
+        let time = NaiveTime::MIN + Duration::minutes(minutes);
+        let at = (local.date_naive() + Duration::days(days)).and_time(time);
+        // The clocks change at night, so these times exist once.
+        let at = Brussels.from_local_datetime(&at).earliest();
+        at.map(|at| at.with_timezone(&Utc))
+    };
+    let (Some(opens), Some(closes), Some(tomorrow)) = (
+        on(0, AUCTION_MINUTES.0),
+        on(0, AUCTION_MINUTES.1),
+        on(1, 12 * 60),
+    ) else {
+        return usual;
+    };
+    if now >= closes || values.iter().any(|v| v.end > tomorrow) {
+        return usual;
+    }
+    if now >= opens {
+        return AUCTION;
+    }
+    usual.min((opens - now).to_std().unwrap_or(usual))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Value {
     start: DateTime<Utc>,
@@ -443,8 +477,6 @@ impl Entry {
 #[derive(Default)]
 struct Cache {
     entries: BTreeMap<SeriesId, Entry>,
-    viewed: Option<Instant>,
-    collecting: bool,
 }
 
 pub struct Europe {
@@ -547,14 +579,15 @@ impl Europe {
                     let Ok((read_at, values, direct, other)) = stored else {
                         continue;
                     };
-                    let mut age = (wall - read_at).to_std().unwrap_or_default();
+                    let age = (wall - read_at).to_std().unwrap_or_default();
                     // Rows from before history was kept are read at once.
-                    if serde_json::from_slice::<Stored>(&payload).is_err() {
-                        age = spec.group.refresh();
-                    }
+                    let wait = match serde_json::from_slice::<Stored>(&payload) {
+                        Ok(_) => next_read(spec, &values, read_at).saturating_sub(age),
+                        Err(_) => std::time::Duration::ZERO,
+                    };
                     let entry = Entry {
                         values: Some(values),
-                        due: Some(now + spec.group.refresh().saturating_sub(age)),
+                        due: Some(now + wait),
                         failed: false,
                         direct,
                         other,
@@ -702,17 +735,14 @@ impl Europe {
         parse(&body, spec)
     }
 
-    async fn collect(self: Arc<Self>) {
+    /// Reads each series when it is due, for as long as the server runs.
+    pub async fn collect(self: Arc<Self>) {
         let grid_spacing = self.grid_spacing();
         loop {
             let mut spacing = grid_spacing;
             let next = {
                 let mut cache = self.cache.lock().await;
                 let now = Instant::now();
-                if cache.viewed.is_none_or(|at| now.duration_since(at) > IDLE) {
-                    cache.collecting = false;
-                    return;
-                }
                 let next = self.due(&cache, now);
                 // Claimed until the read answers, so it is not picked again.
                 if let Some(spec) = next {
@@ -754,7 +784,9 @@ impl Europe {
                             if direct || !(this.entsoe && spec.direct.is_some()) {
                                 entry.read_at = Some(now);
                             }
-                            entry.due = Some(Instant::now() + spec.group.refresh());
+                            let wait =
+                                next_read(spec, entry.values.as_deref().unwrap_or_default(), now);
+                            entry.due = Some(Instant::now() + wait);
                         } else {
                             entry.due = Some(Instant::now() + RETRY);
                         }
@@ -776,16 +808,11 @@ impl Europe {
         }
     }
 
-    async fn snapshot(self: &Arc<Self>, zone: Option<&str>, at: Option<DateTime<Utc>>) -> Snapshot {
+    async fn snapshot(&self, zone: Option<&str>, at: Option<DateTime<Utc>>) -> Snapshot {
         let mut cache = self.cache.lock().await;
-        cache.viewed = Some(Instant::now());
         // All grants share one review period. After it, earlier values go too.
         if allowed("rebase-entsoe", "physical-flow").is_none() {
             cache.entries.clear();
-        }
-        if !cache.collecting {
-            cache.collecting = true;
-            tokio::spawn(self.clone().collect());
         }
         self.view(&cache, zone, Utc::now(), at)
     }
@@ -1294,10 +1321,10 @@ async fn europe(
     ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
 }
 
-pub fn router(service: Europe) -> Router {
+pub fn router(service: Arc<Europe>) -> Router {
     Router::new()
         .route("/api/v1/live/europe", get(europe))
-        .with_state(Arc::new(service))
+        .with_state(service)
 }
 
 #[cfg(test)]
@@ -1307,6 +1334,13 @@ mod tests {
     use serde_json::{Value as Json_, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
+
+    /// The routes with collection running, as the server has them.
+    fn router(service: Europe) -> Router {
+        let service = Arc::new(service);
+        tokio::spawn(service.clone().collect());
+        super::router(service)
+    }
 
     /// Invented values only: 10 forward, 20 reverse, 30 for anything else.
     fn fake(calls: Arc<AtomicUsize>) -> Fetch {
@@ -1376,18 +1410,56 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn fills_at_the_open_tier_pace_and_stops_when_nobody_looks() {
+    async fn fills_at_the_open_tier_pace_and_goes_on_when_nobody_looks() {
         let calls = Arc::new(AtomicUsize::new(0));
         let app = router(Europe::new(fake(calls.clone()), false));
-        let (status, first) = request(&app, "localhost").await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(first["progress"]["read"], 0);
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        assert!(calls.load(Ordering::SeqCst) <= 12);
-        tokio::time::sleep(IDLE * 2).await;
-        let stopped = calls.load(Ordering::SeqCst);
-        tokio::time::sleep(IDLE).await;
-        assert_eq!(calls.load(Ordering::SeqCst), stopped);
+        let started = calls.load(Ordering::SeqCst);
+        assert!((1..=12).contains(&started), "{started}");
+        let hours = std::time::Duration::from_secs(12 * 3600);
+        tokio::time::sleep(hours).await;
+        let later = calls.load(Ordering::SeqCst);
+        tokio::time::sleep(hours).await;
+        assert!(calls.load(Ordering::SeqCst) > later);
+        let (_, body) = request(&app, "localhost").await;
+        assert_eq!(body["progress"]["read"], body["progress"]["total"]);
+    }
+
+    #[test]
+    fn tomorrows_prices_are_asked_for_more_often_until_they_are_out() {
+        let specs = specs(&catalog(), true, true);
+        let find = |group, name| {
+            let mut specs = specs.iter();
+            specs
+                .find(|s| s.group == group && s.id.name == name)
+                .unwrap()
+        };
+        let price = find(Group::Price, PRICE);
+        let at = |time: &str| -> DateTime<Utc> { time.parse().unwrap() };
+        let until = |end: &str| {
+            [Value {
+                start: at(end) - Duration::hours(1),
+                end: at(end),
+                value: 1.0,
+            }]
+        };
+        let minutes = |spec, end, now| next_read(spec, &until(end), at(now)).as_secs() / 60;
+        // Winter: 12:45 is 11:45 UTC. The day ends at 23:00 UTC.
+        let (today, tomorrow) = ("2026-01-14T23:00:00Z", "2026-01-15T23:00:00Z");
+        assert_eq!(minutes(price, today, "2026-01-14T08:00:00Z"), 60);
+        assert_eq!(minutes(price, today, "2026-01-14T11:15:00Z"), 30);
+        assert_eq!(minutes(price, today, "2026-01-14T11:45:00Z"), 10);
+        assert_eq!(minutes(price, today, "2026-01-14T13:59:00Z"), 10);
+        assert_eq!(minutes(price, today, "2026-01-14T14:00:00Z"), 60);
+        assert_eq!(minutes(price, tomorrow, "2026-01-14T12:00:00Z"), 60);
+        // Summer: an hour earlier in UTC.
+        let today = "2026-07-14T22:00:00Z";
+        assert_eq!(minutes(price, today, "2026-07-14T10:15:00Z"), 30);
+        // Not flows, nor the series of zones with sources of their own.
+        let flow = find(Group::Flow, FLOW);
+        assert_eq!(minutes(flow, today, "2026-07-14T10:50:00Z"), 30);
+        let rate = find(Group::Price, gb::RATE);
+        assert_eq!(minutes(rate, today, "2026-07-14T10:50:00Z"), 60);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1743,7 +1815,7 @@ mod tests {
     #[tokio::test]
     async fn foreign_host_is_refused_without_upstream_calls() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(Europe::new(fake(calls.clone()), false));
+        let app = super::router(Arc::new(Europe::new(fake(calls.clone()), false)));
         let (status, _) = request(&app, "attacker.example").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(calls.load(Ordering::SeqCst), 0);

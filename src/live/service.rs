@@ -25,6 +25,9 @@ const TTL: std::time::Duration = std::time::Duration::from_secs(300);
 /// With nothing saved, the first answer waits at most this long for the values
 /// on the map. The page reads again while the rest is on its way.
 const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// Swedish time before which tomorrow's prices are not asked for at
+/// elprisetjustnu.se, which would be in vain every five minutes.
+const PUBLISHED: NaiveTime = NaiveTime::from_hms_opt(12, 45, 0).expect("a time of day");
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const ZONES: [&str; 4] = ["SE1", "SE2", "SE3", "SE4"];
 /// Market balance area codes of the same zones.
@@ -367,10 +370,15 @@ impl Service {
 
     async fn elpriset(&self, zone: &str, primary: &[Point]) -> Option<Vec<Point>> {
         allowed("elprisetjustnu", "day-ahead-price")?;
-        let today = Utc::now().with_timezone(&Stockholm).date_naive();
+        let now = Utc::now();
+        let today = now.with_timezone(&Stockholm).date_naive();
         let mut points = Vec::new();
-        // Tomorrow is published in the early afternoon; its absence is normal.
+        // Tomorrow is published around 13:00; its absence is normal.
+        let published = now.with_timezone(&Stockholm).time() >= PUBLISHED;
         for date in [today - Duration::days(1), today, today + Duration::days(1)] {
+            if date > today && !published {
+                continue;
+            }
             let start = midnight(date);
             let end = midnight(date + Duration::days(1));
             let mut covered = start;
@@ -592,6 +600,27 @@ impl Service {
             eprintln!("Cannot save private live cache. Keeping observations in memory.");
         }
         self.cache.lock().await.refreshed = done.refreshed;
+    }
+
+    /// Keeps the values fresh for as long as the server runs, whether anyone
+    /// looks or not. Values saved before a restart are first read again when
+    /// their own age says so.
+    pub async fn collect(self: Arc<Self>) {
+        loop {
+            // Waits for a refresh that a request has started.
+            let only = self.refreshing.clone().lock_owned().await;
+            let reviewed = allowed("svk", "physical-flow").is_some();
+            if reviewed && !self.cache.lock().await.fresh() {
+                self.refresh(only).await;
+            } else {
+                drop(only);
+            }
+            let refreshed = self.cache.lock().await.refreshed;
+            let age = refreshed.and_then(|at| (Utc::now() - at).to_std().ok());
+            // Without a time to go by, a full interval.
+            let left = TTL.saturating_sub(age.unwrap_or_default());
+            tokio::time::sleep(left.max(std::time::Duration::from_secs(1))).await;
+        }
     }
 
     async fn snapshot(self: Arc<Self>) -> Snapshot {
@@ -882,7 +911,7 @@ async fn live(State(service): State<Arc<Service>>, headers: HeaderMap) -> Respon
     ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
 }
 
-pub fn router(service: Service) -> Router {
+pub fn router(service: Arc<Service>) -> Router {
     Router::new()
         .route("/api/v1/live/se", get(live))
         // Lets the frontend detect the mode without causing upstream requests.
@@ -890,7 +919,7 @@ pub fn router(service: Service) -> Router {
             "/api/v1/live/se/available",
             get(|| async { StatusCode::NO_CONTENT }),
         )
-        .with_state(Arc::new(service))
+        .with_state(service)
 }
 
 #[cfg(test)]
@@ -901,6 +930,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Semaphore;
     use tower::ServiceExt;
+
+    fn router(service: Service) -> Router {
+        super::router(Arc::new(service))
+    }
 
     /// Invented values only. Rebase price fails, so the fallback is used.
     fn fake(calls: Arc<AtomicUsize>) -> Fetch {
@@ -1024,6 +1057,47 @@ mod tests {
             .unwrap();
         assert_eq!(persisted.price[0].status(), "stale");
         assert_eq!(persisted.price[0].fetched_at, old.price[0].fetched_at);
+    }
+
+    #[tokio::test]
+    async fn values_are_read_without_a_request_and_fresh_ones_not_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.sqlite");
+        let start = async || {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let service = Service::new(fake(calls.clone())).with_cache(&path).await;
+            let service = Arc::new(service);
+            (calls, service.clone(), tokio::spawn(service.collect()))
+        };
+        let saved = async |service: &Service| {
+            storage::load(service.database.as_ref().unwrap())
+                .await
+                .unwrap()
+        };
+        let (calls, service, task) = start().await;
+        while saved(&service).await.refreshed.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        task.abort();
+        assert!(calls.load(Ordering::SeqCst) > 0);
+
+        let (calls, service, task) = start().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        task.abort();
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Older than the interval: read again, still without a request.
+        let mut old = saved(&service).await;
+        old.refreshed = Some(Utc::now() - Duration::minutes(6));
+        storage::save(service.database.as_ref().unwrap(), &old)
+            .await
+            .unwrap();
+        let (calls, service, task) = start().await;
+        while saved(&service).await.refreshed == old.refreshed {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        task.abort();
+        assert!(calls.load(Ordering::SeqCst) > 0);
     }
 
     #[tokio::test]
