@@ -8,15 +8,15 @@
   import { acceptedSnapshot, ageLabel, align, historyIdentity, defaultCoverage, formatPoint, historyMap, HISTORY_EPOCH, inputTime, latestReported, pointReading, providerName, sourceLink, usableCoverage, utcInput, validHistoryPage, validTime, windowFor } from './history-model';
   import type { Capabilities, HistoryPage, HistorySnapshot, Point } from './history-model';
   import './dashboard.css';
-  let {capabilities, openDemo}: {capabilities:Capabilities;openDemo:()=>void}=$props();
+  let {capabilities, capabilityEpoch, refreshing, refreshRetained, openDemo}: {capabilities:Capabilities;capabilityEpoch:number;refreshing:boolean;refreshRetained:()=>void;openDemo:()=>void}=$props();
   let coverage = $derived(usableCoverage(capabilities));
   let seriesId = $state('');
   let at = $state('');
   let zone = $state('SE4');
   let hours = $state<6|24>(24);
   let initialized = $state(false);
-  let snapshot = $state<HistorySnapshot|null>(null);
-  let points = $state<Point[]>([]);
+  let snapshotResult = $state<{value:HistorySnapshot;at:string;asOf:string;epoch:number}|null>(null);
+  let seriesResult = $state<{value:Point[];id:string;from:string;to:string;asOf:string;epoch:number}|null>(null);
   let snapshotError = $state('');
   let seriesError = $state('');
   let snapshotLoading = $state(false);
@@ -24,6 +24,7 @@
   let copied = $state(false);
   let invalidTime = $state(false);
   let selected = $derived(coverage.find(entry=>entry.series.id===seriesId));
+  let selectionAllowed = $derived(!!selected);
   let provider = $derived(selected?.series.provider??'');
   let identity = $derived(selected?historyIdentity(selected.series):null);
   let group = $derived(identity?.group??'');
@@ -37,32 +38,43 @@
     return [...groups.values()];
   });
   let nativeSeconds = $derived(selected?.series.resolution_seconds??900);
+  let snapshot = $derived(snapshotResult&&snapshotResult.at===at&&snapshotResult.asOf===capabilities.as_of&&snapshotResult.epoch===capabilityEpoch&&selectionAllowed?snapshotResult.value:null);
   let mapSnapshot = $derived(historyMap(snapshot,group,coverage));
   let visibleRows = $derived(snapshot?.readings.filter(item=>historyIdentity(item.series)?.group===group)??[]);
   let window = $derived(at?windowFor(at,nativeSeconds,hours):['',''] as [string,string]);
+  let points = $derived(seriesResult&&seriesResult.id===seriesId&&seriesResult.from===window[0]&&seriesResult.to===window[1]&&seriesResult.asOf===capabilities.as_of&&seriesResult.epoch===capabilityEpoch&&selectionAllowed?seriesResult.value:[]);
   let chart = $derived(selected?points.map(p=>pointReading(p,selected!.series)):[] as Reading[]);
   let latest = $derived(selected?latestReported(selected):null);
   const timeAcceptable = (value:string) => validTime(value) && Date.parse(value)>=Date.parse(HISTORY_EPOCH) && Date.parse(value)<=Date.parse(capabilities.as_of);
   function restore() {
     const params=new URLSearchParams(globalThis.location.search);
-    const entry=defaultCoverage(capabilities,params.get('series'));
-    if(!entry) { initialized=true; return; }
+    const requested=params.get('series'), proposed=params.get('at'), requestedZone=params.get('zone');
+    // An explicit deep link (including one restored after a failed refresh)
+    // must not silently select another provider/product if access changed.
+    const entry=requested!==null?coverage.find(item=>item.series.id===requested):defaultCoverage(capabilities,null);
+    if(!entry) {
+      seriesId=requested??'';
+      at=proposed&&timeAcceptable(proposed)?iso(Date.parse(proposed)):'';
+      zone=requestedZone&&isGeometryZone(requestedZone)?requestedZone:'SE4';
+      initialized=true;return;
+    }
     seriesId=entry.series.id;
-    const proposed=params.get('at');
-    const reported=latestReported(entry);
-    const baseline=reported&&timeAcceptable(reported)?reported:iso(Date.parse(capabilities.as_of)-86400000);
-    at=align(proposed&&timeAcceptable(proposed)?proposed:baseline,entry.series.resolution_seconds);
-    const requestedZone=params.get('zone');
+    at=align(proposed&&timeAcceptable(proposed)?proposed:baselineFor(entry),entry.series.resolution_seconds);
     const key=historyIdentity(entry.series);
     zone=requestedZone&&isGeometryZone(requestedZone)?requestedZone:key?.mapMeasurementEnd??key?.mapB??'SE4';
     initialized=true;
+  }
+  function baselineFor(entry:typeof coverage[number]) {
+    const reported=latestReported(entry);
+    return reported&&timeAcceptable(reported)?reported:iso(Math.max(Date.parse(HISTORY_EPOCH),Date.parse(capabilities.as_of)-86400000));
   }
   onMount(()=>{ restore(); globalThis.addEventListener('popstate',restore); return()=>globalThis.removeEventListener('popstate',restore); });
   function chooseSeries(id:string) {
     const entry=coverage.find(item=>item.series.id===id);
     if(!entry) return;
     seriesId=id;
-    if(at) at=align(at,entry.series.resolution_seconds);
+    at=align(at&&timeAcceptable(at)?at:baselineFor(entry),entry.series.resolution_seconds);
+    invalidTime=false;
     const key=historyIdentity(entry.series);zone=key?.mapMeasurementEnd??key?.mapB??zone;
   }
   let selectedMapBorder = $derived(identity?.named?seriesId:identity?`${identity.a}-${identity.b}`:undefined);
@@ -79,36 +91,38 @@
     try { await navigator.clipboard.writeText(globalThis.location.href); copied=true; setTimeout(()=>copied=false,2500); } catch { copied=false; }
   }
   $effect(()=>{
-    if(!initialized||!at) return;
-    const requested=at, asOf=capabilities.as_of;
-    const controller=new AbortController(); snapshot=null; snapshotLoading=true; snapshotError='';
+    if(!initialized||!at||!selectionAllowed) return;
+    const requested=at, asOf=capabilities.as_of, epoch=capabilityEpoch, requestedCoverage=coverage;
+    const controller=new AbortController(); snapshotResult=null; snapshotLoading=true; snapshotError='';
+    const stillCurrent=()=>!controller.signal.aborted&&at===requested&&capabilities.as_of===asOf&&capabilityEpoch===epoch&&selectionAllowed;
     getJson<HistorySnapshot>('/api/v1/persisted/snapshot',{at:requested,as_of:asOf},controller.signal).then(result=>{
-      if(controller.signal.aborted||at!==requested) return;
-      snapshot=acceptedSnapshot(result,requested,asOf,coverage);
-    }).catch(()=>{if(!controller.signal.aborted&&at===requested) snapshotError='Historical observations unavailable. No demo observations are substituted.';})
-    .finally(()=>{if(!controller.signal.aborted&&at===requested) snapshotLoading=false;});
+      if(!stillCurrent()) return;
+      snapshotResult={value:acceptedSnapshot(result,requested,asOf,requestedCoverage),at:requested,asOf,epoch};
+    }).catch(()=>{if(stillCurrent()) snapshotError='Historical observations unavailable. No demo observations are substituted.';})
+    .finally(()=>{if(stillCurrent()) snapshotLoading=false;});
     return()=>controller.abort();
   });
   $effect(()=>{
     if(!initialized||!selected||!at) return;
-    const descriptor=selected.series, id=descriptor.id, asOf=capabilities.as_of, [from,to]=window;
-    const controller=new AbortController(); points=[]; seriesLoading=true; seriesError='';
+    const descriptor=selected.series, id=descriptor.id, asOf=capabilities.as_of, epoch=capabilityEpoch, [from,to]=window;
+    const controller=new AbortController(); seriesResult=null; seriesLoading=true; seriesError='';
+    const stillCurrent=()=>!controller.signal.aborted&&seriesId===id&&window[0]===from&&window[1]===to&&capabilities.as_of===asOf&&capabilityEpoch===epoch&&selectionAllowed;
     async function read() {
       const collected:Point[]=[]; let cursor=from;
       // 24 hours at the smallest pilot resolution is 288 intervals, at most two pages.
       for(let page=0;page<2;page++) {
         const result=await getJson<HistoryPage>('/api/v1/persisted/series',{series_id:id,from:cursor,to,as_of:asOf,limit:'256'},controller.signal);
-        if(controller.signal.aborted) return;
+        if(!stillCurrent()) return;
         if(!validHistoryPage(result,descriptor,cursor,to,asOf)) throw new Error('Unmatched history page');
         collected.push(...result.points);
-        if(result.next_from===null) { if(seriesId===id&&window[0]===from&&window[1]===to&&!controller.signal.aborted) points=collected; return; }
+        if(result.next_from===null) { if(stillCurrent()) seriesResult={value:collected,id,from,to,asOf,epoch}; return; }
         if(!validTime(result.next_from)||Date.parse(result.next_from)<=Date.parse(cursor)||Date.parse(result.next_from)>=Date.parse(to)) throw new Error('Invalid continuation');
         cursor=result.next_from;
       }
       throw new Error('Too many pages');
     }
-    read().catch(()=>{if(!controller.signal.aborted&&seriesId===id&&window[0]===from&&window[1]===to) seriesError='Historical series unavailable.';})
-    .finally(()=>{if(!controller.signal.aborted&&seriesId===id&&window[0]===from&&window[1]===to) seriesLoading=false;});
+    read().catch(()=>{if(stillCurrent()) seriesError='Historical series unavailable.';})
+    .finally(()=>{if(stillCurrent()) seriesLoading=false;});
     return()=>controller.abort();
   });
   $effect(()=>{
@@ -127,11 +141,13 @@
 </script>
 
 <main class="dashboard">
-  <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div><div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="mode-chip"><span class="status-dot"></span>HISTORICAL OBSERVATIONS · NOT LIVE</span></div></header>
-  <div class="intro"><div><p class="eyebrow">{named?'NAMED INTERCONNECTOR ARCHIVE':'NORDIC PHYSICAL FLOW ARCHIVE'}</p><h2>Energy in motion<span>.</span></h2><p>Explore stored historical observations. No synthetic data, current price feed or forecast is used in this view. Provider delays, gaps and preliminary readings are visible.</p></div><div class="time-card"><small>Selected delivery period · CET/CEST</small><strong>{at?formatDay(at):'Unavailable'}</strong><span>{at?formatClockRange(at,iso(Date.parse(at)+nativeSeconds*1000)):''}</span><small>Revisions known by {formatInstant(capabilities.as_of)}</small></div></div>
+  <header class="topbar"><div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div><div class="top-meta"><button type="button" disabled={refreshing} onclick={refreshRetained}>Refresh retained observations</button><button type="button" onclick={openDemo}>Synthetic demo</button><span class="mode-chip"><span class="status-dot"></span>HISTORICAL OBSERVATIONS · NOT LIVE</span></div></header>
+  <div class="intro"><div><p class="eyebrow">{named?'NAMED INTERCONNECTOR ARCHIVE':'NORDIC PHYSICAL FLOW ARCHIVE'}</p><h2>Energy in motion<span>.</span></h2><p>Explore stored historical observations. No synthetic data, current price feed or forecast is used in this view. Provider delays, gaps and preliminary readings are visible. Refresh updates the knowledge cutoff without changing the selected delivery time.</p>{#if refreshing}<p role="status">Refreshing retained observations…</p>{/if}</div><div class="time-card"><small>{selected?'Selected delivery period':'Requested delivery time'} · CET/CEST</small><strong>{at?(selected?formatDay(at):formatInstant(at)):'Unavailable'}</strong><span>{selected&&at?formatClockRange(at,iso(Date.parse(at)+nativeSeconds*1000)):''}</span><small>Revisions known by <time class="knowledge-cutoff" datetime={capabilities.as_of} title={capabilities.as_of}>{formatInstant(capabilities.as_of)}</time></small></div></div>
   {#if !coverage.length}
     <section class="panel"><h2>Historical observations unavailable</h2><p class="notice">Historical observations are not available on this server. No synthetic data has been substituted.</p></section>
-  {:else if selected&&at}
+  {:else if !selected}
+    <section class="panel"><h2>Selected historical series unavailable</h2><p role="alert" class="notice">The previously selected series is no longer authorized or available. No other series has been substituted.</p><label class="history-input">Choose an authorized physical flow series<select value="" onchange={event=>chooseSeries(event.currentTarget.value)}><option value="" disabled>Choose series</option>{#each optionGroups as options (options.key)}<optgroup label={options.label}>{#each options.entries as item (item.series.id)}<option value={item.series.id}>{seriesTitle(item)}</option>{/each}</optgroup>{/each}</select></label></section>
+  {:else if at}
     <div class="metrics" aria-label="Historical data overview"><article><span>SOURCE · HISTORICAL</span><strong>{providerName(provider)}</strong><small>{named?sourceLabel:'Selected source only'}</small></article><article><span>DAY-AHEAD CLEARING PRICE</span><strong>—</strong><small>No authorized price series in this view</small></article><article><span>{named?'NAMED LINK SERIES':'PHYSICAL BORDER SERIES'}</span><strong>{visibleRows.filter(item=>pointReading(item.reading,item.series).value!==null).length}<small> / {visibleRows.length}</small></strong><small>{named?'Individual links · no border total':'At this delivery time'}</small></article><article><span>NATIVE INTERVAL / EXPECTED DELAY</span><strong>{nativeSeconds/60}<small> min</small></strong><small>Expected delay {ageLabel(selected.series.expected_delay_seconds)}, not guaranteed</small>{#if named&&identity?.product?.kind==='rolling'}<small>Preliminary · may be revised</small>{/if}</article></div>
     <div class="panels">
       <section class="panel main-panel" aria-labelledby="map-title"><div class="section-header"><div><p class="eyebrow">01 / GEOGRAPHY</p><h2 id="map-title">{named?'Historical named-link flow map':'Historical bidding-zone flow map'}</h2><p class="notice">Selected zone · {zone} · {zoneList.find(item=>item.id===zone)?.label??zone}</p></div><span class="mode-chip">PRICES UNAVAILABLE</span></div>

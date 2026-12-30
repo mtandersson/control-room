@@ -2,7 +2,7 @@
 //! series IDs, so invented observations use those structural identities only
 //! with TEST-ONLY grants and explicit invented provenance. No real source I/O,
 //! production permissions, arbitrary file paths, or reusable database outputs.
-use axum::Router;
+use axum::{Router, http::StatusCode, routing::post};
 use chrono::{DateTime, TimeDelta, Utc};
 use control_room::{
     documented_gaps::{DocumentedGap, GapNotice},
@@ -16,7 +16,15 @@ use control_room::{
     sources::pilot::Pilot,
     store::{Checkpoint, ProviderPurpose, Store},
 };
-use std::{num::NonZeroU32, path::Path, process::Command};
+use std::{
+    num::NonZeroU32,
+    path::Path,
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+};
 use tokio::{net::TcpListener, task::JoinHandle};
 
 const fn grant(provider: &'static str, series: &'static str, scope: &'static str) -> ReviewedGrant {
@@ -377,6 +385,57 @@ async fn populate(store: &Store) {
         .await
         .unwrap();
 }
+// Only the integration test has this mutation route. It stages two batches
+// of invented observations through the actual Store, like a collecting process
+// obtaining its first data and a later revision. No provider transport exists.
+fn refresh_fixture_router(store: Store) -> Router {
+    let mutator = store.clone();
+    let stage = Arc::new(AtomicU8::new(0));
+    let history = history::router(store, history::pilot_flow_catalog()).unwrap();
+    control_room::http::router().merge(history).route(
+        "/__fixture/retain",
+        post(move || {
+            let store = mutator.clone();
+            let stage = stage.clone();
+            async move {
+                let batch = stage.fetch_add(1, Ordering::SeqCst);
+                assert!(batch <= 1, "fixture accepts exactly two invented batches");
+                let pilot = Pilot::SvkSe3Se4;
+                let key = pilot.key();
+                let period = window("2026-10-25T00:00:00Z", "2026-10-25T02:15:00Z");
+                let mut rows = vec![sample(
+                    pilot,
+                    "2026-10-25T00:00:00Z",
+                    Some(if batch == 0 { 10_000 } else { 25_000 }),
+                )];
+                if batch == 1 {
+                    rows.push(sample(pilot, "2026-10-25T02:00:00Z", Some(80_000)));
+                    rows[0].quality = Quality::Corrected;
+                }
+                for row in &mut rows {
+                    row.provenance.first_seen =
+                        DateTime::from_timestamp_micros(Utc::now().timestamp_micros()).unwrap();
+                }
+                store
+                    .ingest_provider_window(
+                        &Checkpoint {
+                            provider: key.provider.clone(),
+                            origin: Origin::Provider,
+                            stream: id("invented-refresh-oneoff"),
+                            through: period.end(),
+                        },
+                        ProviderPurpose::OneOff,
+                        std::slice::from_ref(&key),
+                        period,
+                        &rows,
+                    )
+                    .await
+                    .unwrap();
+                StatusCode::NO_CONTENT
+            }
+        }),
+    )
+}
 async fn loopback(router: Router) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -422,20 +481,46 @@ async fn reproducible_history_browser() {
     let named_only = control_room::http::router()
         .merge(history::router(named_reader.clone(), named_fixture_catalog()).unwrap());
     let demo = Application::build(&ReadMode::Demo).await.unwrap();
+    let refresh_store = Store::open_with_registry(
+        &dir.path().join("invented-refresh-only.sqlite"),
+        Registry::new(&GRANTS),
+    )
+    .await
+    .unwrap();
+    let refresh_router = refresh_fixture_router(refresh_store.clone());
+    let empty_store = Store::open_with_registry(
+        &dir.path().join("invented-empty-only.sqlite"),
+        Registry::new(&GRANTS),
+    )
+    .await
+    .unwrap();
+    let empty_router = control_room::http::router()
+        .merge(history::router(empty_store.clone(), history::pilot_flow_catalog()).unwrap());
     let (a, a_task) = loopback(allowed.router.clone()).await;
     let (b, b_task) = loopback(demo.router.clone()).await;
     let (c, c_task) = loopback(denied.router.clone()).await;
     let (d, d_task) = loopback(union).await;
     let (e, e_task) = loopback(named_only).await;
+    let (f, f_task) = loopback(refresh_router).await;
+    let (g, g_task) = loopback(empty_router).await;
     let result = tokio::task::spawn_blocking(move || {
         Command::new("node")
             .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
-            .args(["frontend/tests/history.browser.mjs", &a, &b, &c, &d, &e])
+            .args([
+                "frontend/tests/history.browser.mjs",
+                &a,
+                &b,
+                &c,
+                &d,
+                &e,
+                &f,
+                &g,
+            ])
             .output()
     })
     .await
     .unwrap();
-    for task in [a_task, b_task, c_task, d_task, e_task] {
+    for task in [a_task, b_task, c_task, d_task, e_task, f_task, g_task] {
         task.abort();
         let _ = task.await;
     }
@@ -443,6 +528,8 @@ async fn reproducible_history_browser() {
     denied.close().await;
     demo.close().await;
     named_reader.close().await;
+    refresh_store.close().await;
+    empty_store.close().await;
     let output = result.expect("start Node browser runner");
     println!("{}", String::from_utf8_lossy(&output.stdout));
     assert!(

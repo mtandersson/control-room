@@ -88,7 +88,7 @@ test('screen label packing prioritizes active labels and avoids overlap/offscree
 });
 
 
-import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, historyMap, HISTORY_EPOCH, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
+import { acceptedSnapshot, ageLabel, borderOf, defaultCoverage, formatPoint, hasRetainedBounds, historyMap, HISTORY_EPOCH, inputTime, numberValue, sourceLink, usableCoverage, validHistoryPage, validNativePoint, windowFor } from '../src/dashboard/history-model.ts';
 const historyDescriptor=(id='svk-dk2-se4',provider='svk',a='DK2',b='SE4',resolution_seconds=900)=>({id,provider,upstream_series:'fixture',scope:`physical-flow|${a}|${b}|${resolution_seconds}s`,resolution_seconds,expected_delay_seconds:86400,unit:'MW',currency:null,attribution:{name:'Fixture',licence:'Fixture',source_url:'https://example.com'}});
 const historyPoint=(value_milli,status='available')=>({start:'2026-01-15T12:00:00Z',end:'2026-01-15T12:15:00Z',value_milli,status,quality:'reported',published_at:null,first_seen:'2026-01-16T12:00:00Z',source_revision:1,adapter_version:'1',rights_version:'1',delivery_age_seconds:86400});
 test('historical data map filters overlapping sources, preserves signed values, never substitutes last known or price',()=>{
@@ -98,6 +98,14 @@ test('historical data map filters overlapping sources, preserves signed values, 
   assert.equal(historyMap(snapshot,'energinet').borders[0].flow.value,-125.001);assert.equal(historyMap({...snapshot,mode:'demo'},'svk').borders.length,0);
   assert.equal(formatPoint(historyPoint(123456)), '123.456');assert.equal(numberValue(historyPoint(0)),0);assert.equal(numberValue(historyPoint(Number.MAX_SAFE_INTEGER+1)),null);
   assert.equal(borderOf({...svk,scope:'physical-flow|DK2|SE4|300s'}),null);assert.equal(borderOf({...svk,unit:'EUR/MWh'}),null);
+});
+test('only an authorized catalog with ordered paired retained bounds is ready for historical readings',()=>{
+ const cap={mode:'persisted',as_of:'2026-01-16T12:00:00Z',series:[{series:historyDescriptor(),earliest_start:null,latest_end:null}]};
+ assert.equal(hasRetainedBounds(cap),false);
+ assert.equal(hasRetainedBounds({...cap,series:[]}),false);
+ assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:00:00Z'}]}),false);
+ assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:15:00Z',latest_end:'2026-01-15T12:00:00Z'}]}),false);
+ assert.equal(hasRetainedBounds({...cap,series:[{...cap.series[0],earliest_start:'2026-01-15T12:00:00Z',latest_end:'2026-01-15T12:15:00Z'}]}),true);
 });
 test('historical controls choose a reported interval/source and bound native-aligned windows',()=>{
  const a={series:historyDescriptor(),earliest_start:'2026-01-10T00:00:00Z',latest_end:'2026-01-15T12:15:00Z'};

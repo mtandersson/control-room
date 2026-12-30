@@ -40,6 +40,10 @@ export function usableCoverage(capabilities:Capabilities): Coverage[] {
   if(new Set(supported.map(entry=>entry.series.id)).size!==supported.length)throw new Error('Duplicate historical capability');
   return supported;
 }
+/** Bounds include explicit missing readings, not necessarily measured values. */
+export function hasRetainedBounds(capabilities:Capabilities):boolean {
+  return usableCoverage(capabilities).some(entry=>validTime(entry.earliest_start)&&validTime(entry.latest_end)&&Date.parse(entry.earliest_start)<Date.parse(entry.latest_end));
+}
 export function providerName(provider:string) { return provider==='svk'?'Svenska kraftnät':provider==='energinet'?'Energinet':provider==='neso'?'NESO':provider; }
 export function numberValue(point:Point): number|null {
   return point.status==='available' && typeof point.value_milli==='number' && Number.isSafeInteger(point.value_milli) ? point.value_milli / 1000 : null;
