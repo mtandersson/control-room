@@ -7,8 +7,8 @@ pub const PHYSICAL_FLOW_RIGHTS_VERSION: &str = "physical-flow-cc-by-4-review-202
 const SVK_EVIDENCE: &str = "https://data.svk.se/dataset/net_cross_border_physical_flows/resource/4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
 const ENERGINET_EVIDENCE: &str = "https://www.energidataservice.dk/terms-and-conditions";
 const CC_BY: &str = "https://creativecommons.org/licenses/by/4.0/";
-const REVIEWED_AT: i64 = 1_798_502_400; // 2026-12-29 UTC.
-const REVIEW_EXPIRES_AT: i64 = 1_806_278_400; // 90 days; policy check, not the licence's expiry.
+const REVIEWED_AT: i64 = 1_798_588_800; // 2026-12-30 UTC.
+const REVIEW_EXPIRES_AT: i64 = 1_830_124_800; // 2027-12-30 UTC; policy check, not the licence's expiry.
 
 const INGEST_ONLY: Permissions = Permissions {
     ingest: true,

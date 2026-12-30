@@ -39,7 +39,7 @@ values. It excludes unauthorized third-party rights, forbids implied endorsement
 and requires regular checking for changes. Preserve exact attribution
 **Supported by National Energy SO Open Data**, licence/source links, original
 product identity, information-only notice and explicit signed-direction/UTC
-normalization. A 30-day local evidence review expiry is not a licence expiry
+normalization. A one-year local evidence review expiry is not a licence expiry
 or a substitute for checking current terms; the exact scope must be reviewed
 before actual activation and renewed/revoked when applicable.
 

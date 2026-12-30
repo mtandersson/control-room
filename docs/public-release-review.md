@@ -3,12 +3,18 @@
 Terms re-read 30 December 2026 for every source the private live view uses
 ([#131](https://github.com/mtandersson/control-room/issues/131),
 [#130](https://github.com/mtandersson/control-room/issues/130)). This is a
-technical reading of published terms, not legal advice. It changes no code: the
-live view stays private and its grants stay restricted to the local owner.
+technical reading of published terms, not legal advice. The live view stays
+private and its grants stay restricted to the local owner.
 
 ## Result
 
-Measured flows can be shown publicly almost everywhere, with credit. Day-ahead
+**Private use:** no terms were found that clearly rule out the use the live view
+makes of any source, by one person for their own information. OPEM, JAO and MAVIR
+are less certain than the rest, see [the end](#when-the-reviews-expire). The app is not going to be
+published (decided 30 December 2026); the rest of this page matters only if that
+changes.
+
+**Public display:** measured flows can be shown publicly almost everywhere, with credit. Day-ahead
 prices cannot, for any zone, on the evidence found. ENTSO-E's consumption and
 production series cannot either: they are missing from its free re-use list.
 JAO's capacity needs a written answer first.
@@ -40,10 +46,16 @@ unclear or conflict; treat as No until answered in writing.
 | Consumption (total load) | ENTSO-E via Rebase | No | Article 6.1.a is not on the list; only the load forecasts (6.1.b–e) are |
 | Spot value (price × consumption) | Derived | No | Neither input is cleared |
 | Generation per type | ENTSO-E via Rebase | No | Article 16.1 is not on the list |
-| Settled consumption and production | eSett, direct or via Rebase | Yes | CC0, stated on [eSett's open data site][esett] |
+| Settled consumption and production | eSett, direct or via Rebase, also per month | Yes | CC0, stated on [eSett's open data site][esett] |
 | Monthly consumption | SCB, table TAB78 | Yes | [CC0][scb]. The table names the Swedish Energy Administration as its source, and SCB asks that this be stated |
 | Frequency, Nordic | Svenska kraftnät via Rebase | Ask | Rebase lists CC BY 4.0, but frequency is not among the datasets in [Svenska kraftnät's catalogue][svkcat], which is what that licence covers |
-| Frequency, continental | MAVIR via Rebase | No | Rebase lists no published terms, and MAVIR's legal page could not be opened |
+| Frequency, continental | MAVIR via Rebase | No | MAVIR's [site terms][mavir] let news and information be quoted for information, but forbid publishing other content without permission. They do not mention data |
+| Day-ahead price, Ukraine | ENTSO-E | No | As for other ENTSO-E prices |
+| Day-ahead price, Moldova | OPEM | No | OPEM's [terms][opem] allow non-commercial, internal use with source, and forbid modifying or republishing without written consent |
+| UAH to EUR rate | National Bank of Ukraine | Ask | [Use with source][nbu], but changes need its approval; it is not clear whether a converted price is one |
+| MDL to EUR rate | National Bank of Moldova | Yes | [CC BY 4.0][bnm]; say that the price was converted |
+| Transfer capacity, LT–LV and LT–PL | Litgrid via Rebase | Yes | [CC BY 4.0][litgrid] |
+| Monthly production, countries | Eurostat | Yes | [Free re-use][eurostat] with source |
 | Frequency, GB | Elexon via Rebase | Yes | [BMRS licence][bmrs] |
 | Frequency, Ireland | EirGrid via Rebase | Yes | [EirGrid open data licence][eirgrid] |
 
@@ -88,7 +100,6 @@ texts in `src/rights/private_live.rs` are a good base. To change first:
 
 - ENTSO-E's list applies CC BY 4.0 to flows and NTC, so their credit should link
   that licence and drop "not licensed for republication".
-- SCB: name the Swedish Energy Administration as the source of TAB78.
 - Nordic frequency: remove CC BY 4.0 unless the licence is confirmed.
 
 ## What a public version can use instead
@@ -133,16 +144,33 @@ runs on, is a separate decision.
 
 After its date a review counts as expired and its sources show as unavailable.
 
-| Registry | Used by | Expires (00:00 UTC) |
-| --- | --- | --- |
-| `src/rights/neso.rs` | NESO import and history | **28 January 2027** |
-| `src/rights/physical_flows.rs` | Svenska kraftnät and Energinet import and history | 29 March 2027 |
-| `src/rights/private_live.rs` | Private live view | 30 March 2027 |
+All three registries were renewed on 30 December 2026 and expire on
+**30 December 2027**, 00:00 UTC:
 
-The dates are unchanged by this review, because the private grants were already
-dated 30 December 2026. To renew one, read the terms linked above again, update
-this page, and move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in that file. NESO's
-comes first and needs its own renewal.
+| Registry | Used by |
+| --- | --- |
+| `src/rights/private_live.rs` | Private live view |
+| `src/rights/neso.rs` | NESO import and history |
+| `src/rights/physical_flows.rs` | Svenska kraftnät and Energinet import and history |
+
+A year is a choice made here, not a date set by any source. Terms can change
+before then. To renew, read the terms linked on this page again, update it, and
+move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in the three files. Leave the
+`*_RIGHTS_VERSION` names as they are: they are stored with each observation, and
+a new name would make unchanged values look revised.
+
+Three sources rest on narrower ground than the others in private use:
+
+- **OPEM** allows non-commercial use, and downloads for a company's internal use.
+  It forbids modifying the data without written consent. The live view shows the
+  original price beside the converted one, but whether converting counts as
+  modifying is not clear.
+- **JAO** allows internal use but prohibits bots. For the Nordic data, Nordic RCC
+  answered yes to a research team that asked about downloading it through the API
+  at a modest rate. The Core data is read from Rebase, not from JAO.
+- **MAVIR**'s terms let news and information be used within the law. Other content
+  may not be reproduced or published without permission. Data and private use are
+  not mentioned.
 
 Keep one date for all grants in the private view. The code does not handle
 different dates per source well: the SE1–SE4 and production caches stop when any
@@ -166,4 +194,10 @@ grant expires, and a whole view is emptied when its main flow grant does
 [scb]: https://www.scb.se/en/services/open-data-api/
 [eirgrid]: https://www.smartgriddashboard.com/all/open-data-license/
 [rebase]: https://grid.rebase.energy/docs/v1/guides/sources/
+[mavir]: https://www.mavir.hu/web/mavir/impresszum
+[opem]: https://opem.md/tranzactionare-produse/6
+[nbu]: https://bank.gov.ua/en/useterms
+[bnm]: https://www.bnm.md/en/content/terms-and-conditions-use-data-and-statistics-published-website-national-bank-moldova
+[litgrid]: https://www.litgrid.eu/en/open-data
+[eurostat]: https://ec.europa.eu/eurostat/web/main/help/copyright-notice
 [nordpool]: https://www.nordpoolgroup.com/en/services/power-market-data-services/faq/faq-premium-container/what-kind-of-redistribution-licences-do-you-have/
