@@ -22,6 +22,15 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 
 [Reproduce this preview](docs/preview.md).
 
+## Local development
+
+Run `just dev` in the direnv shell, or `nix develop -c just dev` from the
+repository root. Open <http://127.0.0.1:5173/>. The first run installs frontend
+dependencies and builds the assets and Rust server. Vite updates the UI as
+you edit it. Rust, migration, and Cargo changes restart the API on port 8080.
+The development command overrides `CONTROL_ROOM_BIND` for the Vite proxy.
+Restart with Ctrl+C and `just dev` after editing `.env`.
+
 ## Run the synthetic demo
 
 Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned
