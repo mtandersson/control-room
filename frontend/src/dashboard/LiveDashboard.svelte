@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import PriceChart from './PriceChart.svelte';
   import { formatInstant, formatValue, getJson } from './model';
-  import { at, latest, maximumInFlowDirection, spotValuePerHour, suspectLatest } from './live-model';
+  import { at, latest, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
   import type { LiveSeries, LiveSnapshot } from './live-model';
   import './dashboard.css';
   let { openDemo }: { openDemo: () => void } = $props();
@@ -69,16 +69,24 @@
     {/if}
     <section class="panel" aria-labelledby="borders-title">
       <h2 id="borders-title">Flows and transfer capacity</h2>
-      <p class="notice">{note(snapshot.flow_status) && `Flows: ${note(snapshot.flow_status)}`} {snapshot.fingrid_status && note(snapshot.fingrid_status) ? `Fingrid: ${note(snapshot.fingrid_status)}` : ''} {note(snapshot.capacity_status) && `Capacity: ${note(snapshot.capacity_status)}`}</p>
+      <p class="notice">{note(snapshot.flow_status) && `Flows: ${note(snapshot.flow_status)}`} {snapshot.fingrid_status && note(snapshot.fingrid_status) ? `Fingrid: ${note(snapshot.fingrid_status)}` : ''} {note(snapshot.energinet_status) && `Energinet: ${note(snapshot.energinet_status)}`} {note(snapshot.capacity_status) && `Capacity: ${note(snapshot.capacity_status)}`}</p>
       <div class="table-scroll"><table class="live-table"><thead><tr><th>Connection</th><th>Latest flow<small>MW and direction</small></th><th>Maximum then<small>MW, same direction</small></th><th>Maximum now<small>MW → / ←</small></th></tr></thead>
         <tbody>{#each snapshot.borders as border (border.a + border.b + (border.link ?? ''))}
           <tr><th scope="row">{border.a} – {border.b}{#if border.link}<small>{border.link}</small>{/if}</th>
-            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
+            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : border.flow_source === 'energinet' ? ' · Energinet' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
             <td>{rounded(maximumInFlowDirection(border))}</td>
             <td>{rounded(border.capacity_now?.a_to_b)} / {rounded(border.capacity_now?.b_to_a)}</td></tr>
         {/each}</tbody></table></div>
       <p class="notice">Maximum is JAO's flow-based maximum exchange for one connection on its own. The values cannot all be reached at once and must not be added together.</p>
     </section>
+    {#if settledDays(snapshot.settlement).length || snapshot.settlement.some(z => z.status !== 'ok')}
+      <section class="panel"><h2>Settled consumption per day · GWh</h2>
+        {#each snapshot.settlement.filter(z => note(z.status)) as z (z.id)}<p class="notice">{z.id}: {note(z.status)}</p>{/each}
+        <div class="table-scroll"><table class="live-table"><thead><tr><th>Day</th>{#each snapshot.settlement as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
+          <tbody>{#each settledDays(snapshot.settlement) as day (day.date)}<tr><th scope="row">{day.date}</th>{#each day.gwh as value, zoneIndex (zoneIndex)}<td>{formatValue(value == null ? null : Math.round(value * 10) / 10)}</td>{/each}</tr>{/each}</tbody></table></div>
+        <p class="notice">eSett settlement data. It trails delivery by a few days, only complete days are shown and values can still be corrected.</p>
+      </section>
+    {/if}
     {#if snapshot.monthly_use}
       <section class="panel"><h2>Monthly consumption · GWh</h2>
         <div class="table-scroll"><table class="live-table"><thead><tr><th>Month</th>{#each snapshot.zones as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>

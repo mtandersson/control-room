@@ -7,6 +7,8 @@ export type LiveSnapshot = {
   zones: { id: string; price: LiveSeries; load: LiveSeries }[];
   flow_status: LiveSeries['status']; fingrid_status: LiveSeries['status']|null; capacity_status: LiveSeries['status'];
   borders: LiveBorder[];
+  energinet_status: LiveSeries['status'];
+  settlement: { id: string; status: LiveSeries['status']; days: { date: string; gwh: number }[] }[];
   monthly_status: LiveSeries['status'];
   monthly_use: { months: string[]; gwh: (number|null)[][] }|null;
   sources: { id: string; attribution: string; terms: string; source: string }[];
@@ -21,6 +23,11 @@ export function spotValuePerHour(price: LiveSeries, load: LiveSeries): number | 
   if (!reading) return null;
   const cost = at(price, Date.parse(reading.start));
   return cost ? reading.value * cost.value : null;
+}
+/** Settled days, newest first; a zone without that day is null. */
+export function settledDays(zones: LiveSnapshot['settlement']) {
+  const dates = [...new Set(zones.flatMap(z => z.days.map(d => d.date)))].sort().reverse();
+  return dates.map(date => ({ date, gwh: zones.map(z => z.days.find(d => d.date === date)?.gwh ?? null) }));
 }
 /** The newest quarter differs sharply from the one an hour and a half before:
  * upstream values this recent are sometimes corrected later. */

@@ -1,5 +1,5 @@
 //! Fetching, caching and the single read route of the private view.
-use super::parse::{self, BORDERS, Flow, Monthly, Point};
+use super::parse::{self, BORDERS, Day, Flow, Monthly, Point};
 use crate::rights::{
     Confidential, Credit, Operation, PRIVATE_LIVE_SCOPE, RightsKey, Viewer, private_live_registry,
 };
@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Duration, NaiveTime, SecondsFormat, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Europe::Stockholm;
 use futures_util::future::{BoxFuture, join_all};
 use reqwest::{Client, Url, redirect::Policy};
@@ -22,6 +22,13 @@ use tokio::{sync::Mutex, time::Instant};
 const TTL: std::time::Duration = std::time::Duration::from_secs(300);
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const ZONES: [&str; 4] = ["SE1", "SE2", "SE3", "SE4"];
+/// Market balance area codes of the same zones.
+const ZONE_EIC: [&str; 4] = [
+    "10Y1001A1001A44P",
+    "10Y1001A1001A45N",
+    "10Y1001A1001A46L",
+    "10Y1001A1001A47J",
+];
 const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
 const LOAD: &str = "consumption.realised_load.total_load";
 const SVK_RESOURCE: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
@@ -116,6 +123,8 @@ struct Cache {
     load: [Slot<Vec<Point>>; 4],
     flow: Slot<Flows>,
     fingrid: Slot<Flows>,
+    energinet: Slot<Flows>,
+    settlement: [Slot<Vec<Day>>; 4],
     capacity: Slot<Capacity>,
     monthly: Slot<Monthly>,
 }
@@ -141,6 +150,10 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
         .ok()
 }
 
+fn zone_name(eic: &str) -> Option<&'static str> {
+    ZONE_EIC.iter().position(|&e| e == eic).map(|i| ZONES[i])
+}
+
 fn url(base: &str, query: &[(&str, &str)]) -> Url {
     let mut url = Url::parse(base).expect("static public URL");
     if !query.is_empty() {
@@ -152,17 +165,18 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+fn midnight(date: NaiveDate) -> DateTime<Utc> {
+    Stockholm
+        .from_local_datetime(&date.and_time(NaiveTime::MIN))
+        .earliest()
+        .expect("Stockholm midnight exists")
+        .with_timezone(&Utc)
+}
+
 /// From the start of the Swedish market day before `now` to the end of the one
 /// after it. Consumption trails by more than an hour, so just after midnight the
 /// newest values still belong to yesterday.
 fn window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
-    let midnight = |date: chrono::NaiveDate| {
-        Stockholm
-            .from_local_datetime(&date.and_time(NaiveTime::MIN))
-            .earliest()
-            .expect("Stockholm midnight exists")
-            .with_timezone(&Utc)
-    };
     let today = now.with_timezone(&Stockholm).date_naive();
     (
         midnight(today - Duration::days(1)),
@@ -287,6 +301,49 @@ impl Service {
         parse::fingrid(&body).ok().filter(|f| !f.is_empty())
     }
 
+    /// Fresher preliminary flows on the Danish borders.
+    async fn energinet_flows(&self) -> Option<Flows> {
+        allowed("energinet", "physical-flow")?;
+        let start = (Utc::now() - Duration::hours(6))
+            .format("%Y-%m-%dT%H:%M")
+            .to_string();
+        let body = (self.fetch)(url(
+            "https://api.energidataservice.dk/dataset/ElectricityProdex5MinRealtime",
+            &[
+                ("start", &start),
+                ("timezone", "UTC"),
+                ("columns", "Minutes5UTC,PriceArea,ExchangeSweden"),
+                ("sort", "Minutes5UTC desc"),
+                ("limit", "200"),
+            ],
+        ))
+        .await?;
+        parse::energinet(&body).ok().filter(|f| !f.is_empty())
+    }
+
+    /// Daily settled consumption. Settlement trails delivery by some days.
+    async fn settlement(&self, zone: &str) -> Option<Vec<Day>> {
+        allowed("esett", "settlement-consumption")?;
+        let today = midnight(Utc::now().with_timezone(&Stockholm).date_naive());
+        let body = (self.fetch)(url(
+            "https://api.opendata.esett.com/EXP15/Consumption",
+            &[
+                (
+                    "start",
+                    &(today - Duration::days(10))
+                        .format("%Y-%m-%dT%H:%M:%S.000Z")
+                        .to_string(),
+                ),
+                ("end", &today.format("%Y-%m-%dT%H:%M:%S.000Z").to_string()),
+                ("mba", zone),
+            ],
+        ))
+        .await?;
+        parse::esett(&body, zone_name(zone)?)
+            .ok()
+            .filter(|d| !d.is_empty())
+    }
+
     async fn capacity(&self) -> Option<Capacity> {
         allowed("jao", "nordic-max-exchange")?;
         // The publication tool accepts at most two days. Reach back far enough
@@ -324,11 +381,13 @@ impl Service {
         if cache.refreshed.is_some_and(|at| at.elapsed() < TTL) {
             return;
         }
-        let (price, load, flow, fingrid, capacity, monthly) = tokio::join!(
+        let (price, load, flow, fingrid, energinet, settlement, capacity, monthly) = tokio::join!(
             join_all(ZONES.iter().map(|z| self.price(z))),
             join_all(ZONES.iter().map(|z| self.grid("total-load", z, LOAD, "MW"))),
             self.flows(),
             self.fingrid_flows(),
+            self.energinet_flows(),
+            join_all(ZONE_EIC.iter().map(|z| self.settlement(z))),
             self.capacity(),
             self.monthly(),
         );
@@ -341,6 +400,10 @@ impl Service {
         }
         cache.flow.put(flow, now);
         cache.fingrid.put(fingrid, now);
+        cache.energinet.put(energinet, now);
+        for (slot, result) in cache.settlement.iter_mut().zip(settlement) {
+            slot.put(result, now);
+        }
         cache.capacity.put(capacity, now);
         cache.monthly.put(monthly, now);
         cache.refreshed = Some(Instant::now());
@@ -400,6 +463,12 @@ struct SourceView {
     source: &'static str,
 }
 #[derive(Serialize)]
+struct Settlement {
+    id: &'static str,
+    status: &'static str,
+    days: Vec<Day>,
+}
+#[derive(Serialize)]
 struct Snapshot {
     mode: &'static str,
     generated_at: DateTime<Utc>,
@@ -409,6 +478,9 @@ struct Snapshot {
     fingrid_status: Option<&'static str>,
     capacity_status: &'static str,
     borders: Vec<BorderView>,
+    energinet_status: &'static str,
+    /// Settled daily consumption per zone, in SE1–SE4 order.
+    settlement: Vec<Settlement>,
     monthly_status: &'static str,
     monthly_use: Option<Monthly>,
     sources: Vec<SourceView>,
@@ -468,11 +540,16 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
     for (a, b) in BORDERS {
         // The newer measurement wins; the two publishers are never mixed.
         let read = |slot: &Slot<Flows>| slot.data.as_ref().and_then(|f| f.get(&(a, b)).copied());
-        let (flow, flow_source) = match (read(&cache.flow), read(&cache.fingrid)) {
-            (svk, Some(fi)) if svk.is_none_or(|svk| svk.at <= fi.at) => (Some(fi), Some("fingrid")),
-            (Some(svk), _) => (Some(svk), Some("svk")),
-            _ => (None, None),
-        };
+        // Ties go to the later entry: the neighbour's measurement over Svk's.
+        let newest = [
+            (read(&cache.flow), "svk"),
+            (read(&cache.fingrid), "fingrid"),
+            (read(&cache.energinet), "energinet"),
+        ]
+        .into_iter()
+        .filter_map(|(flow, source)| Some((flow?, source)))
+        .max_by_key(|(flow, _)| flow.at);
+        let (flow, flow_source) = newest.map(|(f, s)| (Some(f), Some(s))).unwrap_or_default();
         if let Some(source) = flow_source {
             used.push((source, "physical-flow"));
         }
@@ -500,6 +577,18 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
             });
         }
     }
+    if cache.settlement.iter().any(|s| s.data.is_some()) {
+        used.push(("esett", "settlement-consumption"));
+    }
+    let settlement = ZONES
+        .iter()
+        .zip(&cache.settlement)
+        .map(|(&id, slot)| Settlement {
+            id,
+            status: slot.status(),
+            days: slot.data.clone().unwrap_or_default(),
+        })
+        .collect();
     if cache.monthly.data.is_some() {
         used.push(("scb", "monthly-use"));
     }
@@ -514,6 +603,8 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
                     "elprisetjustnu" => "elprisetjustnu",
                     "svk" => "svk",
                     "fingrid" => "fingrid",
+                    "energinet" => "energinet",
+                    "esett" => "esett",
                     "scb" => "scb",
                     _ => "jao",
                 },
@@ -532,6 +623,8 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
         fingrid_status: fingrid.then(|| cache.fingrid.status()),
         capacity_status: cache.capacity.status(),
         borders,
+        energinet_status: cache.energinet.status(),
+        settlement,
         monthly_status: cache.monthly.status(),
         monthly_use: cache.monthly.data.clone(),
         sources,
