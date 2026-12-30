@@ -66,33 +66,23 @@
   let hoursBack = $derived(chosen === null ? 0 : Math.min(KEPT_HOURS, Math.round((hourNow - chosen) / HOUR)));
   function goBack(hours: number) { chosen = hours > 0 ? hourNow - Math.min(KEPT_HOURS, hours) * HOUR : null; }
   let loading = $derived(when !== null && !pastError && (!past?.at || Date.parse(past.at) !== when || past.series_zone !== geometryZone(zone)));
-  // Never draw one hour's values under another hour's label.
-  let current = $derived(past?.at && when !== null && Date.parse(past.at) === when ? past : null);
-  let shown = $derived(when === null ? mapData : withEurope(liveMap(anchors, null, when), current));
+  // While the next hour is on its way the last loaded one stays on the map, so
+  // that dragging the slider does not blank it. `drawnAt` labels what is drawn.
+  let drawnAt = $derived(when === null ? now : past?.at ? Date.parse(past.at) : pastError ? when : now);
+  let shown = $derived(when === null || !past && !pastError ? mapData : withEurope(liveMap(anchors, null, drawnAt), past));
   // The oldest hour moves with the clock.
   $effect(() => { if (chosen !== null && chosen < hourNow - KEPT_HOURS * HOUR) chosen = hourNow - KEPT_HOURS * HOUR; });
-  let shownTime = $derived(when ?? now);
+  const frames = pastFrames<EuropeSnapshot>(
+    ({ at, zone }, signal) => getJson<EuropeSnapshot>('/api/v1/live/europe', { zone, at: new Date(at).toISOString() }, signal),
+    (frame, failed) => { past = frame; pastError = failed ? 'No data for this time.' : ''; },
+    () => hourNow, { filling: 5000, settled: POLL_MS });
   $effect(() => {
     const at = when, id = geometryZone(zone);
     pastError = '';
-    if (at === null) { past = null; return; }
-    const request = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function read() {
-      try {
-        past = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: id, at: new Date(at!).toISOString() }, request.signal);
-        pastError = '';
-      } catch {
-        if (request.signal.aborted) return;
-        past = null; pastError = 'No data for this time.';
-      }
-      // The server may still be filling in the earlier days.
-      timer = setTimeout(read, past && past.progress.read < past.progress.total ? 5000 : POLL_MS);
-    }
-    // Wait for the slider to come to rest.
-    timer = setTimeout(read, 120);
-    return () => { request.abort(); clearTimeout(timer); };
+    if (at === null) { frames.stop(); past = null; return; }
+    untrack(() => frames.want({ at, zone: id }));
   });
+  $effect(() => () => frames.stop());
   let frequency = $state<Frequency|null>(null);
   let production = $state<Production|null>(null);
   let productionError = $state('');
@@ -195,7 +185,7 @@
     series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
   let allReadings = $derived(abroad ? abroadSeries : selected ? readings(selected.price, 'EUR/MWh') : []);
   let dayReadings = $derived(when === null ? allReadings
-    : (current?.series_zone === geometryZone(zone) ? current.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: current?.series_source ?? 'entsoe', quality: 'reported' })));
+    : (past?.series_zone === geometryZone(zone) ? past.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: past?.series_source ?? 'entsoe', quality: 'reported' })));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : status === 'pending' ? 'Not read yet.' : 'Source unavailable.';
   onMount(() => {
@@ -269,7 +259,7 @@
   {#if net}<p class="net"><span>Net {net.mw < 0 ? 'export' : 'import'}<small>{net.from === net.to ? formatInstant(net.to) : `readings from ${formatInstant(net.from)} to ${formatInstant(net.to)}`}</small>{#if unread.length}<small>No reading from {unread.join(', ')}; not included.</small>{/if}</span><strong>{rounded(Math.abs(net.mw))} MW</strong></p>{/if}
 {/snippet}
 <svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
-<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view']} style:--s={display}>
+<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view']} style:--s={display} data-theme={theme.dark ? 'dark' : 'light'}>
   {#if view === 'wall'}
     <h1 class="sr-only">Prices and physical flows</h1>
     <div class="wall-map">
@@ -296,7 +286,7 @@
           <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
         </div>
         <div class="legend">
-          <strong>{when === null ? 'Price now' : `Price ${formatInstant(new Date(when).toISOString())}`}, €/MWh</strong>
+          <strong>{when === null || drawnAt === now ? 'Price now' : `Price ${formatInstant(new Date(drawnAt).toISOString())}`}, €/MWh</strong>
           <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => show('sources')}>Sources</button></div>
@@ -322,7 +312,7 @@
           <aside class="zone-panel" aria-label={`${zoneLabel} details`}>
             <div class="panel-head"><h2 tabindex="-1" bind:this={panelTitle}>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={dismissPanel}>×</button></div>
             <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh {when === null ? 'now' : 'then'}</span></p>
-            <DayPrices readings={dayReadings} at={shownTime} past={when !== null} {loading} colorFor={scale.color} ink={theme} {provider}/>
+            <DayPrices readings={dayReadings} at={drawnAt} past={when !== null} {loading} colorFor={scale.color} ink={theme} {provider}/>
             <h3>{when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
             <ul class="connections">{#each zoneFlows as b (b.id)}
               <li><span>{b.flow.value === 0 ? 'with' : sendsFrom(b) === geometryZone(zone) ? 'to' : 'from'} <strong>{shortZone(b.a === geometryZone(zone) ? b.b : b.a)}</strong></span><strong class="mw">{rounded(Math.abs(b.flow.value!))}</strong>
@@ -524,7 +514,7 @@
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
-  .time-bar output { min-width: 12.5em; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
   @media (max-width: 680px) {
     .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
