@@ -117,6 +117,52 @@ impl ReadMode {
     }
 }
 
+/// The explicit collection CLI selects one of three server-owned, reviewed
+/// no-key catalogs. It is not a request-driven permission or arbitrary source
+/// selection. Archive products remain independently readable, not scheduled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CollectionMode {
+    Nordic,
+    Neso,
+    All,
+}
+impl CollectionMode {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "nordic" => Some(Self::Nordic),
+            "neso" => Some(Self::Neso),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+    pub const fn nordic(self) -> bool {
+        matches!(self, Self::Nordic | Self::All)
+    }
+    pub const fn neso(self) -> bool {
+        matches!(self, Self::Neso | Self::All)
+    }
+    pub fn registry(self) -> Result<crate::rights::Registry<'static>, StartupError> {
+        use crate::rights::neso_named_link_collect_registry;
+        match self {
+            Self::Nordic => Ok(physical_flow_public_registry()),
+            Self::Neso => Ok(neso_named_link_collect_registry()),
+            Self::All => physical_flow_public_registry()
+                .pair(neso_named_link_collect_registry())
+                .map_err(|_| StartupError::Catalog),
+        }
+    }
+    fn catalog(self) -> Vec<history::PublishedSeries> {
+        let mut catalog = Vec::new();
+        if self.nordic() {
+            catalog.extend(history::pilot_flow_catalog());
+        }
+        if self.neso() {
+            catalog.extend(history::neso_named_link_catalog());
+        }
+        catalog
+    }
+}
+
 /// Keep one shared Store instance for the explicit read adapter. Future
 /// in-process ingestion may share this handle; no such job is enabled here.
 pub struct Application {
@@ -183,6 +229,16 @@ impl Application {
         basemap: Basemap,
     ) -> Result<Self, StartupError> {
         Self::with_history_catalog(store, basemap, history::pilot_flow_catalog())
+    }
+    /// One already opened collection store, shared by every selected bounded
+    /// job and the exact corresponding history catalog. No permission is added
+    /// here; the current Store registry remains the authority for each read.
+    pub fn from_collection_store_with_basemap(
+        store: Store,
+        mode: CollectionMode,
+        basemap: Basemap,
+    ) -> Result<Self, StartupError> {
+        Self::with_history_catalog(store, basemap, mode.catalog())
     }
     fn with_history_catalog(
         store: Store,
