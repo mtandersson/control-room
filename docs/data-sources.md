@@ -40,7 +40,7 @@ See the [physical coverage and rights follow-up](physical-coverage-rights-follow
 
 ## Geometry
 
-[Electricity Spot](https://electricity-spot.com/data#the-boundaries-and-why-they-exist) publishes [53 approximate WGS84 zones](https://electricity-spot.com/data/zones.geojson) under CC BY 4.0 with credit to Electricity Spot and Natural Earth. Direct GET verified HTTP 200, 113,650 bytes, SHA-256 `bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896`; DK_2, SE_3, SE_4 MultiPolygon features. Approximate, generalized 8 km boundaries, not exact electrical infrastructure or historic coverage. Geometry licence does not cover prices. Pin version/hash and preserve attribution and any modification notice. Validate topology and source-ID mapping before rendering. Use dated mappings or indicate unavailable historical boundary.
+[Electricity Spot](https://electricity-spot.com/data#the-boundaries-and-why-they-exist) publishes [53 approximate WGS84 zones](https://electricity-spot.com/data/zones.geojson) under CC BY 4.0 with credit to Electricity Spot and Natural Earth. Direct GET verified HTTP 200, 113,650 bytes, SHA-256 `bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896`; DK_2, SE_3, SE_4 MultiPolygon features. Approximate, generalized 8 km boundaries, not exact electrical infrastructure or historic coverage. The bundled file is modified: coasts and national borders come from Natural Earth 1:10m (see `frontend/src/dashboard/assets/NOTICE.md`). Geometry licence does not cover prices. Pin version/hash and preserve attribution and any modification notice. Validate topology and source-ID mapping before rendering. Use dated mappings or indicate unavailable historical boundary.
 
 ## Private live view (checked 2026-12-30)
 

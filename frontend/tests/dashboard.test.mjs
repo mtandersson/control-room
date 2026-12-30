@@ -53,7 +53,7 @@ test('URL replay selection rejects invalid dates, future and out-of-range values
 });
 test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and nondegenerate', async () => {
   const bytes=await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url));
-  assert.equal(createHash('sha256').update(bytes).digest('hex'),'bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896');
+  assert.equal(createHash('sha256').update(bytes).digest('hex'),'046cb5c5df43f4f1164fc94c2fafd28609897fc6f7d1b313fd0416f2a82b69e5');
   const geo=JSON.parse(bytes);assert.equal(geo.type,'FeatureCollection');assert.equal(geo.features.length,53);
   assert.equal(new Set(geo.features.map(f=>f.properties.zone)).size,53);
   for(const id of ['SE_3','SE_4','DK_2']) assert.ok(geo.features.some(f=>f.properties.zone===id));
@@ -68,7 +68,7 @@ test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and
       assert.notEqual(area,0);rings++;
     }
   }
-  assert.equal(rings,509);
+  assert.equal(rings,342);
 });
 
 
@@ -93,6 +93,14 @@ test('all geometry-backed zones may be selected and no-market source metadata re
  assert.equal(parseSelection('?zone=FR','2026-01-15T12:00Z',id=>ids.has(id)).zone,'FR');
  assert.equal(parseSelection('?zone=DE_LU','2026-01-15T12:00Z',id=>ids.has(id)).zone,'DE_LU');
  assert.equal(parseSelection('?zone=not-a-zone','2026-01-15T12:00Z',id=>ids.has(id)).zone,'SE4');
+});
+test('islands and border towns lie in their own zone',async()=>{
+ const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
+ const inside=([x,y],ring)=>ring.reduce((odd,[a,b],i)=>{const [c,d]=ring[(i+1)%ring.length];return (b>y)!==(d>y)&&x<a+(y-b)/(d-b)*(c-a)?!odd:odd;},false);
+ const zonesAt=point=>geo.features.filter(f=>(f.geometry.type==='Polygon'?[f.geometry.coordinates]:f.geometry.coordinates).some(p=>inside(point,p[0])&&!p.slice(1).some(hole=>inside(point,hole)))).map(f=>f.properties.zone);
+ assert.deepEqual(zonesAt([11.41,54.8]),['DK_2']); // Lolland
+ assert.deepEqual(zonesAt([10.4,55.3]),['DK_1']); // Funen
+ assert.deepEqual(zonesAt([-5.93,54.6]),['IE_SEM']); // Belfast
 });
 test('screen label packing prioritizes active labels and avoids overlap/offscreen labels',()=>{
  const active={id:'active',x:100,y:100,width:80,height:42,priority:1000};
