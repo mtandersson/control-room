@@ -110,7 +110,10 @@ try{
  // are served by the exact embedded binary.
  forceFailure=false;await evaluate(choice+'.click()');await status('ONLINE OSM CONTEXT');
  await until('localStorage.getItem("control-room.openfreemap-consent.2026-12-19")==="yes"');
- capDisabled=true;const disabledCount=remote.length;await call('Page.reload',{ignoreCache:true});await status('LOCAL OSM CONTEXT');await delay(1000);
+ // Leave the page first: tiles it is still loading must not count as requests
+ // made after the revocation.
+ await call('Page.navigate',{url:'about:blank'});await delay(800);
+ capDisabled=true;const disabledCount=remote.length;await call('Page.navigate',{url:enabled.href});await status('LOCAL OSM CONTEXT');await delay(1000);
  assert.equal(await evaluate('document.querySelector(".online-choice")'),null);
  assert.equal(remote.length,disabledCount,'same-origin remembered consent cannot bypass disabled capability');
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await delay(500);
