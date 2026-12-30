@@ -215,6 +215,14 @@ try {
   await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=mix-title] select');s.value='country:SE';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('#mix-title')?.textContent.endsWith('Sweden')`);
   assert.ok(requests.includes('/api/v1/live/mix?zone=SE3&level=country'));
+  // SE3 replaces Sweden, which contains it, and SE4 is added to it.
+  const addArea = area => evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=mix-title] select[aria-label^=Add]');s.value='${area}';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await addArea('zone:SE3');
+  await addArea('zone:SE4');
+  await until(`/SE3 and .*SE4$/.test(document.querySelector('#mix-title')?.textContent)`);
+  assert.match(await mixRow(1), /^2025-01 e\s*1\.20\s*0\.40\s*0\.40\s*2\.00$/);
+  await addArea('country:SE');
+  await until(`document.querySelector('#mix-title')?.textContent.endsWith('· Sweden')`);
   // Another zone on the page replaces the country, also after going back.
   for (const [id, name] of [['SE4', 'SE4'], ['SE3', 'SE3']]) {
     await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=trend-title] select');s.value='${id}';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);

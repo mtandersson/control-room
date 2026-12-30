@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countriesOf, hasZoneFigures, GROUPS, countryName, partial, perMonth, perYear, share, withoutLeadingZeros } from '../src/dashboard/mix-model.ts';
+import { combine, limits, overlap, countriesOf, hasZoneFigures, GROUPS, countryName, partial, perMonth, perYear, share, withoutLeadingZeros } from '../src/dashboard/mix-model.ts';
 import { DARK, LIGHT } from '../src/dashboard/theme.ts';
 
 const month = (id, gwh, estimated = false) => ({ month: id, estimated, gwh });
@@ -59,4 +59,26 @@ test('a country with several zones is listed once, by name', () => {
     { code: 'FI', zone: 'FI', name: 'Finland' }, { code: 'DE', zone: 'DE_LU', name: 'Germany' },
     { code: 'NO', zone: 'NO_1', name: 'Norway' }, { code: 'SE', zone: 'SE_3', name: 'Sweden' }]);
   assert.deepEqual(['SE_3', 'FI', 'DK_1', 'DE_LU'].map(hasZoneFigures), [true, true, false, false]);
+});
+
+test('several areas are summed as energy over the months they share', () => {
+  const a = [month('2024-01', { hydro: 90, wind: 10 }), month('2024-02', { hydro: 90 }), month('2024-03', { hydro: 90, wind: 10 })];
+  const b = [month('2024-02', { nuclear: 900, wind: 10 }, true), month('2024-03', { nuclear: 900, wind: 90 }), month('2024-04', { nuclear: 1 })];
+  const both = combine([a, b]);
+  assert.deepEqual(both.map(m => [m.month, m.estimated, m.gwh]), [
+    ['2024-02', true, { hydro: 90, nuclear: 900, wind: 10 }], ['2024-03', false, { hydro: 90, nuclear: 900, wind: 100 }]]);
+  const [year] = perYear(both);
+  assert.equal(share(year.groups.hydro, year.total).toFixed(2), '8.61', 'not the average of 95 and 0');
+  assert.deepEqual([...year.short], ['wind'], 'one area has wind but no figure for February');
+  assert.deepEqual(limits([{ name: 'A', months: a }, { name: 'B', months: b }], both), { first: '2024-02', last: '2024-03', starts: ['B'], ends: ['A'] });
+  assert.deepEqual(combine([a, []]), []);
+  // Unsplit fuel before the split, and a trace of nuclear, are not gaps.
+  const split = [month('2024-01', { thermal: 100, nuclear: .001 }), month('2024-02', { gas: 100 })];
+  const [, later] = combine([split, [month('2024-01', { thermal: 5, nuclear: 900 }), month('2024-02', { thermal: 5, nuclear: 900 })]]);
+  assert.ok(!later.missing.has('thermal') && !later.missing.has('nuclear') && !later.missing.has('burned'));
+});
+
+test('a country is never summed with its own zones', () => {
+  assert.ok(overlap('country:SE', 'zone:SE3') && overlap('zone:FI', 'country:FI') && overlap('zone:SE3', 'zone:SE3'));
+  assert.ok(!overlap('zone:SE3', 'zone:SE4') && !overlap('country:SE', 'zone:NO_1'));
 });
