@@ -36,6 +36,15 @@ test('a kept hour shows at once and a late answer does not replace it', async ()
   assert.ok(!shown.includes(30));
   frames.stop();
 });
+test('a failed re-read leaves a kept hour on the map', async () => {
+  const { requests, shown, frames, want } = setup();
+  want(50); requests[0].done(); await delay(0);
+  requests[1].done(); await delay(0);
+  want(49); requests.at(-1).done(); await delay(0);
+  want(50); requests.at(-1).fail(new Error('gone')); await delay(0);
+  assert.ok(!shown.includes('failed'));
+  frames.stop();
+});
 test('a failed hour is reported', async () => {
   const { requests, shown, frames, want } = setup();
   want(50); requests[0].fail(new Error('gone')); await delay(0);

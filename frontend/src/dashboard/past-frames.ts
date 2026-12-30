@@ -27,10 +27,12 @@ export function pastFrames<T extends Frame>(
     const signal = request.signal;
     while (!signal.aborted && asked) {
       const w = asked, at = step; asked = null;
+      let filled = false;
       try {
         const frame = await read(w, signal);
         if (signal.aborted) break;
         keep(w, frame);
+        filled = frame.progress.read >= frame.progress.total;
         // A kept hour chosen after this request started stays on the map.
         if (at >= shown) { shown = at; show(frame, false); }
         if (!asked) {
@@ -39,10 +41,11 @@ export function pastFrames<T extends Frame>(
         }
       } catch {
         if (signal.aborted) break;
-        if (!asked) { show(null, true); clearTimeout(timer); timer = setTimeout(() => { asked = wanted; void run(); }, refresh.settled); }
+        if (!asked) { if (!kept.has(key(w))) show(null, true); clearTimeout(timer); timer = setTimeout(() => { asked = wanted; void run(); }, refresh.settled); }
         continue;
       }
-      for (const hours of NEAR) {
+      // Neighbours of a half-read hour would not be kept.
+      if (filled) for (const hours of NEAR) {
         if (asked || signal.aborted) break;
         const next = { at: w.at + hours * HOUR, zone: w.zone };
         if (next.at >= latest() || kept.has(key(next))) continue;

@@ -70,6 +70,9 @@
   // that dragging the slider does not blank it. `drawnAt` labels what is drawn.
   let drawnAt = $derived(when === null ? now : past?.at ? Date.parse(past.at) : pastError ? when : now);
   let shown = $derived(when === null || !past && !pastError ? mapData : withEurope(liveMap(anchors, null, drawnAt), past));
+  // The panel and link card say "then", so they show nothing until an earlier
+  // hour is in, even while the map still draws the present.
+  let read = $derived(when !== null && !past ? withEurope(liveMap(anchors, null, when), null) : shown);
   // The oldest hour moves with the clock.
   $effect(() => { if (chosen !== null && chosen < hourNow - KEPT_HOURS * HOUR) chosen = hourNow - KEPT_HOURS * HOUR; });
   const frames = pastFrames<EuropeSnapshot>(
@@ -158,10 +161,10 @@
     return () => { request.abort(); clearTimeout(timer); };
   });
   let scale = $derived(priceScale(shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme));
-  let zonePrice = $derived(shown.zones.find(z => z.id === geometryZone(zone))?.price?.value ?? null);
-  let zoneFlows = $derived(shown.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
+  let zonePrice = $derived(read.zones.find(z => z.id === geometryZone(zone))?.price?.value ?? null);
+  let zoneFlows = $derived(read.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
     .sort((x, y) => Math.abs(y.flow.value!) - Math.abs(x.flow.value!)));
-  let link = $derived(shown.borders.find(b => b.id === chosenLink) ?? null);
+  let link = $derived(read.borders.find(b => b.id === chosenLink) ?? null);
   // The overview that the shown flows come from. Without it only the Swedish
   // zones have all of their connections, and other zones get no sum.
   let overview = $derived(when === null ? europe : past);
