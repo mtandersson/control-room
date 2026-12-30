@@ -75,8 +75,13 @@ notice, then use the normal map pan/zoom controls. It remembers that explicit
 choice in browser local storage (if available). **Use offline map** removes the
 choice and cancels outstanding tile requests; the configured local archive
 or bundled approximate zones remain available. Disable the capability
-(unset the environment variable and restart) to prevent any online map
-requests even in a browser which previously enabled it. In containers, use
+(unset the environment variable and restart), then reload or close all
+previously open dashboard tabs. On reload, even a remembered browser
+choice cannot enable the service when the capability is absent. An
+already-loaded browser session contacts tiles directly: restarting the
+server alone does not revoke that session. Turning off online context
+revokes the stored preference and stops the current tab; browsers with
+local-storage events also notify other same-origin open tabs to stop. In containers, use
 the same explicit environment variable; neither a second process nor an API
 key is needed.
 

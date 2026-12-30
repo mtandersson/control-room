@@ -14,7 +14,7 @@
   import { labelCrossesFlow, majorPlaces, roadLabels, MIN_PLACE_ZOOM } from './place-labels';
   import type { ScreenSegment, PlaceLabel } from './place-labels';
   import { attachLocalBasemap, attachOnlineBasemap, contextCapability, removeBasemap, CONTEXT_SOURCE } from './basemap';
-  import { rememberedOnline, rememberOnline } from './online-map';
+  import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
   let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
@@ -304,6 +304,12 @@
   $effect(() => { if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
   onMount(() => {
     const controller = new AbortController();
+    // Revocation propagates to other same-origin tabs when storage supports
+    // events. A remote opt-in never starts a session in an already-open tab.
+    function onPreference(event:StorageEvent) {
+      if((event.key===ONLINE_PREFERENCE||event.key===null)&&onlineChosen&&!rememberedOnline(localPreference()))void selectContext(false);
+    }
+    window.addEventListener('storage',onPreference);
     try {
       map = new maplibregl.Map({ container, style, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8, maxBounds: [[-37, 26], [57, 78]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
@@ -355,7 +361,7 @@
       map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true;contextController?.abort();discardContextMarkers(); });
     } catch { unavailable = true; }
     const observer = new ResizeObserver(() => {map?.resize();if(map&&loaded&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);}); observer.observe(container);
-    return () => { controller.abort(); contextController?.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
+    return () => { window.removeEventListener('storage',onPreference); controller.abort(); contextController?.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
   });
 </script>
 
