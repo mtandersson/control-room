@@ -3,7 +3,8 @@ use super::europe::{border, zone_id};
 use super::mix::month;
 use super::parse::{self, BORDERS, Day, Flow, Flows, Monthly};
 use crate::rights::{
-    Confidential, Credit, Operation, PRIVATE_LIVE_SCOPE, RightsKey, Viewer, private_live_registry,
+    Confidential, Credit, Operation, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, RightsKey,
+    Viewer, private_live_registry,
 };
 use crate::store::{Answer, Area, Fetched, Key, Measure, Store, Value as Point};
 use axum::{
@@ -197,6 +198,8 @@ struct Cache {
     flow: Slot<[Option<Flow>; BORDERS.len()]>,
     fingrid: Slot<[Option<Flow>; BORDERS.len()]>,
     energinet: Slot<[Option<Flow>; BORDERS.len()]>,
+    /// What the Europe overview has read of the same borders, by source.
+    overview: Vec<(&'static str, [Option<Flow>; BORDERS.len()])>,
     settlement: [Slot<Vec<Day>>; 4],
     capacity: Slot<Capacity>,
     monthly: Slot<Monthly>,
@@ -207,6 +210,8 @@ const REFRESH: &str = "se/refresh";
 const PRICES: &str = "se/price";
 const LOADS: &str = "se/load";
 const FLOWS: &str = "se/flow";
+/// The overview's sources of flows. Of two for the same time the later is shown.
+const OVERVIEW: [&str; 2] = ["rebase-entsoe", "entsoe"];
 /// Older flows are not shown as the latest. Svenska kraftnät's come hours late.
 const FLOW_HOURS: i64 = 24;
 const CAPACITY: &str = "se/capacity";
@@ -247,6 +252,11 @@ pub struct Service {
 
 fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_SCOPE, provider, series)
+}
+
+/// The overview's flows keep the grant that they were read under.
+fn overview_credit(source: &str) -> Option<Credit> {
+    allowed_in(PRIVATE_LIVE_EUROPE_SCOPE, source, "physical-flow")
 }
 
 pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Credit> {
@@ -772,6 +782,11 @@ impl Service {
             cache.fingrid = flows("fingrid").await?;
         }
         cache.energinet = flows("energinet").await?;
+        cache.overview = OVERVIEW
+            .into_iter()
+            .filter(|source| overview_credit(source).is_some())
+            .filter_map(|source| Some((source, latest.remove(source)?)))
+            .collect();
 
         let mut capacity = Capacity::new();
         let ends = BORDERS.into_iter().chain([("SE3SWL", "SE4")]);
@@ -1035,18 +1050,24 @@ fn view(cache: &Cache, fingrid: bool, refreshing: bool, now: DateTime<Utc>) -> S
     let capacity = cache.capacity.data.as_ref();
     let mut borders = Vec::new();
     for (i, (a, b)) in BORDERS.into_iter().enumerate() {
-        // The newer measurement wins; the two publishers are never mixed.
+        // The newest measurement wins, whole: publishers are never mixed.
         let read =
             |slot: &Slot<[Option<Flow>; BORDERS.len()]>| slot.data.as_ref().and_then(|f| f[i]);
-        // Ties go to the later entry: the neighbour's measurement over Svk's.
-        let newest = [
+        // Ties go to the later entry: an operator's own over ENTSO-E's, and the
+        // neighbour's over Svk's.
+        let operators = [
             (read(&cache.flow), "svk"),
             (read(&cache.fingrid), "fingrid"),
             (read(&cache.energinet), "energinet"),
-        ]
-        .into_iter()
-        .filter_map(|(flow, source)| Some((flow?, source)))
-        .max_by_key(|(flow, _)| flow.at);
+        ];
+        let overview = cache
+            .overview
+            .iter()
+            .map(|&(source, flows)| (flows[i], source));
+        let newest = overview
+            .chain(operators)
+            .filter_map(|(flow, source)| Some((flow?, source)))
+            .max_by_key(|(flow, _)| flow.at);
         let (flow, flow_source) = newest.map(|(f, s)| (Some(f), Some(s))).unwrap_or_default();
         if let Some(source) = flow_source {
             used.push((source, "physical-flow"));
@@ -1095,8 +1116,13 @@ fn view(cache: &Cache, fingrid: bool, refreshing: bool, now: DateTime<Utc>) -> S
     let mut sources: Vec<SourceView> = used
         .into_iter()
         .filter_map(|(provider, series)| {
-            allowed(provider, series).map(|credit| SourceView {
+            let credit = match series {
+                "physical-flow" if OVERVIEW.contains(&provider) => overview_credit(provider),
+                _ => allowed(provider, series),
+            };
+            credit.map(|credit| SourceView {
                 id: match provider {
+                    "entsoe" => "entsoe",
                     "rebase-entsoe" => "rebase-entsoe",
                     "elprisetjustnu" => "elprisetjustnu",
                     "svk" => "svk",
@@ -1339,6 +1365,48 @@ mod tests {
         let keyed = Service::new(fake(Arc::default()), store).with_fingrid();
         let shown = keyed.stored(Utc::now()).await.unwrap().fingrid;
         assert_eq!(shown.data.unwrap()[3].unwrap().mw, 123.0);
+    }
+
+    #[tokio::test]
+    async fn the_overview_fills_in_where_it_is_newer() {
+        let service = service(fake(Arc::default())).await;
+        let now = Utc::now();
+        let ago = |minutes| now - Duration::minutes(minutes);
+        let own: Flows = [
+            (("SE2", "SE3"), [(ago(180), 1.0)].into()),
+            (("SE3", "SE4"), [(ago(60), 2.0)].into()),
+            (("SE1", "FI"), [(ago(60), 3.0)].into()),
+        ]
+        .into();
+        service.measured("svk", 15, Some(own)).await;
+        // The catalogue has Finland first, so its sign is the opposite.
+        for (source, a, b, minutes, mw) in [
+            ("rebase-entsoe", "SE2", "SE3", 120, 10.0),
+            ("entsoe", "SE2", "SE3", 120, 11.0),
+            ("entsoe", "SE3", "SE4", 60, 12.0),
+            ("rebase-entsoe", "FI", "SE1", 30, -13.0),
+        ] {
+            let (area, sign) = border(a, b).unwrap();
+            let point = Point::new(ago(minutes), ago(minutes - 15), sign * mw);
+            let of = key(Measure::PhysicalFlow, area, source, "MW");
+            let answer = Answer::new("europe/test", vec![(of, vec![point])]);
+            service.store.save(answer, now).await;
+        }
+        let cache = service.stored(now).await.unwrap();
+        let shown = view(&cache, false, false, now);
+        let of = |a: &str, b: &str| {
+            let mut borders = shown.borders.iter().filter(|x| x.link.is_none());
+            let border = borders.find(|x| (x.a, x.b) == (a, b)).unwrap();
+            (border.flow.unwrap().mw, border.flow_source.unwrap())
+        };
+        assert_eq!(of("SE2", "SE3"), (11.0, "entsoe"));
+        // At the same time the operator's own is shown.
+        assert_eq!(of("SE3", "SE4"), (2.0, "svk"));
+        assert_eq!(of("SE1", "FI"), (13.0, "rebase-entsoe"));
+        let credited: Vec<_> = shown.sources.iter().map(|s| s.id).collect();
+        for id in ["svk", "entsoe", "rebase-entsoe"] {
+            assert!(credited.contains(&id), "{id}");
+        }
     }
 
     #[tokio::test]
