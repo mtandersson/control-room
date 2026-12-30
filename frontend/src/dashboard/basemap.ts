@@ -36,6 +36,21 @@ const onlineLayers:LayerSpecification[]=[
   {id:'online-minor-roads',type:'line',source,'source-layer':'transportation',minzoom:10,filter:['match',['get','class'],['minor','service','track','path'],true,false],paint:{'line-color':minorRoad,'line-opacity':0.75,'line-width':['interpolate',['linear'],['zoom'],10,0.6,14,1.8]}},
   {id:'online-rail',type:'line',source,'source-layer':'transportation',minzoom:9,filter:['==',['get','class'],'rail'],paint:{'line-color':'#87949a','line-width':1,'line-opacity':0.55,'line-dasharray':[2,2]}},
 ];
+// The light theme uses the same layers with each colour exchanged.
+const lightColours:Record<string,string>={
+  [water]:'#cfe0ef',[earth]:'#eef0ea',[parks]:'#cfe3cd',[urban]:'#dcdcd8',[minorRoad]:'#a3a8a6',[majorRoad]:'#b08d3c',
+  '#465248':'#e4e8d2','#68737d':'#f7fafc','#3c4950':'#e4e8e2','#3f4b51':'#e2e5de','#436d82':'#8db4cf',
+  '#64717a':'#c6c7c4','#59666f':'#b0b2af','#8297a0':'#7b8b95','#87949a':'#8b9499',
+};
+export function recolour(value:unknown,dark:boolean):unknown{
+  if(dark)return value;
+  return typeof value==='string'?lightColours[value]??value:Array.isArray(value)?value.map(item=>recolour(item,dark)):value;
+}
+/** Gives the installed context layers the colours of the theme. */
+export function colourBasemap(map:GLMap,dark:boolean){
+  for(const layer of [...localLayers,...onlineLayers])if(map.getLayer(layer.id))
+    for(const [name,value] of Object.entries(layer.paint??{}))if(name.endsWith('color'))map.setPaintProperty(layer.id,name as 'fill-color',recolour(value,dark) as string);
+}
 const layerIds=[...localLayers,...onlineLayers].map(layer=>layer.id);
 export type ContextStatus='zones'|'context'|'online'|'loading'|'unavailable';
 export type ContextCapability={local:boolean;online:boolean};

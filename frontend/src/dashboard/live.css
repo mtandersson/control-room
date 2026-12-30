@@ -22,6 +22,9 @@
   .live .map-wrap { background:#cfe0ef; }
   .live .map-wrap .map-fallback { color:#14202b; }
   .live div.online-choice, .live div.context-credit { color:var(--muted); }
+  .live .place-marker, .live .place-marker.city::before { color:#33475a; text-shadow:0 1px 3px #fff,0 0 4px #fff; }
+  .live .place-marker.country { color:#4a5d6f; }
+  .live .place-marker.road { color:#6b5214; }
   .live .map-buttons button, .live .context-label, .live .map-reference { background:#fff; color:#14202b; }
 }
 .live .map-reference { left:auto; right:10px; bottom:34px; }
