@@ -140,7 +140,7 @@
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div>
     <div class="top-meta">{#if historyAvailable}<button type="button" onclick={openHistory}>Historical observations</button>{/if}<span class="demo-chip">DEMO · SYNTHETIC DATA</span><span class="mode-chip"><span class={["status-dot", isLatest && "live"]}></span>{isLatest ? 'Latest demo' : 'Historical replay'}</span></div>
   </header>
-  <div class="panels">
+  <div class="panels overview">
     <section class="panel main-panel" aria-labelledby="map-title">
       <div class="section-header"><div><h2 id="map-title">European bidding zones</h2><p class="notice">{formatDay(at)} · {formatClockRange(at,iso(timestamp + QUARTER))} CET/CEST</p></div><div class="toggle-list"><label><input type="checkbox" bind:checked={showPrice}> Prices</label><label><input type="checkbox" bind:checked={showFlow}> Physical flows</label></div></div>
       <EnergyMap snapshot={snapshotForSelection} selected={zone} initialRegion="europe" onSelect={selectZone} onSelectBorder={selectBorder} selectedSeries={borderId??undefined} {showPrice} {showFlow} />

@@ -38,6 +38,13 @@ h1,h2,h3,p { margin:0; }
 .metrics article strong small { font-size:12px; font-weight:500; color:#a8c0ce;letter-spacing:0; }
 .metrics article >small { color:var(--muted);font-size:11px; }
 .panels { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(320px,1fr); gap:14px; align-items:start; }
+.overview { --overview-map-height: calc(100svh - 190px); }
+@media (min-width:981px) {
+  .panels.overview { grid-template-columns: minmax(0, 1fr) clamp(340px, 26vw, 430px); }
+}
+@media (max-width:680px) {
+  .overview { --overview-map-height: calc(100svh - 235px); }
+}
 .panel { background:linear-gradient(145deg,#122434,#10202f); border:1px solid var(--line); border-radius:13px; padding:17px; min-width:0; }
 .section-header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
 .section-header h2,.panel h2 { font-size:18px; font-weight:650; letter-spacing:-.025em; }
