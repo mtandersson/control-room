@@ -5,6 +5,7 @@
 mod entsoe;
 mod europe;
 mod gb;
+mod mix;
 mod parse;
 mod power;
 mod service;
@@ -54,10 +55,12 @@ pub async fn router(
         europe = europe.with_entsoe();
     }
     let europe = europe.with_local_cache().await;
+    let mix = mix::Mix::new(fetch.clone()).with_local_cache().await;
     let power = power::Power::new(fetch, post).with_local_cache().await;
     Ok(service::router(se.with_local_cache().await)
         .merge(europe::router(europe))
-        .merge(power::router(power)))
+        .merge(power::router(power))
+        .merge(mix::router(mix)))
 }
 
 /// Whether the mode is on. `remote` allows a non-loopback bind, for container

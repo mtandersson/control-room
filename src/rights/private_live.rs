@@ -63,14 +63,30 @@ const fn scoped(
 
 const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
 
-/// Production per type and grid frequency.
+/// Production per type, now and per month, and grid frequency.
 pub const PRIVATE_LIVE_POWER_SCOPE: &str = "private-live|power";
 
 const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/";
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 28] = [
+static GRANTS: [ReviewedGrant; 30] = [
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "esett",
+        "monthly-production",
+        "Source: eSett Open Data, CC0.",
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://opendata.esett.com/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "eurostat",
+        "monthly-production",
+        "Source: Eurostat, net electricity generation by type of fuel (nrg_cb_pem).",
+        "https://ec.europa.eu/eurostat/web/main/help/copyright-notice",
+        "https://ec.europa.eu/eurostat/databrowser/product/view/nrg_cb_pem",
+    ),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "neso",
