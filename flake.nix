@@ -8,7 +8,7 @@
       in {
         default = pkgs.mkShell {
           packages = (with pkgs.rustPackages_1_100; [ cargo rustc clippy rustfmt ])
-            ++ (with pkgs; [ nodejs_24 pkg-config curl ]);
+            ++ (with pkgs; [ nodejs_24 pkg-config curl just watchexec ]);
         };
       }
     );
