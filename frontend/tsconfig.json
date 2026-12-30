@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["svelte", "vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "arrow-editor/*.svelte", "arrow-editor/arrows.ts", "arrow-editor/main.ts"]
 }

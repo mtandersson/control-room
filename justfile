@@ -20,3 +20,13 @@ dev:
     (cd frontend && exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort) &
     frontend=$!
     wait -n
+
+# Move the map's arrows by dragging them; saves to flow-arrows.json.
+arrows:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    installed=frontend/node_modules/.package-lock.json
+    if [[ ! -x frontend/node_modules/.bin/vite || frontend/package-lock.json -nt $installed || frontend/package.json -nt $installed ]]; then
+        npm ci --prefix frontend
+    fi
+    cd frontend && exec node node_modules/vite/bin/vite.js --config arrow-editor/vite.config.ts
