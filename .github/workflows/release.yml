@@ -1,0 +1,31 @@
+name: Release Please
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency: release-please
+
+jobs:
+  release:
+    if: github.repository == 'mtandersson/control-room' && github.ref == 'refs/heads/main' && vars.RELEASE_APP_ID != ''
+    runs-on: ubuntu-24.04
+    steps:
+      # CI on a release PR opened with GITHUB_TOKEN waits for manual approval.
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - id: please
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          skip-github-pull-request: ${{ github.event_name == 'push' }}
