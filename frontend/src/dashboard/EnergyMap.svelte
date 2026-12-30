@@ -24,7 +24,7 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder, colorFor=priceColor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, overlay }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor?:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; overlay?:Snippet } = $props();
+  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder, colorFor=priceColor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor?:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -97,14 +97,16 @@
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
   function zoneOffset(id:string):[number,number] { return [id==='DK2'?-17:id==='SE4'?17:0,0]; }
   function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12||!!data?.borders.some(border=>border.label!==undefined); }
-  const ALL_FLOWS_ZOOM=4.6;
+  // Text and arrows grow by `display` on a large screen, and so does the zoom
+  // at which the smaller flows find room.
+  const allFlowsZoom=()=>4.6+Math.log2(display);
   const placedArrow=arrowLayout(arrows.borders);
   // The live map draws each border's own path from the arrow file.
   // Zoomed out, only the large and the nearly full connections are drawn.
-  const tooSmall=(currentMap:GLMap,border:Border)=>live&&!allFlows&&border.id!==selectedSeries&&currentMap.getZoom()<ALL_FLOWS_ZOOM&&isMinorFlow(border.flow.value,border.capacity?.share);
+  const tooSmall=(currentMap:GLMap,border:Border)=>live&&!allFlows&&border.id!==selectedSeries&&currentMap.getZoom()<allFlowsZoom()&&isMinorFlow(border.flow.value,border.capacity?.share);
   function placedLink(currentMap:GLMap,a:string,b:string,value:number|null) {
     const placed=placedArrow(a,b,value);if(!placed)return null;
-    const points=atLeast(placed.path.map(p=>{const q=currentMap.project(p);return [q.x,q.y] as Coordinate;}),34);
+    const points=atLeast(placed.path.map(p=>{const q=currentMap.project(p);return [q.x,q.y] as Coordinate;}),34*display);
     const center=placed.label?(()=>{const q=currentMap.project(placed.label);return [q.x,q.y] as Coordinate;})():halfway(points);
     const at=(p:Coordinate)=>currentMap.unproject(p).toArray() as Coordinate;
     const [from,to]=points.slice(-2);
@@ -126,13 +128,15 @@
   type ProjectedLink=NonNullable<ReturnType<typeof projectedLink>>;
   function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,withPrice:boolean,focused:string|null,offset:Coordinate) {
     const id=zone.id;
-    const element=document.createElement('button'); element.type='button';element.className=`zone-marker${id===active?' active':''}`;
-    element.setAttribute('aria-label',`Select ${zone.label}`);element.setAttribute('aria-pressed',String(id===active));element.dataset.zone=id;
+    const element=document.createElement(bare?'div':'button');element.className=`zone-marker${id===active?' active':''}`;element.dataset.zone=id;
+    if(element instanceof HTMLButtonElement){element.type='button';element.setAttribute('aria-label',`Select ${zone.label}`);element.setAttribute('aria-pressed',String(id===active));}
     const tag=document.createElement('strong');tag.textContent=live?shortZone(id):id;
     if(live) element.classList.add('live-marker');
     const price=document.createElement('span');price.textContent=withPrice?zone.price?.value==null?'No data':live?String(Math.round(zone.price.value)):`${formatValue(zone.price.value)} €/MWh`:zone.label;
-    if(live){element.title=`${zone.label} · ${zone.price?.value==null?'no price':`${formatValue(zone.price.value)} €/MWh`}`;element.setAttribute('aria-label',`Open ${element.title}`);}
-    element.append(tag,price);element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
+    if(live){element.title=`${zone.label} · ${zone.price?.value==null?'no price':`${formatValue(zone.price.value)} €/MWh`}`;element.setAttribute('aria-label',bare?element.title:`Open ${element.title}`);}
+    // Without a role MapLibre would announce the marker as a button.
+    if(bare)element.setAttribute('role','img');
+    element.append(tag,price);if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
     markers.push(new maplibregl.Marker({element,anchor:live?'center':'bottom',offset}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
     if(focused===id) element.focus({preventScroll:true});
   }
@@ -224,7 +228,7 @@
   }
   function flowLabelCandidate(border:Border,link:ProjectedLink,selectedPair:boolean):LabelCandidate {
     const named=border.label!==undefined;
-    if(live)return {id:border.id,x:link.pixel[0],y:link.pixel[1],width:30,height:loadLevel(border.capacity?.share)!=='normal'?24:13,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
+    if(live)return {id:border.id,x:link.pixel[0],y:link.pixel[1],width:30*display,height:(loadLevel(border.capacity?.share)!=='normal'?24:13)*display,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
     return {id:border.id,x:link.pixel[0],y:link.pixel[1]+(named?39:33),
       width:named?Math.min(144,Math.max(100,border.label!.length*6+14)):80,
       height:named?32:20,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
@@ -235,7 +239,7 @@
     const chosen:LabelCandidate[]=[];
     for(const item of [...candidates].sort((a,b)=>b.priority-a.priority)) {
       for(const [dx,dy] of [[0,0],[0,-14],[0,14],[20,0],[-20,0]]) {
-        const moved={...item,x:item.x+dx,y:item.y+dy};
+        const moved={...item,x:item.x+dx*display,y:item.y+dy*display};
         if(selectLabels([moved],width,height,1,[...occupied,...chosen]).length){chosen.push(moved);break;}
       }
     }
@@ -266,10 +270,10 @@
     for(const zone of byId.values()) {
       if(live && zone.price?.value == null && zone.id !== active) continue;
       const point=currentMap.project([zone.longitude,zone.latitude]);
-      const offset=zoneOffset(zone.id);
+      const offset=zoneOffset(zone.id).map(n=>n*(live?display:1));
       const bounds=zoneById.get(zone.id)?.bounds;
       const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
-      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-(live?0:21),width:live?38:100,height:live?30:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
+      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-(live?0:21),width:live?38*display:100,height:live?30*display:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
       // Prefer the existing representative anchor. If its price tag would
       // obscure an adjacent compact glyph, nudge the tag locally rather than
       // moving the geographic flow. Never force a zone label off the view.
@@ -329,7 +333,7 @@
       const opacity=dense&&!selectedPair&&!live?0.53:1;
       const level=loadLevel(border.capacity?.share);
       const color=live?(reading===null||reading===0?theme.missing:theme[level==='normal'?'arrow':level]):reading===null?'#91a5b7':reading===0?'#a7b6c4':border.id===activeSeries?'#f3e1a3':'#6ff0dc';
-      if(link.kind!=='zero')links.features.push({type:'Feature',properties:{id:border.id,width:live?(level==='normal'?1.8:2.7):flowWidth(reading),color,opacity,missing:link.kind==='missing'},geometry:{type:'LineString',coordinates:link.path}});
+      if(link.kind!=='zero')links.features.push({type:'Feature',properties:{id:border.id,width:live?(level==='normal'?1.8:2.7)*display:flowWidth(reading),color,opacity,missing:link.kind==='missing'},geometry:{type:'LineString',coordinates:link.path}});
       if(link.kind!=='missing')arrows.features.push({type:'Feature',properties:{id:border.id,head:live?`head-${level}`:'direction-arrow',kind:link.kind,rotation:link.bearing,opacity:selectedPair||live?1:0.76,priority:border.id===activeSeries?2_000_000:selectedPair?1_000_000:Math.abs(reading??0)},geometry:{type:'Point',coordinates:link.head}});
     }
     (currentMap.getSource('flows') as GeoJSONSource).setData(links);
@@ -339,12 +343,15 @@
   function installArrowImage(currentMap:GLMap) {
     // Small local icons pointing right at zero rotation, generated here rather
     // than fetched as a sprite.
+    const ratio=live?display:1;
     const draw=(name:string,paint:(ctx:CanvasRenderingContext2D)=>void) => {
-      const canvas=document.createElement('canvas');canvas.width=20;canvas.height=20;
+      const canvas=document.createElement('canvas');const size=Math.round(20*ratio);canvas.width=size;canvas.height=size;
       const ctx=canvas.getContext('2d');if(!ctx)return;
-      paint(ctx);
-      const image=ctx.getImageData(0,0,20,20);
-      if(currentMap.hasImage(name))currentMap.updateImage(name,image);else currentMap.addImage(name,image);
+      ctx.scale(size/20,size/20);paint(ctx);
+      const image=ctx.getImageData(0,0,size,size);
+      // An image cannot change size in place.
+      if(currentMap.hasImage(name))currentMap.removeImage(name);
+      currentMap.addImage(name,image);
     };
     if(!live) {
       draw('direction-arrow',ctx=>{
@@ -382,8 +389,8 @@
     if(ids.length===1)return ids[0];
     return undefined;
   }
-  $effect(() => { if (loaded && live && map) { void theme; applyTheme(map); } });
-  $effect(() => { void theme; void allFlows; if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
+  $effect(() => { if (loaded && live && map) { void theme; void display; applyTheme(map); } });
+  $effect(() => { void theme; void allFlows; void display; if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
   // A panel over the map must not hide the zone it describes.
   $effect(() => {
     const id=selected,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
@@ -409,7 +416,7 @@
       map.touchZoomRotate.disableRotation();
       // Keep keyboard pan/zoom accessible, but lock orientation so physical arrow bearings remain valid.
       map.keyboard.disableRotation();
-      map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+      if(!untrack(()=>bare))map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       map.on('load', () => {
         if(map)installArrowImage(map);
         loaded = true; zoom(initialRegion);
@@ -423,7 +430,7 @@
       // Each settled camera change reprojects the constant-screen-size glyphs.
       // Do not repeatedly rebuild DOM markers or recalculate polygon anchors
       // during MapLibre's own pan/zoom animation.
-      map.on('moveend',()=>{if(map)zoomedOut=live&&map.getZoom()<ALL_FLOWS_ZOOM;if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);});
+      map.on('moveend',()=>{if(map)zoomedOut=live&&map.getZoom()<allFlowsZoom();if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);});
       map.on('idle',()=>{if(map)renderContextLabels(map);});
       map.on('click', event => {
         if(!map||!loaded)return;
@@ -454,16 +461,16 @@
       });
       map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true;contextController?.abort();discardContextMarkers(); });
     } catch { unavailable = true; }
-    const observer = new ResizeObserver(() => {map?.resize();if(map&&loaded&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);}); observer.observe(container);
+    const observer = new ResizeObserver(() => {map?.resize();if(bare&&loaded)zoom(initialRegion);if(map&&loaded&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);}); observer.observe(container);
     return () => { window.removeEventListener('storage',onPreference); controller.abort(); contextController?.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
   });
 </script>
 
-<div class="map-wrap">
+<div class={["map-wrap", bare && "bare"]} style:--s={live?display:undefined}>
   <div class={ ["map", unavailable && "unavailable"] } bind:this={container} aria-label="Approximate European electricity bidding zones" role="region"></div>
   {#if unavailable}
     <div class="map-fallback" role="status"><strong>Map unavailable</strong><p>WebGL could not be opened. All readings remain available in the text tables.</p></div>
-  {:else}
+  {:else if !bare}
     <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
     <span class="map-reference">{live&&zoomedOut&&!allFlows?`ZOOM IN FOR FLOWS UNDER ${LARGE_FLOW_MW} MW`:'SCHEMATIC FLOW · NOT CABLE ROUTES'}</span>
     <span class="context-label" role="status">{contextStatus === 'context' ? 'LOCAL OSM CONTEXT' : contextStatus === 'online' ? 'ONLINE OSM CONTEXT' : contextStatus === 'loading' ? 'LOADING MAP CONTEXT' : contextStatus === 'unavailable' ? 'CONTEXT UNAVAILABLE · ZONES ONLY' : 'APPROXIMATE ZONES'}</span>
@@ -476,7 +483,7 @@
 {#if contextStatus === 'online' && !unavailable}
   <div class="context-credit">Map context: <a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · <a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>. Geographic context is not electricity infrastructure.</div>
 {/if}
-{#if onlineOffered && !unavailable}
+{#if onlineOffered && !unavailable && !bare}
   <div class="online-choice">
     <button type="button" aria-pressed={onlineChosen} onclick={toggleOnline}>{onlineChosen?'Use offline map':'Online detailed map'}</button>
     <p>Optional detailed OpenStreetMap context. Enabling sends your IP, map area and site origin to OpenFreeMap; your choice is saved on this browser. <a href="https://openfreemap.org/tos/">Terms</a> · <a href="https://openfreemap.org/privacy/">Privacy</a>.</p>
@@ -492,6 +499,8 @@
   .map.unavailable { visibility:hidden; }
   .map-fallback { position:absolute; inset:0; display:grid; place-content:center; text-align:center; padding:24px; color:#d5e0ea; }
   .map-buttons { position:absolute; left:12px; top:12px; display:flex; gap:5px; }
+  .map-buttons, .map-reference, .map-wrap :global(.maplibregl-ctrl) { zoom:var(--s,1); }
+  .map-wrap.bare :global(.maplibregl-ctrl) { zoom:calc(var(--s,1) * .7); }
   .map-buttons button { padding: 7px 10px; }
   .context-label { position:absolute; top:51px; left:12px; font-size:10px; font-weight:700; letter-spacing:.08em; color:#d5e5e9; background:#071624e8; padding:5px 7px; border-radius:4px; pointer-events:none; }
   .map-reference { position:absolute; bottom:34px; left:12px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
@@ -511,12 +520,12 @@
   :global(.named-flow-label strong) {font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;max-width:134px;}
   :global(.zone-marker.live-marker) { display:grid; justify-items:center; gap:0; padding:0 3px; min-width:0; min-height:0; background:transparent; border:0; box-shadow:none; color:var(--map-ink,#fff); line-height:1.05; text-shadow:var(--map-halo); }
   :global(.zone-marker.live-marker:hover) { background:transparent; }
-  :global(.zone-marker.live-marker strong) { font-size:10px; font-weight:700; letter-spacing:.04em; }
-  :global(.zone-marker.live-marker span) { font-size:16px; font-weight:800; color:var(--map-ink,#fff); }
+  :global(.zone-marker.live-marker strong) { font-size:calc(10px * var(--s,1)); font-weight:700; letter-spacing:.04em; }
+  :global(.zone-marker.live-marker span) { font-size:calc(16px * var(--s,1)); font-weight:800; color:var(--map-ink,#fff); }
   :global(.zone-marker.live-marker.active) { outline:0; }
   :global(.zone-marker.live-marker.active span) { text-decoration:underline; text-underline-offset:2px; }
-  :global(.flow-label.on-line) { display:grid; justify-items:center; line-height:1.05; padding:0 1px; background:none; color:var(--map-ink,#fff); font:750 11.5px system-ui; text-shadow:var(--map-halo); }
-  :global(.flow-label.on-line b) { font-size:10.5px; }
+  :global(.flow-label.on-line) { display:grid; justify-items:center; line-height:1.05; padding:0 1px; background:none; color:var(--map-ink,#fff); font:750 calc(11.5px * var(--s,1)) system-ui; text-shadow:var(--map-halo); }
+  :global(.flow-label.on-line b) { font-size:calc(10.5px * var(--s,1)); }
   :global(.flow-label.on-line b.warn) { color:var(--map-warn,#ffb347); }
   :global(.flow-label.on-line b.full) { color:var(--map-full,#ff6464); }
   :global(.selectable-flow[aria-pressed=true] .flow-label.on-line) { outline:2px solid var(--map-ink,#fff); }

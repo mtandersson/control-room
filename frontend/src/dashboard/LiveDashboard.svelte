@@ -11,10 +11,12 @@
   import { netImport } from './balance';
   import FrequencyChip from './FrequencyChip.svelte';
   import type { Frequency, Production } from './live-power';
+  import WallPanel from './WallPanel.svelte';
+  import { displayScale } from './wall-model';
   import EuropeFlows from './EuropeFlows.svelte';
   import { capacityName, withEurope, zoneConnections } from './europe-model';
   import type { EuropeSnapshot } from './europe-model';
-  import { direction, formatInstant, formatValue, getJson } from './model';
+  import { QUARTER, direction, formatInstant, formatValue, getJson } from './model';
   import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
   import type { LiveSeries, LiveSnapshot, ZoneAnchor } from './live-model';
   import './dashboard.css';
@@ -28,8 +30,8 @@
   let anchors = $state<ZoneAnchor[]>([]);
   let mapError = $state(false);
   const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History']] as const;
-  type View = typeof VIEWS[number][0]|'sources';
-  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
+  type View = typeof VIEWS[number][0]|'sources'|'wall';
+  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' || asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
   let view = $state<View>(viewFrom());
   let chosenLink = $state<string|null>(null);
   let europe = $state<EuropeSnapshot|null>(null);
@@ -91,6 +93,7 @@
   let productionError = $state('');
   let width = $state(1440);
   let height = $state(900);
+  let display = $derived(displayScale(width, height, view === 'wall'));
   function address(next: View, open: boolean) {
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
@@ -105,6 +108,27 @@
     refetchEurope();
     if (view === 'map') { chosenLink = null; panel = true; address('map', true); void tick().then(() => panelTitle?.focus()); } else address(view, false);
   }
+  // The wall view fills the screen when the browser allows it. Opened by its
+  // address it stays in the window, as a kiosk browser is full screen already.
+  function openWall() {
+    show('wall'); void tick().then(() => document.querySelector<HTMLElement>('.wall-panel .exit')?.focus());
+    document.documentElement.requestFullscreen?.().then(() => { if (view !== 'wall') void document.exitFullscreen(); }).catch(() => {});
+  }
+  function closeWall() { show('map'); void tick().then(() => document.querySelector<HTMLElement>('.open-wall')?.focus()); }
+  $effect(() => {
+    if (view !== 'wall') return;
+    let lock: WakeLockSentinel|undefined, over = false;
+    // The browser drops the lock whenever the page is hidden.
+    const keepAwake = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try { const next = await navigator.wakeLock?.request('screen'); if (over) void next?.release(); else lock = next; } catch { /* the screen may sleep */ }
+    };
+    const left = () => { if (!document.fullscreenElement) closeWall(); };
+    void keepAwake();
+    document.addEventListener('visibilitychange', keepAwake); document.addEventListener('fullscreenchange', left);
+    return () => { over = true; void lock?.release(); document.removeEventListener('visibilitychange', keepAwake); document.removeEventListener('fullscreenchange', left);
+      if (document.fullscreenElement) void document.exitFullscreen(); };
+  });
   function closePanel() { if (panel) { panel = false; address('map', false); } }
   // Closing hands the keyboard back to the zone the panel was opened from.
   async function dismissPanel() {
@@ -178,7 +202,7 @@
     };
     const initial = new URLSearchParams(location.search).get('zone');
     if (initial) { zone = initial; panel = view === 'map'; }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { chosenLink = null; void dismissPanel(); } };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } chosenLink = null; void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => theme = next);
     const power = new AbortController();
@@ -211,9 +235,13 @@
     refetchEurope = pollEurope;
     pollEurope();
     const controller = new AbortController();
-    getJson<ZoneAnchor[]>('/api/v1/zones', {}, controller.signal)
-      .then(result => { anchors = result; })
-      .catch(() => { if (!controller.signal.aborted) mapError = true; });
+    let zonesTimer: ReturnType<typeof setTimeout>;
+    const readZones = () => getJson<ZoneAnchor[]>('/api/v1/zones', {}, controller.signal)
+      .then(result => { anchors = result; mapError = false; })
+      .catch(() => { if (!controller.signal.aborted) { mapError = true; zonesTimer = setTimeout(readZones, POLL_MS); } });
+    void readZones();
+    // A new delivery interval must show even when no poll has finished.
+    const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(now / QUARTER)) now = Date.now(); }, 5000);
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
@@ -228,7 +256,7 @@
       timer = setTimeout(poll, snapshot?.refreshing ? 2000 : POLL_MS);
     }
     poll();
-    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); power.abort(); clearTimeout(powerTimer); controller.abort(); clearTimeout(timer); europeRequest.abort(); clearTimeout(europeTimer); };
+    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); power.abort(); clearTimeout(powerTimer); controller.abort(); clearInterval(quarter); clearTimeout(zonesTimer); clearTimeout(timer); europeRequest.abort(); clearTimeout(europeTimer); };
   });
 </script>
 
@@ -236,20 +264,27 @@
   {#if net}<p class="net"><span>Net {net.mw < 0 ? 'export' : 'import'}<small>{net.from === net.to ? formatInstant(net.to) : `readings from ${formatInstant(net.from)} to ${formatInstant(net.to)}`}</small>{#if unread.length}<small>No reading from {unread.join(', ')}; not included.</small>{/if}</span><strong>{rounded(Math.abs(net.mw))} MW</strong></p>{/if}
 {/snippet}
 <svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
-<main class={['dashboard', 'live', view === 'map' && 'map-view']}>
+<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view']} style:--s={display}>
+  {#if view === 'wall'}
+    <h1 class="sr-only">Prices and physical flows</h1>
+    <div class="wall-map">
+      <EnergyMap live bare {theme} {display} snapshot={shown} selected="" initialRegion="nordic" onSelect={() => {}} colorFor={scale.color} showPrice showFlow/>
+    </div>
+    <div class="wall-side"><WallPanel {snapshot} map={shown} {scale} {theme} {frequency} {error} {europeError} {mapError} europeAt={europe?.generated_at ?? null} onExit={closeWall}/></div>
+  {:else}
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta">{#if when === null}<FrequencyChip {frequency} area="NSA"/>{/if}</div>
+    <div class="top-meta">{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if when === null}<FrequencyChip {frequency} area="NSA"/>{/if}</div>
   </header>
   {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <section class="map-page" aria-label="Prices and physical flows">
       <h2 class="sr-only">Day-ahead prices and physical flows</h2>
       <div class={['map-stage', panel && 'with-panel']}>
-        <EnergyMap live {theme} {allFlows} snapshot={shown} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
+        <EnergyMap live {theme} {display} {allFlows} snapshot={shown} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
           onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow panelOpen={panel}
-          covered={width > 680 ? { right: 420, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
+          covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
           {#snippet overlay()}
         <div class="flow-choice" role="group" aria-label="Which flows to draw">
           <button type="button" aria-pressed={!allFlows} onclick={() => allFlows = false}>Largest flows</button>
@@ -442,6 +477,7 @@
     {#if europe}<section class="panel"><h2>Europe</h2><ul>{#each europe.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul></section>{/if}
     {/if}
   {/if}
+  {/if}
 </main>
 
 <style>
@@ -459,6 +495,19 @@
     .live .brand p, .live .brand-mark { display: none; }
     nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
     nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
+  }
+  /* Beside the map the panel would leave a corner of the zoom buttons. */
+  @media (min-width: 681px) { .with-panel :global(.maplibregl-ctrl-top-right) { display: none; } }
+  /* On a very large window the bars and panels grow with the map's text. */
+  .map-view .topbar, .time-bar, .flow-choice, .legend, .link-card, .zone-panel, .wall-side { zoom: var(--s, 1); }
+  .live.wall-view { max-width: none; height: 100vh; height: 100svh; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .wall-map { min-width: 0; display: flex; flex-direction: column; }
+  .wall-map :global(.map-wrap) { flex: 1; min-height: 0; height: auto; border-radius: 0; }
+  .wall-side { width: 340px; min-height: 0; }
+  @media (max-width: 680px), (max-aspect-ratio: 1/1) {
+    .live.wall-view { height: auto; min-height: 100svh; padding: 0; grid-template-columns: 1fr; grid-template-rows: 55svh auto; }
+    .wall-side { width: auto; }
+    .open-wall { display: none; }
   }
   .map-page { flex: 1; min-height: 0; margin: 8px 0 0; display: flex; flex-direction: column; }
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
