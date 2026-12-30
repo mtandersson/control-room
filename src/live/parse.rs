@@ -1,5 +1,6 @@
 //! Strict, pure parsing of the upstream pages the private view reads.
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -201,6 +202,114 @@ pub fn fingrid(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Fl
     Ok(latest)
 }
 
+/// Energinet's five-minute exchange with Sweden. Positive is import to Denmark,
+/// which is Sweden → Denmark and so matches [`BORDERS`]. DK2 already includes
+/// Bornholm. Preliminary measurements, latest per border.
+pub fn energinet(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>, Invalid> {
+    #[derive(Deserialize)]
+    struct Page {
+        dataset: String,
+        records: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "Minutes5UTC")]
+        utc: String,
+        #[serde(rename = "PriceArea")]
+        area: String,
+        #[serde(rename = "ExchangeSweden")]
+        exchange: Option<f64>,
+    }
+    let page: Page = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
+    if page.dataset != "ElectricityProdex5MinRealtime" {
+        return Err(Invalid);
+    }
+    let mut latest: BTreeMap<(&str, &str), Flow> = BTreeMap::new();
+    for row in page.records {
+        let border = match row.area.as_str() {
+            "DK1" => ("SE3", "DK1"),
+            "DK2" => ("SE4", "DK2"),
+            _ => return Err(Invalid),
+        };
+        let Some(value) = row.exchange else { continue };
+        let at = NaiveDateTime::parse_from_str(&row.utc, "%Y-%m-%dT%H:%M:%S")
+            .map_err(|_| Invalid)?
+            .and_utc();
+        let flow = Flow {
+            at,
+            mw: finite(value)?,
+        };
+        if latest.get(&border).is_none_or(|old| old.at < at) {
+            latest.insert(border, flow);
+        }
+    }
+    Ok(latest)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Day {
+    pub date: NaiveDate,
+    pub gwh: f64,
+}
+
+/// eSett settlement consumption for one zone: MWh per quarter, negative for
+/// consumption. Only complete, settled Swedish market days are summed. A quarter
+/// that is not yet settled arrives as zero, a tiny remainder or a partial sum,
+/// sometimes with positive metered consumption. Every Swedish zone uses far more
+/// than 1 MWh per quarter and never drops to half its daily median, so a day with
+/// any such quarter is left out.
+pub fn esett(bytes: &[u8], zone: &str) -> Result<Vec<Day>, Invalid> {
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "timestampUTC")]
+        at: DateTime<Utc>,
+        mba: String,
+        total: Option<f64>,
+        metered: Option<f64>,
+    }
+    let rows: Vec<Row> = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
+    let mut days: BTreeMap<NaiveDate, BTreeMap<DateTime<Utc>, f64>> = BTreeMap::new();
+    for row in rows {
+        if row.mba != zone {
+            return Err(Invalid);
+        }
+        let date = row.at.with_timezone(&Stockholm).date_naive();
+        let consuming = row.metered.is_none_or(|m| m < 0.0);
+        if let Some(total) = row.total.filter(|&t| t < -1.0 && consuming) {
+            days.entry(date).or_default().insert(row.at, finite(total)?);
+        }
+    }
+    let midnight = |date: NaiveDate| {
+        Stockholm
+            .from_local_datetime(&date.and_time(NaiveTime::MIN))
+            .earliest()
+            .ok_or(Invalid)
+    };
+    let mut complete = Vec::new();
+    for (date, quarters) in days {
+        // 96 quarters, or 92 and 100 when the clocks change.
+        let next = date.succ_opt().ok_or(Invalid)?;
+        let expected = (midnight(next)? - midnight(date)?).num_minutes() / 15;
+        if i64::try_from(quarters.len()) == Ok(expected) && !has_partial_quarter(&quarters) {
+            complete.push(Day {
+                date,
+                gwh: -quarters.values().sum::<f64>() / 1000.0,
+            });
+        }
+    }
+    Ok(complete)
+}
+
+/// Whether a quarter is so far below the day's median that it cannot be settled.
+fn has_partial_quarter(quarters: &BTreeMap<DateTime<Utc>, f64>) -> bool {
+    let mut sizes: Vec<f64> = quarters.values().map(|v| -v).collect();
+    sizes.sort_by(f64::total_cmp);
+    match (sizes.first(), sizes.get(sizes.len() / 2)) {
+        (Some(&smallest), Some(&median)) => smallest < median / 2.0,
+        _ => false,
+    }
+}
+
 /// JAO Nordic maximum bilateral exchange rows, keyed by interval start. Column
 /// `border_A_B` is the maximum from A to B.
 pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>>, Invalid> {
@@ -379,6 +488,56 @@ mod tests {
             )),
             Err(Invalid)
         );
+    }
+
+    #[test]
+    fn energinet_keeps_import_sign_as_sweden_to_denmark() {
+        let flows = energinet(&bytes(
+            json!({"dataset":"ElectricityProdex5MinRealtime","records":[
+                {"Minutes5UTC":"2025-01-01T00:05:00","PriceArea":"DK1","ExchangeSweden":-7.0},
+                {"Minutes5UTC":"2025-01-01T00:00:00","PriceArea":"DK1","ExchangeSweden":-9.0},
+                {"Minutes5UTC":"2025-01-01T00:00:00","PriceArea":"DK2","ExchangeSweden":3.0},
+            ]}),
+        ))
+        .unwrap();
+        assert_eq!(flows[&("SE3", "DK1")].mw, -7.0);
+        assert_eq!(flows[&("SE4", "DK2")].mw, 3.0);
+    }
+
+    #[test]
+    fn esett_sums_only_complete_days() {
+        let start: DateTime<Utc> = "2024-12-31T23:00:00Z".parse().unwrap();
+        let rows: Vec<Value> = (0..192)
+            .map(|i| {
+                // The second day ends with one unsettled quarter.
+                json!({"timestampUTC": start + Duration::minutes(15 * i), "mba":"SE1",
+                    "total": if i == 191 { -0.001 } else { -10.0 }})
+            })
+            .collect();
+        let days = esett(&bytes(json!(rows)), "SE1").unwrap();
+        assert_eq!(days.len(), 1);
+        assert_eq!(days[0].date.to_string(), "2025-01-01");
+        assert!((days[0].gwh - 0.96).abs() < 1e-9);
+        assert_eq!(esett(&bytes(json!(rows)), "SE2"), Err(Invalid));
+    }
+
+    #[test]
+    fn esett_leaves_out_days_with_partly_settled_quarters() {
+        let start: DateTime<Utc> = "2024-12-31T23:00:00Z".parse().unwrap();
+        for (total, metered) in [(-8.0, 3.0), (-3.0, -3.0)] {
+            let rows: Vec<Value> = (0..96)
+                .map(|i| {
+                    let (total, metered) = if i == 50 {
+                        (total, metered)
+                    } else {
+                        (-10.0, -4.0)
+                    };
+                    json!({"timestampUTC": start + Duration::minutes(15 * i), "mba":"SE1",
+                        "total": total, "metered": metered})
+                })
+                .collect();
+            assert_eq!(esett(&bytes(json!(rows)), "SE1").unwrap(), []);
+        }
     }
 
     #[test]
