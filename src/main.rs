@@ -60,7 +60,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .await
                     .map_err(|error| error.to_string())?;
             if let Some(service) = private_live {
-                application.router = application.router.merge(live::router(service));
+                application.router = application.router.merge(service);
                 eprintln!("Private live view enabled: real values for the local owner only.");
             }
             serve(application, Vec::new(), None).await
@@ -80,9 +80,7 @@ fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
 }
 
 /// Owner-only real values; never combined with anonymous public history.
-async fn private_live(
-    mode: &ReadMode,
-) -> Result<Option<live::Service>, Box<dyn std::error::Error>> {
+async fn private_live(mode: &ReadMode) -> Result<Option<axum::Router>, Box<dyn std::error::Error>> {
     let enabled = live::enabled(
         std::env::var_os(live::OPT_IN),
         std::env::var_os(live::REMOTE_OPT_IN),
@@ -97,11 +95,7 @@ async fn private_live(
     }
     let key = Confidential::from_env(live::GRID_KEY).ok();
     let fingrid = Confidential::from_env(live::FINGRID_KEY).ok();
-    Ok(Some(
-        live::Service::over_network(key, fingrid)?
-            .with_local_cache()
-            .await,
-    ))
+    Ok(Some(live::router(key, fingrid).await?))
 }
 
 enum CollectionJob {

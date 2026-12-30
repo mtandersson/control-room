@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, SecondsFormat, TimeZone, 
 use chrono_tz::Europe::Stockholm;
 use futures_util::future::{BoxFuture, join_all};
 use reqwest::{Client, Url, redirect::Policy};
-mod storage;
+pub(super) mod storage;
 use crate::rights::private_live::can_cache_live;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -38,7 +38,7 @@ const SVK_RESOURCE: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
 /// GET one fixed HTTPS URL. Injected so tests never touch the network.
 pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
-fn network(
+pub(super) fn network(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
 ) -> Result<Fetch, reqwest::Error> {
@@ -194,12 +194,16 @@ pub struct Service {
 }
 
 fn allowed(provider: &str, series: &str) -> Option<Credit> {
+    allowed_in(PRIVATE_LIVE_SCOPE, provider, series)
+}
+
+pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Credit> {
     private_live_registry()
         .authorize(
             RightsKey {
                 provider,
                 series,
-                scope: PRIVATE_LIVE_SCOPE,
+                scope,
             },
             &Viewer::local_owner(),
             Operation::ReadApi,
@@ -212,14 +216,14 @@ fn zone_name(eic: &str) -> Option<&'static str> {
     ZONE_EIC.iter().position(|&e| e == eic).map(|i| ZONES[i])
 }
 
-fn url(base: &str, query: &[(&str, &str)]) -> Url {
+pub(super) fn url(base: &str, query: &[(&str, &str)]) -> Url {
     let mut url = Url::parse(base).expect("static public URL");
     if !query.is_empty() {
         url.query_pairs_mut().extend_pairs(query);
     }
     url
 }
-fn iso(at: DateTime<Utc>) -> String {
+pub(super) fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -242,6 +246,30 @@ fn window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     )
 }
 
+/// Shared by both views. An empty setting means memory only.
+pub(super) fn cache_path() -> std::path::PathBuf {
+    std::env::var_os("CONTROL_ROOM_LIVE_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "data/private-live.sqlite".into())
+}
+
+pub(super) async fn open_cache(path: &std::path::Path) -> Option<sqlx::SqlitePool> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    if let Some(dir) = path.parent()
+        && std::fs::create_dir_all(dir).is_err()
+    {
+        eprintln!("Cannot create private live cache directory. Using memory only.");
+        return None;
+    }
+    let pool = storage::open(path).await.ok();
+    if pool.is_none() {
+        eprintln!("Cannot open private live cache. Using memory only.");
+    }
+    pool
+}
+
 impl Service {
     pub fn new(fetch: Fetch) -> Self {
         Self {
@@ -253,24 +281,14 @@ impl Service {
         }
     }
     pub async fn with_local_cache(self) -> Self {
-        let path = std::env::var_os("CONTROL_ROOM_LIVE_CACHE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "data/private-live.sqlite".into());
-        self.with_cache(&path).await
+        self.with_cache(&cache_path()).await
     }
 
     async fn with_cache(mut self, path: &std::path::Path) -> Self {
-        if !can_cache_live() || path.as_os_str().is_empty() {
+        if !can_cache_live() {
             return self;
         }
-        if let Some(dir) = path.parent()
-            && std::fs::create_dir_all(dir).is_err()
-        {
-            eprintln!("Cannot create private live cache directory. Using memory only.");
-            return self;
-        }
-        let Ok(pool) = storage::open(path).await else {
-            eprintln!("Cannot open private live cache. Using memory only.");
+        let Some(pool) = open_cache(path).await else {
             return self;
         };
         match storage::load(&pool).await {
@@ -290,15 +308,6 @@ impl Service {
     pub fn with_fingrid(mut self) -> Self {
         self.fingrid = true;
         self
-    }
-    pub fn over_network(
-        grid_key: Option<Confidential<String>>,
-        fingrid_key: Option<Confidential<String>>,
-    ) -> Result<Self, reqwest::Error> {
-        let fingrid = fingrid_key.is_some();
-        let mut service = Self::new(network(grid_key, fingrid_key)?);
-        service.fingrid = fingrid;
-        Ok(service)
     }
 
     async fn grid(&self, series: &str, zone: &str, name: &str, unit: &str) -> Option<Vec<Point>> {
@@ -801,7 +810,7 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
 }
 
 /// Guards against another website reaching a loopback server by DNS rebinding.
-fn loopback_host(headers: &HeaderMap) -> bool {
+pub(super) fn loopback_host(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };

@@ -28,7 +28,7 @@ pub use neso::{
 pub use physical_flows::{
     PHYSICAL_FLOW_RIGHTS_VERSION, physical_flow_ingest_registry, physical_flow_public_registry,
 };
-pub use private_live::{PRIVATE_LIVE_SCOPE, private_live_registry};
+pub use private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, private_live_registry};
 pub use scope::series_scope;
 
 /// IDs from the trusted adapter or stored series. No wildcards or fallbacks.

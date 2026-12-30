@@ -8,7 +8,28 @@ const REVIEW_EXPIRES_AT: i64 = 1_806_364_800; // 90 days, then review the terms 
 /// The only scope these grants cover: the SE1–SE4 live view.
 pub const PRIVATE_LIVE_SCOPE: &str = "private-live|SE1-SE4";
 
+/// The Europe overview.
+pub const PRIVATE_LIVE_EUROPE_SCOPE: &str = "private-live|europe";
+
 const fn grant(
+    provider: &'static str,
+    series: &'static str,
+    attribution: &'static str,
+    terms: &'static str,
+    source: &'static str,
+) -> ReviewedGrant {
+    scoped(
+        PRIVATE_LIVE_SCOPE,
+        provider,
+        series,
+        attribution,
+        terms,
+        source,
+    )
+}
+
+const fn scoped(
+    scope: &'static str,
     provider: &'static str,
     series: &'static str,
     attribution: &'static str,
@@ -19,7 +40,7 @@ const fn grant(
         key: RightsKey {
             provider,
             series,
-            scope: PRIVATE_LIVE_SCOPE,
+            scope,
         },
         audience: AudiencePolicy::Restricted(COHORT),
         permissions: Permissions {
@@ -42,7 +63,7 @@ const fn grant(
 
 const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
 
-static GRANTS: [ReviewedGrant; 9] = [
+static GRANTS: [ReviewedGrant; 13] = [
     grant(
         "rebase-entsoe",
         "day-ahead-price",
@@ -105,6 +126,38 @@ static GRANTS: [ReviewedGrant; 9] = [
         "Source: Statistics Sweden (SCB), table TAB78, CC0.",
         "https://creativecommons.org/publicdomain/zero/1.0/",
         "https://www.scb.se/en/services/open-data-api/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "rebase-entsoe",
+        "day-ahead-price",
+        "ENTSO-E Transparency Platform, via Rebase Grid API. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "rebase-entsoe",
+        "physical-flow",
+        "ENTSO-E Transparency Platform, via Rebase Grid API.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "rebase-entsoe",
+        "transfer-capacity",
+        "ENTSO-E Transparency Platform, via Rebase Grid API.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "rebase-jao",
+        "transfer-capacity",
+        "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
+        "https://publicationtool.jao.eu/nordic/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
 ];
 
