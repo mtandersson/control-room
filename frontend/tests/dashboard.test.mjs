@@ -236,3 +236,59 @@ test('short glyph length, sign, zero/missing and parallel lanes are stable at al
  }
  assert.equal(screenGlyph(anchor,()=>[0,0],123),null,'invalid viewport projection must omit glyph');
 });
+
+import { validateOnlineTileJson, onlineTileUrl, fetchOnlineTileJson, fetchOnlineTile, rememberedOnline, rememberOnline, ONLINE_PREFERENCE, ONLINE_TILEJSON } from '../src/dashboard/online-map.ts';
+import { roadLabels } from '../src/dashboard/place-labels.ts';
+const inventedTileJson = {
+ tilejson:'3.0.0',minzoom:0,maxzoom:14,
+ tiles:['https://tiles.openfreemap.org/planet/20260101_000000_pt/{z}/{x}/{y}.pbf'],
+ vector_layers:['boundary','building','landcover','landuse','place','transportation','water','waterway'].map(id=>({id})),
+ attribution:'<script>invented untrusted metadata</script>',glyphs:'https://example.invalid/{fontstack}/{range}.pbf'
+};
+test('explicit online context only accepts exact snapshot template and geographic vector schema',()=>{
+ const valid=validateOnlineTileJson(inventedTileJson);
+ assert.deepEqual(Object.keys(valid).sort(),['maxzoom','minzoom','template']);
+ assert.equal(onlineTileUrl(valid,14,16383,16383), 'https://tiles.openfreemap.org/planet/20260101_000000_pt/14/16383/16383.pbf');
+ for(const url of ['https://evil.invalid/planet/20260101_000000_pt/{z}/{x}/{y}.pbf','https://tiles.openfreemap.org.evil.invalid/planet/20260101_000000_pt/{z}/{x}/{y}.pbf','https://u@tiles.openfreemap.org/planet/20260101_000000_pt/{z}/{x}/{y}.pbf',inventedTileJson.tiles[0]+'?x=1',inventedTileJson.tiles[0].replace('https:','http:'),inventedTileJson.tiles[0].replace('/planet/','/../planet/')])
+   assert.equal(validateOnlineTileJson({...inventedTileJson,tiles:[url]}),null);
+ for(const patch of [{tilejson:'2.0.0'},{maxzoom:15},{minzoom:1},{vector_layers:[]},{tiles:[valid.template,valid.template]}])assert.equal(validateOnlineTileJson({...inventedTileJson,...patch}),null);
+ for(const coords of [[15,0,0],[1,2,0],[1,0,2],[4,-1,0],[4,0.5,0],[-1,0,0]])assert.equal(onlineTileUrl(valid,...coords),null);
+});
+test('online map transport denies redirects and credentials, bounds bodies, never calls invalid tiles',async()=>{
+ const signal=new AbortController().signal;
+ const requests=[];
+ const fetcher=async(url,options)=>{
+   requests.push(url);
+   assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(options.referrerPolicy,'strict-origin');assert.ok(options.signal instanceof AbortSignal && !options.signal.aborted);
+   return url===ONLINE_TILEJSON?new Response(JSON.stringify(inventedTileJson)):new Response(new Uint8Array([1,2,3]));
+ };
+ const tiles=await fetchOnlineTileJson(signal,fetcher);
+ assert.deepEqual(new Uint8Array((await fetchOnlineTile(tiles,2,1,1,signal,fetcher)).data),new Uint8Array([1,2,3]));
+ await assert.rejects(fetchOnlineTile(tiles,2,4,0,signal,fetcher));
+ assert.equal(requests.length,2);
+ await assert.rejects(fetchOnlineTileJson(signal,async()=>new Response('x'.repeat(256*1024+1))));
+ await assert.rejects(fetchOnlineTile(tiles,0,0,0,signal,async()=>new Response('x',{headers:{'content-length':String(8*1024*1024+1)}})));
+ const stopped=new AbortController();stopped.abort();
+ await assert.rejects(fetchOnlineTileJson(stopped.signal,async()=>{assert.fail('aborted request must not execute')}));
+ await assert.rejects(fetchOnlineTile(tiles,0,0,0,stopped.signal,async()=>{assert.fail('aborted request must not execute')}));
+});
+test('online context choice defaults off, can be remembered and explicitly revoked',()=>{
+ const db=new Map(),storage={getItem:k=>db.get(k)??null,setItem:(k,v)=>db.set(k,v),removeItem:k=>db.delete(k)};
+ assert.equal(rememberedOnline(storage),false);
+ db.set(ONLINE_PREFERENCE,'true');assert.equal(rememberedOnline(storage),false);
+ rememberOnline(storage,true);assert.equal(rememberedOnline(storage),true);
+ rememberOnline(storage,false);assert.equal(rememberedOnline(storage),false);
+ assert.equal(rememberedOnline(null),false);
+ assert.doesNotThrow(()=>rememberOnline({setItem(){throw Error('disabled')}},true));
+});
+test('zoom-dependent OMT settlement and road labels use bounded visible source features',()=>{
+ const feature=(properties,coordinates=[12,55])=>({geometry:{type:'Point',coordinates},properties});
+ const features=[feature({class:'country',name:'Invented Country'}),feature({class:'city',rank:4,name:'Invented City'}),feature({class:'town',rank:12,name:'Invented Town'}),feature({class:'village',name:'Invented Village'}),feature({class:'suburb',name:'Invented Quarter'})];
+ assert.deepEqual(majorPlaces(features,4.7,'openmaptiles').map(p=>p.kind),['country','city']);
+ assert.deepEqual(majorPlaces(features,8,'openmaptiles').map(p=>p.kind),['city','town']);
+ assert.deepEqual(majorPlaces(features,13,'openmaptiles').map(p=>p.kind),['city','town','village','neighbourhood']);
+ const road={geometry:{type:'LineString',coordinates:[[12,55],[14,57]]},properties:{class:'minor',name:'Invented street'}};
+ assert.deepEqual(roadLabels([road],11),[]);
+ assert.deepEqual(roadLabels([road,road],12).map(p=>[p.kind,p.name,p.longitude,p.latitude]),[['road','Invented street',13,56]]);
+ assert.deepEqual(roadLabels([{...road,properties:{name:'bad\u202e'}}],12),[]);
+});

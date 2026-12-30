@@ -1,4 +1,4 @@
-//! Optional operator-supplied Protomaps v4 vector archive. Never serves request-derived paths.
+//! Optional operator-supplied Protomaps v4 vector archive and browser-only online context capability. Never serves request-derived paths or proxies remote map requests.
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -25,7 +25,10 @@ const ROOT_LIMIT: u64 = 16_384;
 const CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Default)]
-pub struct Basemap(Option<Arc<Archive>>);
+pub struct Basemap {
+    archive: Option<Arc<Archive>>,
+    online_available: bool,
+}
 
 struct Archive {
     path: PathBuf,
@@ -40,26 +43,40 @@ struct Archive {
 struct Availability {
     available: bool,
     url: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    online_available: bool,
 }
 
 impl Basemap {
     pub fn unavailable() -> Self {
-        Self(None)
+        Self::default()
     }
 
     /// The caller explicitly chooses the archive. A broken or unreadable archive
     /// degrades to zone geometry; the path/error details are never sent to clients.
     pub fn from_environment() -> Self {
-        let Some(path) = std::env::var_os("CONTROL_ROOM_BASEMAP") else {
-            return Self::unavailable();
+        let local = match std::env::var_os("CONTROL_ROOM_BASEMAP") {
+            None => Self::unavailable(),
+            Some(path) => match Self::open(path) {
+                Ok(archive) => archive,
+                Err(_) => {
+                    eprintln!(
+                        "Optional local basemap unavailable; using approximate bidding zones."
+                    );
+                    Self::unavailable()
+                }
+            },
         };
-        match Self::open(path) {
-            Ok(archive) => archive,
-            Err(_) => {
-                eprintln!("Optional local basemap unavailable; using approximate bidding zones.");
-                Self::unavailable()
-            }
-        }
+        // Explicit operator opt-in only advertises a capability. The browser
+        // must separately choose the online map before sending any request.
+        local.with_online_context(
+            std::env::var_os("CONTROL_ROOM_ENABLE_OPENFREEMAP").is_some_and(|v| v == "1"),
+        )
+    }
+
+    pub fn with_online_context(mut self, enabled: bool) -> Self {
+        self.online_available = enabled;
+        self
     }
 
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
@@ -96,14 +113,17 @@ impl Basemap {
         }
         let etag = HeaderValue::from_str(&format!("\"{:x}\"", digest.finalize()))
             .map_err(|_| invalid_archive())?;
-        Ok(Self(Some(Arc::new(Archive {
-            path,
-            len,
-            modified,
-            etag,
-            #[cfg(unix)]
-            identity: file_identity(&meta),
-        }))))
+        Ok(Self {
+            archive: Some(Arc::new(Archive {
+                path,
+                len,
+                modified,
+                etag,
+                #[cfg(unix)]
+                identity: file_identity(&meta),
+            })),
+            online_available: false,
+        })
     }
 }
 
@@ -203,7 +223,7 @@ pub fn router(archive: Basemap) -> Router {
 }
 
 async fn availability(State(basemap): State<Basemap>) -> impl IntoResponse {
-    let available = if let Some(archive) = &basemap.0 {
+    let available = if let Some(archive) = &basemap.archive {
         archive.file().await.is_ok()
     } else {
         false
@@ -213,6 +233,7 @@ async fn availability(State(basemap): State<Basemap>) -> impl IntoResponse {
         Json(Availability {
             available,
             url: available.then_some(ARCHIVE_URL),
+            online_available: basemap.online_available,
         }),
     )
 }
@@ -290,7 +311,7 @@ async fn serve_archive(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(archive) = &basemap.0 else {
+    let Some(archive) = &basemap.archive else {
         return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "no-store")]).into_response();
     };
     let Ok(mut file) = archive.file().await else {
