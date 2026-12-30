@@ -63,7 +63,10 @@ const fn scoped(
 
 const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
 
-static GRANTS: [ReviewedGrant; 13] = [
+/// Production per type and grid frequency.
+pub const PRIVATE_LIVE_POWER_SCOPE: &str = "private-live|power";
+
+static GRANTS: [ReviewedGrant; 19] = [
     grant(
         "rebase-entsoe",
         "day-ahead-price",
@@ -157,6 +160,54 @@ static GRANTS: [ReviewedGrant; 13] = [
         "transfer-capacity",
         "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
         "https://publicationtool.jao.eu/nordic/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-entsoe",
+        "generation",
+        "ENTSO-E Transparency Platform, via Rebase Grid API.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-esett",
+        "settled-production",
+        "Source: eSett Open Data, CC0, via Rebase Grid API; summed to Central European market days.",
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://opendata.esett.com/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-svk",
+        "frequency",
+        "Source: Svenska kraftnät (data.svk.se), CC BY 4.0, via Rebase Grid API. Information only; not for grid operation.",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://data.svk.se/about",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-mavir",
+        "frequency",
+        "MAVIR, via Rebase Grid API. No published terms; private use only.",
+        "https://mavir.hu/web/mavir/jogi-nyilatkozat",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-bmrs",
+        "frequency",
+        "Contains BMRS data © Elexon Limited copyright and database right 2026. Via Rebase Grid API.",
+        "https://www.elexon.co.uk/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-eirgrid",
+        "frequency",
+        "Supported by EirGrid Group Data. Via Rebase Grid API.",
+        "https://www.smartgriddashboard.com/all/open-data-license/",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
 ];

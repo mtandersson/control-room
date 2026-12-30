@@ -69,6 +69,16 @@ enum Kind {
     Ntc,
 }
 
+/// Rebase Grid entity of a map zone. Swedish zones are also known by their
+/// market names, which differ from the map's ids for SE1 and SE2.
+pub(super) fn grid_entity(zone: &str) -> Option<String> {
+    catalog()
+        .zones
+        .into_iter()
+        .find(|z| z.id == zone || z.entity.strip_prefix("SE-") == Some(zone))
+        .map(|z| z.entity)
+}
+
 fn catalog() -> Catalog {
     serde_json::from_str(include_str!("europe_catalog.json")).expect("static catalog")
 }

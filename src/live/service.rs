@@ -38,10 +38,29 @@ const SVK_RESOURCE: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
 /// GET one fixed HTTPS URL. Injected so tests never touch the network.
 pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
+/// POST a JSON query to one fixed HTTPS URL. Only the Rebase Grid API's
+/// many-series read needs it.
+pub type Post = Arc<dyn Fn(Url, Vec<u8>) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
+    let mut response = request.send().await.ok()?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
 pub(super) fn network(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
-) -> Result<Fetch, reqwest::Error> {
+) -> Result<(Fetch, Post), reqwest::Error> {
     let client = Client::builder()
         .https_only(true)
         .redirect(Policy::none())
@@ -50,7 +69,18 @@ pub(super) fn network(
         .build()?;
     let key = grid_key.map(Arc::new);
     let fingrid_key = fingrid_key.map(Arc::new);
-    Ok(Arc::new(move |url: Url| {
+    let (poster, post_key) = (client.clone(), key.clone());
+    let post: Post = Arc::new(move |url: Url, json: Vec<u8>| {
+        let mut request = poster
+            .post(url.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(json);
+        if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), post_key.as_ref()) {
+            request = request.header("X-API-Key", key.expose_to_transport());
+        }
+        Box::pin(body_of(request))
+    });
+    let fetch: Fetch = Arc::new(move |url: Url| {
         let mut request = client.get(url.clone());
         // Each key goes to its own origin only.
         if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), key.as_ref()) {
@@ -59,21 +89,9 @@ pub(super) fn network(
         if let (Some("data.fingrid.fi"), Some(key)) = (url.host_str(), fingrid_key.as_ref()) {
             request = request.header("x-api-key", key.expose_to_transport());
         }
-        Box::pin(async move {
-            let mut response = request.send().await.ok()?;
-            if response.status() != reqwest::StatusCode::OK {
-                return None;
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.ok()? {
-                if body.len() + chunk.len() > MAX_BODY {
-                    return None;
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Some(body)
-        })
-    }))
+        Box::pin(body_of(request))
+    });
+    Ok((fetch, post))
 }
 
 /// Last good value of one source. A failed refresh keeps it, marked stale.

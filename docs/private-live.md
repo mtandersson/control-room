@@ -1,4 +1,4 @@
-# Private live views (SE1–SE4 and Europe)
+# Private live views (SE1–SE4, Europe, production and frequency)
 
 Real values for the person running the instance. Off by default, never public.
 
@@ -79,6 +79,32 @@ Swedish view within the open tier and takes about half an hour. Prices are read
 again after an hour, flows after half an hour and capacity after six hours.
 Flows and capacity older than 12 hours are not shown. The list of zones and
 connections is fixed in `src/live/europe_catalog.json`.
+
+## Production and frequency
+
+Two routes without a page of their own yet, both from the Rebase Grid API.
+
+`GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
+as SE1–SE4) and returns, in MW,
+actual generation per type from ENTSO-E for the last 30 hours, plus eSett's
+settled net production per type as GWh for complete days (the Swedish zones;
+not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
+type without values is left out, and one the API cannot read keeps its earlier
+values, marked stale. Forward-filled ENTSO-E points are shown as reported. A zone is read when asked for, at most every 15 minutes, in three requests,
+and is kept in the local cache. Set `REBASE_GRID` for this route: without it one
+zone can take most of the open tier's 20 series a minute, and reads here and in
+the other views then fail until the next minute.
+
+`GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
+seconds, for each synchronous area. It is read at most once a minute, only when
+asked for, and is not stored.
+
+| Area | Source | Terms |
+| --- | --- | --- |
+| NSA (Nordic) | Svenska kraftnät | CC BY 4.0; some minutes behind |
+| CESA (continental) | MAVIR | No published terms; private use only |
+| GBSA (Great Britain) | Elexon BMRS | BMRS Data Licence |
+| ISA (Ireland) | EirGrid | EirGrid open data licence; up to about 15 minutes behind |
 
 ## Local cache
 
