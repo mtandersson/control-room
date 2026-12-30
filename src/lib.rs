@@ -9,6 +9,7 @@ pub mod store;
 
 pub mod basemap;
 pub mod ingest;
+pub mod live;
 pub mod sources;
 
 pub mod documented_gaps;

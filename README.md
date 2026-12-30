@@ -66,6 +66,10 @@ Build from a clean source checkout. The build context includes only compile-time
 
 For optional persistent imports or scheduled collection, follow [container persistence and non-root ownership](docs/container-persistence.md). The demo does not need a volume.
 
+### Private live view for SE1–SE4 (operator only)
+
+`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. It is never public and stores nothing. See [private live view](docs/private-live.md).
+
 ### Optional local geographic context
 
 The default map uses bundled approximate bidding-zone geometry, not an external map service. A compatible PMTiles archive can be configured locally for richer context. Only an archive explicitly cleared for **entire-file public download** may be used. Follow [local basemap](docs/local-basemap.md) for the configuration, licence obligations and fallback behavior. No archive is downloaded automatically. For street-level detail without preparing an archive, set `CONTROL_ROOM_ENABLE_OPENFREEMAP=1` and choose **Online detailed map** in the browser. The browser only contacts OpenFreeMap after this explicit opt-in; see [detailed context, terms and privacy](docs/local-basemap.md#optional-online-detailed-map).
@@ -150,6 +154,7 @@ for explicit startup syntax, conservative polling, gap behavior and limits.
 - [Data sources and rights](docs/data-sources.md)
 - [Frontend and visual design](docs/frontend.md)
 - [Optional local basemap](docs/local-basemap.md)
+- [Private live view](docs/private-live.md)
 - [Persisted history API](docs/persisted-history.md)
 - [Historical observations view](docs/historical-frontend.md)
 - [Optional in-process scheduler](docs/scheduler.md)

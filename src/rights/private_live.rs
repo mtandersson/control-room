@@ -1,0 +1,149 @@
+//! Owner-only policy for the opt-in private live view. Values are fetched into
+//! memory for the person running the instance and are never public. Every grant
+//! is `Restricted`, so an anonymous (public) viewer is always denied.
+use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey, Viewer};
+
+const COHORT: &str = "local-owner";
+const REVIEWED_AT: i64 = 1_798_588_800; // 2026-12-30 UTC.
+const REVIEW_EXPIRES_AT: i64 = 1_806_364_800; // 90 days, then review the terms again.
+/// The only scope these grants cover: the SE1–SE4 live view.
+pub const PRIVATE_LIVE_SCOPE: &str = "private-live|SE1-SE4";
+
+const fn grant(
+    provider: &'static str,
+    series: &'static str,
+    attribution: &'static str,
+    terms: &'static str,
+    source: &'static str,
+) -> ReviewedGrant {
+    ReviewedGrant {
+        key: RightsKey {
+            provider,
+            series,
+            scope: PRIVATE_LIVE_SCOPE,
+        },
+        audience: AudiencePolicy::Restricted(COHORT),
+        permissions: Permissions {
+            ingest: true,
+            retain: true,
+            display: true,
+            export: true,
+            derive: true,
+        },
+        credit: Credit {
+            attribution,
+            terms,
+            source,
+        },
+        evidence: source,
+        reviewed_at: REVIEWED_AT,
+        review_expires_at: REVIEW_EXPIRES_AT,
+    }
+}
+
+const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
+
+static GRANTS: [ReviewedGrant; 6] = [
+    grant(
+        "rebase-entsoe",
+        "day-ahead-price",
+        "ENTSO-E Transparency Platform, via Rebase Grid API. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    grant(
+        "elprisetjustnu",
+        "day-ahead-price",
+        "Elpriset just nu.se (upstream ENTSO-E). Private use.",
+        ENTSOE_TERMS,
+        "https://www.elprisetjustnu.se/elpris-api",
+    ),
+    grant(
+        "rebase-entsoe",
+        "total-load",
+        "ENTSO-E Transparency Platform, via Rebase Grid API.",
+        ENTSOE_TERMS,
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    grant(
+        "svk",
+        "physical-flow",
+        "Source: Svenska kraftnät (data.svk.se), CC BY 4.0. Information only; not for grid operation.",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://data.svk.se/about",
+    ),
+    grant(
+        "jao",
+        "nordic-max-exchange",
+        "JAO Publication Tool, Nordic capacity calculation region.",
+        "https://nordic-rcc.net/flow-based/qa-post-go-live/",
+        "https://publicationtool.jao.eu/nordic/",
+    ),
+    grant(
+        "scb",
+        "monthly-use",
+        "Source: Statistics Sweden (SCB), table TAB78, CC0.",
+        "https://creativecommons.org/publicdomain/zero/1.0/",
+        "https://www.scb.se/en/services/open-data-api/",
+    ),
+];
+
+pub fn private_live_registry() -> Registry<'static> {
+    Registry::new(&GRANTS)
+}
+
+impl Viewer<'static> {
+    /// The operator of an explicitly opted-in private instance. Construct only
+    /// behind that opt-in and its bind/Host checks; this is not authentication.
+    pub(crate) fn local_owner() -> Self {
+        Viewer(Some(COHORT))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rights::Operation;
+
+    #[test]
+    fn only_the_local_owner_can_read_private_values() {
+        let registry = private_live_registry();
+        for entry in &GRANTS {
+            for operation in [Operation::Ingest, Operation::ReadApi, Operation::Display] {
+                assert!(
+                    registry
+                        .authorize_at(
+                            entry.key,
+                            &Viewer::anonymous(),
+                            operation,
+                            REVIEWED_AT,
+                            |_| ()
+                        )
+                        .is_err()
+                );
+                assert!(
+                    registry
+                        .authorize_at(
+                            entry.key,
+                            &Viewer::local_owner(),
+                            operation,
+                            REVIEWED_AT,
+                            |_| ()
+                        )
+                        .is_ok()
+                );
+            }
+            assert!(
+                registry
+                    .authorize_at(
+                        entry.key,
+                        &Viewer::local_owner(),
+                        Operation::ReadApi,
+                        REVIEW_EXPIRES_AT,
+                        |_| ()
+                    )
+                    .is_err()
+            );
+        }
+    }
+}

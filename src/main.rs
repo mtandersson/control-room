@@ -6,8 +6,9 @@ use control_room::{
         neso::{NesoProviderBudget, ScheduledNeso},
         pilot::{ProviderBudget, ScheduledFlow},
     },
+    live,
     rights::{
-        Registry, neso_named_link_ingest_registry, physical_flow_ingest_registry,
+        Confidential, Registry, neso_named_link_ingest_registry, physical_flow_ingest_registry,
         physical_flow_public_registry,
     },
     runtime::{Application, CollectionMode, ReadMode, StartupError},
@@ -28,9 +29,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().and_then(|s| s.to_str()) {
         None if args.is_empty() => {
             let mode = ReadMode::from_environment().map_err(|error| error.to_string())?;
-            let application = Application::build_with_basemap(&mode, Basemap::from_environment())
-                .await
-                .map_err(|error| error.to_string())?;
+            let private_live = private_live(&mode)?;
+            let mut application =
+                Application::build_with_basemap(&mode, Basemap::from_environment())
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if let Some(service) = private_live {
+                application.router = application.router.merge(live::router(service));
+                eprintln!("Private live view enabled: real values for the local owner only.");
+            }
             serve(application, Vec::new(), None).await
         }
         Some("import-flow") => import_once(&args).await,
@@ -39,6 +46,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("collect") => collect(&args).await,
         _ => Err(USAGE.into()),
     }
+}
+
+fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
+    std::env::var("CONTROL_ROOM_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+        .parse()
+}
+
+/// Owner-only real values; never combined with anonymous public history.
+fn private_live(mode: &ReadMode) -> Result<Option<live::Service>, Box<dyn std::error::Error>> {
+    let enabled = live::enabled(
+        std::env::var_os(live::OPT_IN),
+        std::env::var_os(live::REMOTE_OPT_IN),
+        bind_address()?,
+    )
+    .map_err(|error| error.to_string())?;
+    if !enabled {
+        return Ok(None);
+    }
+    if *mode != ReadMode::Demo {
+        return Err("private live mode cannot be combined with public history".into());
+    }
+    let key = Confidential::from_env(live::GRID_KEY).ok();
+    Ok(Some(live::Service::over_network(key)?))
 }
 
 enum CollectionJob {
@@ -69,9 +100,7 @@ async fn serve(
     jobs: Vec<CollectionJob>,
     private_store: Option<Store>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let bind: SocketAddr = std::env::var("CONTROL_ROOM_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
-        .parse()?;
+    let bind = bind_address()?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!(
         "Control Room ({}): http://{}",

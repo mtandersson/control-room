@@ -1,0 +1,640 @@
+//! Fetching, caching and the single read route of the private view.
+use super::parse::{self, BORDERS, Flow, Monthly, Point};
+use crate::rights::{
+    Confidential, Credit, Operation, PRIVATE_LIVE_SCOPE, RightsKey, Viewer, private_live_registry,
+};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use chrono::{DateTime, Duration, NaiveTime, SecondsFormat, TimeZone, Utc};
+use chrono_tz::Europe::Stockholm;
+use futures_util::future::{BoxFuture, join_all};
+use reqwest::{Client, Url, redirect::Policy};
+use serde::Serialize;
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::{sync::Mutex, time::Instant};
+
+/// Minimum spacing between upstream refreshes, also after a failure.
+const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+const MAX_BODY: usize = 4 * 1024 * 1024;
+const ZONES: [&str; 4] = ["SE1", "SE2", "SE3", "SE4"];
+const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
+const LOAD: &str = "consumption.realised_load.total_load";
+const SVK_RESOURCE: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
+
+/// GET one fixed HTTPS URL. Injected so tests never touch the network.
+pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+fn network(grid_key: Option<Confidential<String>>) -> Result<Fetch, reqwest::Error> {
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("control-room")
+        .build()?;
+    let key = grid_key.map(Arc::new);
+    Ok(Arc::new(move |url: Url| {
+        let mut request = client.get(url.clone());
+        // The key goes to its own origin only.
+        if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), key.as_ref()) {
+            request = request.header("X-API-Key", key.expose_to_transport());
+        }
+        Box::pin(async move {
+            let mut response = request.send().await.ok()?;
+            if response.status() != reqwest::StatusCode::OK {
+                return None;
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.ok()? {
+                if body.len() + chunk.len() > MAX_BODY {
+                    return None;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Some(body)
+        })
+    }))
+}
+
+/// Last good value of one source. A failed refresh keeps it, marked stale.
+#[derive(Clone)]
+struct Slot<T> {
+    data: Option<T>,
+    fetched_at: Option<DateTime<Utc>>,
+    failed: bool,
+}
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            data: None,
+            fetched_at: None,
+            failed: false,
+        }
+    }
+}
+impl<T> Slot<T> {
+    fn put(&mut self, result: Option<T>, now: DateTime<Utc>) {
+        self.failed = result.is_none();
+        if let Some(data) = result {
+            self.data = Some(data);
+            self.fetched_at = Some(now);
+        }
+    }
+    fn status(&self) -> &'static str {
+        match (&self.data, self.failed) {
+            (Some(_), false) => "ok",
+            (Some(_), true) => "stale",
+            (None, _) => "unavailable",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Price {
+    provider: &'static str,
+    points: Vec<Point>,
+}
+
+type Flows = BTreeMap<(&'static str, &'static str), Flow>;
+type Capacity = BTreeMap<DateTime<Utc>, BTreeMap<String, f64>>;
+
+#[derive(Default)]
+struct Cache {
+    refreshed: Option<Instant>,
+    price: [Slot<Price>; 4],
+    load: [Slot<Vec<Point>>; 4],
+    flow: Slot<Flows>,
+    capacity: Slot<Capacity>,
+    monthly: Slot<Monthly>,
+}
+
+pub struct Service {
+    fetch: Fetch,
+    cache: Mutex<Cache>,
+}
+
+fn allowed(provider: &str, series: &str) -> Option<Credit> {
+    private_live_registry()
+        .authorize(
+            RightsKey {
+                provider,
+                series,
+                scope: PRIVATE_LIVE_SCOPE,
+            },
+            &Viewer::local_owner(),
+            Operation::ReadApi,
+            |credit| credit,
+        )
+        .ok()
+}
+
+fn url(base: &str, query: &[(&str, &str)]) -> Url {
+    let mut url = Url::parse(base).expect("static public URL");
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// From the start of the Swedish market day before `now` to the end of the one
+/// after it. Consumption trails by more than an hour, so just after midnight the
+/// newest values still belong to yesterday.
+fn window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    let midnight = |date: chrono::NaiveDate| {
+        Stockholm
+            .from_local_datetime(&date.and_time(NaiveTime::MIN))
+            .earliest()
+            .expect("Stockholm midnight exists")
+            .with_timezone(&Utc)
+    };
+    let today = now.with_timezone(&Stockholm).date_naive();
+    (
+        midnight(today - Duration::days(1)),
+        midnight(today + Duration::days(2)),
+    )
+}
+
+impl Service {
+    pub fn new(fetch: Fetch) -> Self {
+        Self {
+            fetch,
+            cache: Mutex::default(),
+        }
+    }
+    pub fn over_network(grid_key: Option<Confidential<String>>) -> Result<Self, reqwest::Error> {
+        Ok(Self::new(network(grid_key)?))
+    }
+
+    async fn grid(&self, series: &str, zone: &str, name: &str, unit: &str) -> Option<Vec<Point>> {
+        allowed("rebase-entsoe", series)?;
+        let (from, to) = window(Utc::now());
+        let entity = format!("SE-{zone}");
+        let body = (self.fetch)(url(
+            &format!(
+                "https://grid.rebase.energy/api/v1/entities/{entity}/timeseries/{name}/values"
+            ),
+            &[
+                ("provider", "entsoe"),
+                ("start", &iso(from)),
+                ("end", &iso(to)),
+            ],
+        ))
+        .await?;
+        let points = parse::grid(&body, &entity, name, unit).ok()?;
+        (!points.is_empty()).then_some(points)
+    }
+
+    async fn elpriset(&self, zone: &str) -> Option<Vec<Point>> {
+        allowed("elprisetjustnu", "day-ahead-price")?;
+        let today = Utc::now().with_timezone(&Stockholm).date_naive();
+        let mut points = Vec::new();
+        // Tomorrow is published in the early afternoon; its absence is normal.
+        for date in [today - Duration::days(1), today, today + Duration::days(1)] {
+            let path = format!(
+                "https://www.elprisetjustnu.se/api/v1/prices/{}_{zone}.json",
+                date.format("%Y/%m-%d")
+            );
+            match (self.fetch)(url(&path, &[])).await {
+                Some(body) => points.extend(parse::elpriset(&body).ok()?),
+                None if date == today => return None,
+                None => {}
+            }
+        }
+        (!points.is_empty()).then_some(points)
+    }
+
+    async fn price(&self, zone: &str) -> Option<Price> {
+        // The window starts yesterday, so old points alone must not hide the
+        // fallback when the current quarter is missing.
+        let now = Utc::now();
+        if let Some(points) = self
+            .grid("day-ahead-price", zone, PRICE, "EUR/MWh")
+            .await
+            .filter(|p| p.iter().any(|p| p.start <= now && now < p.end))
+        {
+            return Some(Price {
+                provider: "rebase-entsoe",
+                points,
+            });
+        }
+        Some(Price {
+            provider: "elprisetjustnu",
+            points: self.elpriset(zone).await?,
+        })
+    }
+
+    async fn flows(&self) -> Option<Flows> {
+        allowed("svk", "physical-flow")?;
+        let body = (self.fetch)(url(
+            "https://data.svk.se/api/3/action/datastore_search",
+            &[
+                ("resource_id", SVK_RESOURCE),
+                ("limit", "1000"),
+                ("sort", "start_time_utc desc"),
+            ],
+        ))
+        .await?;
+        parse::svk(&body).ok().filter(|f| !f.is_empty())
+    }
+
+    async fn capacity(&self) -> Option<Capacity> {
+        allowed("jao", "nordic-max-exchange")?;
+        // The publication tool accepts at most two days. Reach back far enough
+        // to match the delayed flow observations.
+        let from = Utc::now() - Duration::hours(12);
+        let body = (self.fetch)(url(
+            "https://publicationtool.jao.eu/nordic/api/data/maxExchanges",
+            &[
+                ("FromUtc", &iso(from)),
+                ("ToUtc", &iso(from + Duration::days(2))),
+            ],
+        ))
+        .await?;
+        parse::jao(&body).ok().filter(|c| !c.is_empty())
+    }
+
+    async fn monthly(&self) -> Option<Monthly> {
+        allowed("scb", "monthly-use")?;
+        let body = (self.fetch)(url(
+            "https://statistikdatabasen.scb.se/api/v2/tables/TAB78/data",
+            &[
+                ("lang", "sv"),
+                ("outputFormat", "json-stat2"),
+                ("valueCodes[ProdAnv]", "Användning"),
+                ("valueCodes[Elomrade]", "*"),
+                ("valueCodes[ContentsCode]", "00000023"),
+                ("valueCodes[Tid]", "top(13)"),
+            ],
+        ))
+        .await?;
+        parse::scb(&body).ok()
+    }
+
+    async fn refresh(&self, cache: &mut Cache) {
+        if cache.refreshed.is_some_and(|at| at.elapsed() < TTL) {
+            return;
+        }
+        let (price, load, flow, capacity, monthly) = tokio::join!(
+            join_all(ZONES.iter().map(|z| self.price(z))),
+            join_all(ZONES.iter().map(|z| self.grid("total-load", z, LOAD, "MW"))),
+            self.flows(),
+            self.capacity(),
+            self.monthly(),
+        );
+        let now = Utc::now();
+        for (slot, result) in cache.price.iter_mut().zip(price) {
+            slot.put(result, now);
+        }
+        for (slot, result) in cache.load.iter_mut().zip(load) {
+            slot.put(result, now);
+        }
+        cache.flow.put(flow, now);
+        cache.capacity.put(capacity, now);
+        cache.monthly.put(monthly, now);
+        cache.refreshed = Some(Instant::now());
+    }
+
+    async fn snapshot(&self) -> Snapshot {
+        let mut cache = self.cache.lock().await;
+        self.refresh(&mut cache).await;
+        // All grants share one review period. After it, earlier values go too.
+        if allowed("svk", "physical-flow").is_none() {
+            *cache = Cache {
+                refreshed: cache.refreshed,
+                ..Cache::default()
+            };
+        }
+        view(&cache, Utc::now())
+    }
+}
+
+#[derive(Serialize)]
+struct SeriesView {
+    status: &'static str,
+    fetched_at: Option<DateTime<Utc>>,
+    source: Option<&'static str>,
+    points: Vec<Point>,
+}
+#[derive(Serialize)]
+struct ZoneView {
+    id: &'static str,
+    price: SeriesView,
+    load: SeriesView,
+}
+/// Maximum bilateral exchange in one interval. Not simultaneously achievable
+/// across borders and not additive.
+#[derive(Serialize)]
+struct Maximum {
+    at: DateTime<Utc>,
+    a_to_b: Option<f64>,
+    b_to_a: Option<f64>,
+}
+#[derive(Serialize)]
+struct BorderView {
+    a: &'static str,
+    b: &'static str,
+    /// Separately published virtual border (SouthWest Link).
+    link: Option<&'static str>,
+    flow: Option<Flow>,
+    capacity_now: Option<Maximum>,
+    capacity_at_flow: Option<Maximum>,
+}
+#[derive(Serialize)]
+struct SourceView {
+    id: &'static str,
+    attribution: &'static str,
+    terms: &'static str,
+    source: &'static str,
+}
+#[derive(Serialize)]
+struct Snapshot {
+    mode: &'static str,
+    generated_at: DateTime<Utc>,
+    zones: Vec<ZoneView>,
+    flow_status: &'static str,
+    capacity_status: &'static str,
+    borders: Vec<BorderView>,
+    monthly_status: &'static str,
+    monthly_use: Option<Monthly>,
+    sources: Vec<SourceView>,
+}
+
+fn maximum(capacity: Option<&Capacity>, at: DateTime<Utc>, a: &str, b: &str) -> Option<Maximum> {
+    let (&start, columns) = capacity?.range(..=at).next_back()?;
+    // An older interval must not stand in for a missing one.
+    if at - start >= Duration::minutes(15) {
+        return None;
+    }
+    let a_to_b = columns.get(&format!("{a}_{b}")).copied();
+    let b_to_a = columns.get(&format!("{b}_{a}")).copied();
+    (a_to_b.is_some() || b_to_a.is_some()).then_some(Maximum {
+        at: start,
+        a_to_b,
+        b_to_a,
+    })
+}
+
+fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
+    let mut used: Vec<(&str, &str)> = Vec::new();
+    let zones = ZONES
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| {
+            let (price, load) = (&cache.price[i], &cache.load[i]);
+            let provider = price.data.as_ref().map(|p| p.provider);
+            if let Some(p) = provider {
+                used.push((p, "day-ahead-price"));
+            }
+            if load.data.is_some() {
+                used.push(("rebase-entsoe", "total-load"));
+            }
+            ZoneView {
+                id,
+                price: SeriesView {
+                    status: price.status(),
+                    fetched_at: price.fetched_at,
+                    source: provider,
+                    points: price.data.as_ref().map_or(Vec::new(), |p| p.points.clone()),
+                },
+                load: SeriesView {
+                    status: load.status(),
+                    fetched_at: load.fetched_at,
+                    source: load.data.as_ref().map(|_| "rebase-entsoe"),
+                    points: load.data.clone().unwrap_or_default(),
+                },
+            }
+        })
+        .collect();
+    if cache.flow.data.is_some() {
+        used.push(("svk", "physical-flow"));
+    }
+    if cache.capacity.data.is_some() {
+        used.push(("jao", "nordic-max-exchange"));
+    }
+    let capacity = cache.capacity.data.as_ref();
+    let mut borders = Vec::new();
+    for (a, b) in BORDERS {
+        let flow = cache
+            .flow
+            .data
+            .as_ref()
+            .and_then(|f| f.get(&(a, b)).copied());
+        borders.push(BorderView {
+            a,
+            b,
+            link: None,
+            flow,
+            capacity_now: maximum(capacity, now, a, b),
+            capacity_at_flow: flow.and_then(|f| maximum(capacity, f.at, a, b)),
+        });
+        if (a, b) == ("SE3", "SE4") {
+            borders.push(BorderView {
+                a,
+                b,
+                link: Some("SouthWest Link"),
+                flow: None,
+                capacity_now: maximum(capacity, now, "SE3SWL", "SE4").map(|mut m| {
+                    m.b_to_a = maximum(capacity, now, "SE4", "SE3SWL").and_then(|r| r.a_to_b);
+                    m
+                }),
+                capacity_at_flow: None,
+            });
+        }
+    }
+    if cache.monthly.data.is_some() {
+        used.push(("scb", "monthly-use"));
+    }
+    used.sort_unstable();
+    used.dedup();
+    let mut sources: Vec<SourceView> = used
+        .into_iter()
+        .filter_map(|(provider, series)| {
+            allowed(provider, series).map(|credit| SourceView {
+                id: match provider {
+                    "rebase-entsoe" => "rebase-entsoe",
+                    "elprisetjustnu" => "elprisetjustnu",
+                    "svk" => "svk",
+                    "scb" => "scb",
+                    _ => "jao",
+                },
+                attribution: credit.attribution,
+                terms: credit.terms,
+                source: credit.source,
+            })
+        })
+        .collect();
+    sources.dedup_by_key(|s| s.attribution);
+    Snapshot {
+        mode: "private-live",
+        generated_at: now,
+        zones,
+        flow_status: cache.flow.status(),
+        capacity_status: cache.capacity.status(),
+        borders,
+        monthly_status: cache.monthly.status(),
+        monthly_use: cache.monthly.data.clone(),
+        sources,
+    }
+}
+
+/// Guards against another website reaching a loopback server by DNS rebinding.
+fn loopback_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "::1")
+}
+
+async fn live(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+    if !loopback_host(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // A task of its own: a client that disconnects must not cancel the refresh,
+    // or every reload would contact all sources again.
+    let Ok(snapshot) = tokio::spawn(async move { service.snapshot().await }).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
+}
+
+pub fn router(service: Service) -> Router {
+    Router::new()
+        .route("/api/v1/live/se", get(live))
+        // Lets the frontend detect the mode without causing upstream requests.
+        .route(
+            "/api/v1/live/se/available",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
+        .with_state(Arc::new(service))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    /// Invented values only. Rebase price fails, so the fallback is used.
+    fn fake(calls: Arc<AtomicUsize>) -> Fetch {
+        Arc::new(move |url: Url| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let now = Utc::now();
+            let body = match url.host_str() {
+                Some("www.elprisetjustnu.se") => Some(json!([{"EUR_per_kWh":0.042,
+                    "time_start":iso(now),"time_end":iso(now + Duration::minutes(15))}])),
+                _ => None,
+            };
+            Box::pin(async move { body.map(|b| serde_json::to_vec(&b).unwrap()) })
+        })
+    }
+
+    async fn get(app: &Router, host: &str) -> (StatusCode, Value) {
+        let request = Request::get("/api/v1/live/se")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn sources_fail_independently_and_are_cached() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = router(Service::new(fake(calls.clone())));
+        let (status, body) = get(&app, "127.0.0.1:8080").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["mode"], "private-live");
+        assert_eq!(body["zones"][0]["price"]["source"], "elprisetjustnu");
+        assert_eq!(body["zones"][0]["load"]["status"], "unavailable");
+        assert_eq!(body["flow_status"], "unavailable");
+        assert!(body["borders"][0]["flow"].is_null());
+        let after_first = calls.load(Ordering::SeqCst);
+        get(&app, "localhost:8080").await;
+        assert_eq!(calls.load(Ordering::SeqCst), after_first);
+    }
+
+    #[tokio::test]
+    async fn foreign_host_is_refused_without_upstream_calls() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = router(Service::new(fake(calls.clone())));
+        for host in ["attacker.example", "127.0.0.1.attacker.example:8080"] {
+            assert_eq!(get(&app, host).await.0, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_client_does_not_restart_the_refresh() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let app = router(Service::new(Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                None
+            })
+        })));
+        let abandoned = std::time::Duration::from_millis(20);
+        assert!(
+            tokio::time::timeout(abandoned, get(&app, "localhost"))
+                .await
+                .is_err()
+        );
+        get(&app, "localhost").await;
+        let after_two = calls.load(Ordering::SeqCst);
+        get(&app, "localhost").await;
+        assert_eq!(calls.load(Ordering::SeqCst), after_two);
+        // The second request reused the first refresh instead of repeating it.
+        let fresh = Arc::new(AtomicUsize::new(0));
+        let counted = fresh.clone();
+        let once = router(Service::new(Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { None })
+        })));
+        get(&once, "localhost").await;
+        assert_eq!(after_two, fresh.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn outdated_rebase_prices_do_not_hide_the_fallback() {
+        let other = fake(Arc::new(AtomicUsize::new(0)));
+        let app = router(Service::new(Arc::new(move |url: Url| {
+            if url.host_str() != Some("grid.rebase.energy") || !url.path().contains(PRICE) {
+                return other(url);
+            }
+            let entity = url.path().split('/').nth(4).unwrap().to_owned();
+            let body = json!({"entity":entity,"name":PRICE,"provider":"entsoe",
+                "unit":"EUR/MWh","resolution":"PT15M",
+                "points":[{"valid_time":iso(Utc::now() - Duration::days(1)),"value":1.0}]});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        })));
+        let (_, body) = get(&app, "localhost").await;
+        assert_eq!(body["zones"][0]["price"]["source"], "elprisetjustnu");
+    }
+
+    #[test]
+    fn capacity_is_matched_to_its_own_interval() {
+        let at: DateTime<Utc> = "2025-01-01T00:00:00Z".parse().unwrap();
+        let capacity: Capacity = [(at, [("SE1_SE2".to_owned(), 5.0)].into_iter().collect())].into();
+        let found = maximum(Some(&capacity), at + Duration::minutes(14), "SE1", "SE2").unwrap();
+        assert_eq!((found.a_to_b, found.b_to_a), (Some(5.0), None));
+        assert!(maximum(Some(&capacity), at + Duration::minutes(15), "SE1", "SE2").is_none());
+    }
+}
