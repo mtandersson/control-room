@@ -30,6 +30,14 @@ frequency.
 Selecting a flow shows which measure its share is based on. Areas, Links and
 History hold the rest; Sources is linked from the legend.
 
+"Wall screen" on the map opens a view for a screen on the wall: the map in
+larger text beside a panel with the time, SE1–SE4 (price, today's prices and
+consumption) and the Nordic connections closest to their capacity. It always
+shows the present, keeps the screen awake where the browser allows it, and ends
+with "Exit" or Esc. For a kiosk browser, open `/?view=wall` directly. Text and
+arrows follow the size of the screen; the normal map grows only on windows
+larger than 2560 × 1440.
+
 ## Settings in `.env`
 
 When run directly, the server reads `.env` from its working directory. Copy
