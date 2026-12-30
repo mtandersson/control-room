@@ -47,7 +47,7 @@ address is refused. There is no authentication, so keep the port on loopback.
 | Monthly consumption | Statistics Sweden (SCB), TAB78 | CC0; about two months behind |
 | Maximum exchange | JAO Nordic publication tool | Flow-based: per connection, not simultaneous, not additive |
 
-No key is required. `CONTROL_ROOM_REBASE_GRID_KEY` optionally sends a free Grid
+No key is required. `REBASE_GRID` optionally sends a free Grid
 API key, to `grid.rebase.energy` only. A Rebase *platform* key is a different
 credential and is rejected by the Grid API.
 
