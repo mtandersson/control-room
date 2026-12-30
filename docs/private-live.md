@@ -1,6 +1,8 @@
 # Private live views (SE1–SE4, Europe, production and frequency)
 
 Real values for the person running the instance. Off by default, never public.
+Which of them a public version may show is listed in the
+[public release review](public-release-review.md).
 
 ```sh
 CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
@@ -153,7 +155,7 @@ asked for, and is not stored.
 
 | Area | Source | Terms |
 | --- | --- | --- |
-| NSA (Nordic) | Svenska kraftnät | CC BY 4.0; some minutes behind |
+| NSA (Nordic) | Svenska kraftnät | CC BY 4.0 according to Rebase, not confirmed at the source; some minutes behind |
 | CESA (continental) | MAVIR | No published terms; private use only |
 | GBSA (Great Britain) | Elexon BMRS | BMRS Data Licence |
 | ISA (Ireland) | EirGrid | EirGrid open data licence; up to about 15 minutes behind |

@@ -2,6 +2,8 @@
 
 Research checked 29 December 2026. Data access does not imply publication permission. This is a technical assessment rather than legal advice. Check provider terms and eligible series before enabling any public display, storage or export. No signup, paid access or credential is needed to run the planned synthetic demo.
 
+What the live view's sources allow a public version to show is listed per series in the [public release review](public-release-review.md) (30 December 2026).
+
 ## Source shortlist
 
 | Source | Coverage and timing | Access / use |

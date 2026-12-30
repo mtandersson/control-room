@@ -177,6 +177,7 @@ for explicit startup syntax, conservative polling, gap behavior and limits.
 - [Frontend and visual design](docs/frontend.md)
 - [Optional local basemap](docs/local-basemap.md)
 - [Private live view](docs/private-live.md)
+- [Public display: rights per source](docs/public-release-review.md)
 - [Persisted history API](docs/persisted-history.md)
 - [Historical observations view](docs/historical-frontend.md)
 - [Optional in-process scheduler](docs/scheduler.md)
