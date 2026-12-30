@@ -17,7 +17,7 @@
         <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{/if}</td>
         <td>{#if b.capacity_kind}{mw(b.capacity_now?.a_to_b)} / {mw(b.capacity_now?.b_to_a)}<small>{capacityName[b.capacity_kind]}{outdatedCapacity(b, snapshot.generated_at) ? ` · latest, for ${formatInstant(outdatedCapacity(b, snapshot.generated_at)!)}` : ''}</small>{:else}—<small>No capacity series</small>{/if}</td></tr>
     {/each}</tbody></table></div>
-  <p class="notice">The two capacity measures are not comparable. Flow-based maximum is what one connection could carry on its own; the values cannot all be reached at once and must not be added. NTC is the capacity offered to the day-ahead market, so physical flow can exceed either of them, for example through transit flows.</p>
+  <p class="notice">The capacity measures are not comparable. Flow-based maximum is what one connection could carry on its own; the values cannot all be reached at once and must not be added. NTC is what the grid operators state can be traded across the border day-ahead. Offered day-ahead is what was given to the auction on borders without an NTC. Physical flow can exceed any of them, for example through transit flows.</p>
   <ul>{#each snapshot.sources as source (source.attribution)}<li><a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)</li>{/each}</ul>
 </section>
 

@@ -1,5 +1,6 @@
 //! ENTSO-E Transparency Platform REST reads for the private Europe view:
-//! day-ahead prices (A44), physical flows (A11) and day-ahead NTC (A61).
+//! day-ahead prices (A44), physical flows (A11), day-ahead NTC (A61) and the
+//! capacity offered to the day-ahead auction (A31).
 //! The security token travels in a header, never in the URL.
 use super::service::{Fetch, url};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -27,6 +28,11 @@ pub(super) enum Request<'a> {
         from: &'a str,
         to: &'a str,
     },
+    /// Capacity offered to the implicit day-ahead auction in one direction.
+    Offered {
+        from: &'a str,
+        to: &'a str,
+    },
 }
 
 impl Request<'_> {
@@ -35,6 +41,7 @@ impl Request<'_> {
             Request::Price { zone } => ("A44", zone.into(), zone.into()),
             Request::Flow { from, to } => ("A11", from.into(), to.into()),
             Request::Ntc { from, to } => ("A61", from.into(), to.into()),
+            Request::Offered { from, to } => ("A31", from.into(), to.into()),
         }
     }
     /// The element that holds a point's value.
@@ -67,6 +74,9 @@ pub(super) async fn read(
     // Day-ahead only: A44 also answers with intraday auctions.
     if !matches!(request, Request::Flow { .. }) {
         query.push(("contract_MarketAgreement.Type", "A01"));
+    }
+    if matches!(request, Request::Offered { .. }) {
+        query.push(("auction.Type", "A01"));
     }
     let body = fetch(url(API, &query)).await?;
     parse(&body, request)

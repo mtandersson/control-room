@@ -86,6 +86,8 @@ enum Kind {
     Core,
     /// ENTSO-E day-ahead net transfer capacity.
     Ntc,
+    /// Capacity offered to the day-ahead auction, published on ENTSO-E only.
+    Offered,
 }
 
 /// Rebase Grid entity of a map zone. Swedish zones are also known by their
@@ -157,6 +159,7 @@ enum Direct {
     /// Net of both directions, positive `from` → `to`.
     Flow(String, String),
     Ntc(String, String),
+    Offered(String, String),
 }
 
 /// `entsoe` adds what only a token can read: zones the Grid API lacks, and
@@ -224,7 +227,8 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
     }
     for border in &catalog.borders {
         let (entity, kind, direct_only) = match &border.capacity {
-            Some(c) => (&c.entity, c.kind, false),
+            Some(c) if c.kind == Kind::Offered && !entsoe => continue,
+            Some(c) => (&c.entity, c.kind, c.kind == Kind::Offered),
             None if entsoe => (&border.entity, Kind::Ntc, true),
             None => continue,
         };
@@ -235,6 +239,7 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
             // JAO's flow-based values are not on the Transparency Platform.
             let (provider, direct) = match kind {
                 Kind::Ntc => ("entsoe", Some(Direct::Ntc(eic(from), eic(to)))),
+                Kind::Offered => ("entsoe", Some(Direct::Offered(eic(from), eic(to)))),
                 _ => ("jao", None),
             };
             specs.push(Spec {
@@ -258,6 +263,7 @@ fn capacity_name(kind: Kind, direction: &str) -> String {
         Kind::Nordic => "flow_based.flow_based_max_exchange.nordic",
         Kind::Core => "flow_based.flow_based_max_exchange.core",
         Kind::Ntc => "ntc_atc.day_ahead_ntc",
+        Kind::Offered => "offered.day_ahead_implicit",
     };
     format!("exchange_capacity.{base}.{direction}")
 }
@@ -552,6 +558,7 @@ impl Europe {
         let points = match route {
             Direct::Price(zone) => get(Request::Price { zone }).await?,
             Direct::Ntc(from, to) => get(Request::Ntc { from, to }).await?,
+            Direct::Offered(from, to) => get(Request::Offered { from, to }).await?,
             Direct::Flow(from, to) => {
                 let (forward, reverse) = tokio::join!(
                     get(Request::Flow { from, to }),
@@ -835,6 +842,7 @@ impl Europe {
                 }
                 // Without a stated measure there is only what ENTSO-E has.
                 let measure = match &border.capacity {
+                    Some(c) if c.kind == Kind::Offered && !self.entsoe => None,
                     Some(c) => Some((&c.entity, c.kind)),
                     None => self.entsoe.then_some((&border.entity, Kind::Ntc)),
                 };
@@ -843,7 +851,10 @@ impl Europe {
                         let e = entry(entity, capacity_name(kind, direction));
                         let values = values(e);
                         if !values.is_empty() {
-                            let publisher = if kind == Kind::Ntc { "entsoe" } else { "jao" };
+                            let publisher = match kind {
+                                Kind::Ntc | Kind::Offered => "entsoe",
+                                Kind::Nordic | Kind::Core => "jao",
+                            };
                             for direct in origins(e) {
                                 let provider = rights_provider(publisher, direct);
                                 used.push((provider, "transfer-capacity"));
@@ -1419,6 +1430,9 @@ mod tests {
                 ),
                 "A11" if from == france => one(MW, "quantity", 500.0),
                 "A11" if to == france => one(MW, "quantity", 100.0),
+                "A31" if get("auction.Type") == "A01" && from == "10Y1001A1001A39I" => {
+                    one(MW, "quantity", 900.0)
+                }
                 _ => "<Acknowledgement_MarketDocument><Reason><code>999</code></Reason></Acknowledgement_MarketDocument>".into(),
             };
             Box::pin(async move { Some(body.into_bytes()) })
@@ -1449,6 +1463,11 @@ mod tests {
         // France is `b`: 100 MW towards it, 500 MW out of it.
         let flow = find("borders", &[("a", "DE_LU"), ("b", "FR")]);
         assert_eq!(flow["flow"]["mw"], -400.0);
+        // Estonia to Latvia has no NTC, only what the auction is offered.
+        let baltic = find("borders", &[("a", "EE"), ("b", "LV")]);
+        assert_eq!(baltic["capacity_kind"], "offered");
+        assert_eq!(baltic["capacity_now"]["a_to_b"], 900.0);
+        assert!(baltic["capacity_now"]["b_to_a"].is_null());
         let sources = body["sources"].to_string();
         assert!(sources.contains("ENTSO-E Transparency Platform. Private"));
         assert!(sources.contains("via Rebase Grid API"));
