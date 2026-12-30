@@ -3,7 +3,7 @@
 `ingest` provides scheduling primitives and an explicit Nordic pilot supervisor.
 The executable serves a synthetic dashboard by default and supports a separate,
 explicit read-only persisted history mount. Neither mode activates the scheduler.
-Only the `scheduled-flow` subcommand below constructs its reviewed bounded
+Only the explicit `collect` and `scheduled-flow` subcommands below construct reviewed bounded
 provider jobs, current data permissions and checkpoint-backed storage.
 
 - `WindowPlanner` calculates finite, UTC-aligned half-open windows from an
@@ -33,9 +33,60 @@ provider jobs, current data permissions and checkpoint-backed storage.
 
 The tests use paused Tokio time and an artificial checkpoint/fetch executor.
 A separate integration test exercises the actual scheduler and shared SQLite
-history router with an invented observation. Broader source activation, source
-status endpoints, prioritized historic backfill and retention tooling remain
+history router with an invented observation. Source status endpoints, prioritized historic backfill and retention tooling remain
 separate work. No test establishes operational availability of a provider.
+
+## Standard no-key collection
+
+The explicit command selects fixed reviewed source groups and their attributed
+read catalog (anonymous HTTP, not authenticated). It derives a bounded recent
+start for new jobs or resumes each durable scheduled cursor. No separate
+read-mode environment variables, API keys, database process or cron are needed.
+The one Store is shared by the collectors and HTTP history routes.
+
+```sh
+umask 077
+mkdir -m 700 -p "$HOME/.local/share/control-room"
+DATABASE="$HOME/.local/share/control-room/flow-history.sqlite"
+cargo run --locked -- collect all "$DATABASE"
+```
+
+- `nordic`: two reviewed Svk 15-minute physical borders and independent
+  Energinet 5-minute DK2–SE4 (3 jobs). Initial Svk window begins at the
+  previous complete UTC day before its one-day publication horizon; Energinet
+  starts 45 minutes before its aligned 15-minute-lag horizon. The existing
+  per-source lookback, cadence, native coverage check and seven-day gap guard
+  still apply. The actual provider may publish later.
+- `neso`: four rolling preliminary individually measured GB-end link jobs,
+  with archive and rolling products presented independently. Complete London
+  settlement days respect DST; a six-hour cycle imports at most one elapsed
+  settlement day per link and rechecks the latest eligible day for corrections.
+  Archive products are **not** automatically collected; previously imported
+  authorized archive observations remain readable as separate series.
+- `all`: both groups (7 jobs), one HTTP service, shared SQLite Store, at most
+  two concurrent in-flight jobs; same-origin streams share provider budgets.
+  Each group authorization is evaluated independently at the point of use; no
+  keys, derivatives, prices, unreviewed sources, or broad rights are inferred.
+
+No upstream activity occurs before local job validation and HTTP listener
+startup. A stale/invalid cursor or unavailable rights disables the affected
+job without skipping or deleting the cursor; other prepared jobs keep running.
+If all locally prepared jobs are unavailable, the server reports this explicitly
+and can still serve authorized retained history. If no selected source has
+current collect rights at all, startup fails before creating a database.
+Temporary errors retry with bounded exponential delay and provider Retry-After.
+Unknown omissions remain missing and block scheduled cursor advancement.
+The app web-readiness endpoint indicates HTTP—not provider freshness or collector
+health. The historical UI shows delivery time, knowledge/receipt and source
+quality; refresh it to see newer retained observations. Do not equate any
+publication target or age with real-time grid telemetry.
+
+Use an absolute local SQLite path and one process per database. The legacy
+explicit-window Nordic and one-off import commands retain their existing
+behavior; do not run them concurrently on the collector's database.
+No named-link net-pair total is inferred, and no market-prices source is enabled.
+Actual provider availability remains subject to their own service, terms and
+current grant review dates.
 
 ## Optional Nordic pilot supervisor
 

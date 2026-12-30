@@ -7,7 +7,7 @@ pre-existing volume may have different ownership. SQLite also needs its parent
 directory for locks and WAL sidecars. Do not mount the SQLite file by itself.
 
 The synthetic demo requires no volume and never starts collection. Only a
-reviewed explicit import or the `scheduled-flow` subcommand writes provider
+reviewed explicit import or the `collect` or `scheduled-flow` subcommand writes provider
 observations. The independently explicit history mount makes eligible retained
 observations available to anonymous HTTP clients, not an authenticated view.
 Keep the database and backups private even in that mode; never expose or copy
@@ -135,6 +135,28 @@ SQLite tools. Then mount the snapshot directory `readonly`, preserving numeric
 read/traverse permissions. A WAL-mode file without accessible sidecars may fail
 on a read-only mount; never weaken file permissions or remove a WAL to make it
 work. For further SQLite semantics see [SQLite WAL read-only databases](https://sqlite.org/wal.html#read_only_databases).
+
+**Standard no-key collector (explicit operator action)** combines bounded
+data collection and the corresponding public retained-history routes. It
+opens or initializes the same private SQLite file. The source group is fixed:
+`nordic`, `neso` or `all`. There are no provider credentials, no extra
+worker and no separate read-mode environment settings. This command actually
+contacts the selected reviewed sources; only use it after checking the
+[scheduler limits and source rights](scheduler.md#standard-no-key-collection).
+The web dashboard stays synthetic unless the user selects retained historical
+observations; that view is anonymous and serves only rights-cleared series.
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  --mount type=volume,source=control-room-data,target=/data \
+  control-room:local collect all /data/control-room.sqlite
+```
+
+Start subsequent runs against the same dedicated volume/file. The durable
+scheduled cursors resume where they succeeded; they never skip unknown gaps.
+No other process should mount this database for writes while the collector is
+running. The source's publication delays, reported and missing intervals and
+explicit rights restrictions remain visible. No real price series is enabled.
 
 **Scheduled writer (explicit operator action)** opens or creates the configured
 database as the same non-root identity. Review the [scheduler limits and data
