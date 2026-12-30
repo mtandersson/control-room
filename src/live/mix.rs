@@ -501,7 +501,9 @@ async fn mix(
     let Some(id) = selection.zone else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(entity) = grid_entity(&id) else {
+    // On the map and in Eurostat, but without any market data.
+    let isolated = ["IS", "MT"].contains(&id.as_str()).then(|| id.clone());
+    let Some(entity) = grid_entity(&id).or(isolated) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     // A task of its own: a disconnecting client must not cancel the read.
@@ -676,6 +678,8 @@ mod tests {
         let (_, body) = request(&app, "/api/v1/live/mix?zone=IT_SUD", "localhost").await;
         assert_eq!(body["level"], "country");
         assert_eq!(body["levels"], json!(["country"]));
+        let (_, body) = request(&app, "/api/v1/live/mix?zone=MT", "localhost").await;
+        assert_eq!(body["country"], "MT");
     }
 
     #[tokio::test]

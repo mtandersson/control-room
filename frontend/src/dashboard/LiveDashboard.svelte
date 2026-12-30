@@ -9,6 +9,7 @@
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
   import { netImport } from './balance';
+  import MixView from './MixView.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
   import type { Frequency, Production } from './live-power';
   import WallPanel from './WallPanel.svelte';
@@ -97,7 +98,7 @@
   function address(next: View, open: boolean) {
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
-    if (next === 'area' || open) url.searchParams.set('zone', zone); else url.searchParams.delete('zone');
+    if (next === 'area' || next === 'history' || open) url.searchParams.set('zone', zone); else url.searchParams.delete('zone');
     history.pushState(null, '', url);
   }
   function show(next: View) {
@@ -447,7 +448,7 @@
     {#if europe}<EuropeFlows snapshot={europe} zone={geometryZone(zone)} label={zoneLabel}/>{/if}
     {/if}
   {:else if view === 'history'}
-    {#if snapshot && !snapshot.monthly_use && !settledDays(snapshot.settlement).length}<p class="notice">No history to show yet.</p>{/if}
+    <MixView zone={geometryZone(zone)} {anchors} {theme} onSelect={selectZone}/>
     {#if snapshot?.monthly_status === 'pending'}<p class="notice">Monthly consumption: {note('pending')}</p>{/if}
     {#if !snapshot}
       {#if !error}<p role="status">Fetching from the sources…</p>{/if}

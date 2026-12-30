@@ -221,6 +221,13 @@ faster readings, and can differ from the connections listed above it.
 
 ## Production per month
 
+History opens with the production mix: stacked bars per year or month, as share
+or TWh, for the selected zone or its country, and a table with the same figures
+that also splits burned fuels where the source does. A year without all twelve
+months is marked, and so is a figure that covers only some of them. Zeros before
+a type's first production are shown as missing, because sources give zero for
+what they did not count yet, such as Swedish wind before 2011.
+
 `GET /api/v1/live/mix?zone=SE3` returns energy per type in GWh for every whole
 month the source has, oldest first. It takes a map zone id. `level=zone` is the
 bidding zone and `level=country` the whole country; without it the zone is used
@@ -235,7 +242,7 @@ a day, and kept in the local cache.
 The two are different statistics and need not add up to each other. eSett has
 only the total for the Danish zones, so they are read as Denmark. `DE_LU` is
 Germany without Luxembourg and `IE_SEM` is Ireland without Northern Ireland.
-The United Kingdom ends in October 2020 and Ukraine in January 2022, and
+The United Kingdom ends in October 2020, Iceland in October 2024 and Ukraine in January 2022, and
 Switzerland has nothing. A month whose types do not add up to the published
 total carries the rest as `unspecified`. In a few old months the types add up to
 slightly more than the total; they are returned as published. `estimated` marks
