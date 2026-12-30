@@ -25,7 +25,28 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
       - id: please
+        if: github.event_name != 'schedule'
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ steps.app-token.outputs.token }}
-          skip-github-pull-request: ${{ github.event_name == 'push' }}
+      - name: Merge the pending release at the daily cutoff
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          branch=release-please--branches--main--components--control-room
+          pr=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open -f base=main -f head="$GITHUB_REPOSITORY_OWNER:$branch" \
+            --jq '.[] | select(.user.login == "mtandersson-control-room-release[bot]"
+              and .head.repo.full_name == "mtandersson/control-room"
+              and (.draft | not)
+              and any(.labels[]; .name == "autorelease: pending"))')
+          if [[ -z "$pr" ]]; then
+            echo "No pending release."
+            exit 0
+          fi
+          number=$(jq -r '.number' <<< "$pr")
+          sha=$(jq -r '.head.sha' <<< "$pr")
+          title=$(jq -r '.title' <<< "$pr")
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" \
+            -f merge_method=squash -f sha="$sha" -f commit_title="$title (#$number)"
