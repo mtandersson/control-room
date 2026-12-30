@@ -10,7 +10,7 @@ reference interval. Beyond each horizon values are marked missing.
 | /health/live and /health/ready | `{"status":"ok","mode":"demo"}` |
 | /api/v1/sources | Array of source IDs, labels and status |
 | /api/v1/zones | Array of zone IDs, labels, approximate longitude/latitude and `demo_price_available` |
-| /api/v1/borders | Array of 100 illustrative IDs and canonical zone IDs A/B |
+| /api/v1/borders | Array of 102 illustrative IDs and canonical zone IDs A/B |
 | /api/v1/snapshot?at=RFC3339 | `{mode,at,zones,borders}`; each zone includes a price reading, each border a flow reading |
 | /api/v1/series?series_id=price:SE3&from=RFC3339&to=RFC3339 | `{mode,series_id,points}` for the intersecting native periods (maximum seven days) |
 
@@ -48,7 +48,7 @@ Other zones may have restricted or partial real-world market availability;
 synthetic EUR/MWh numbers do not imply a functioning exchange, price source,
 foreign-exchange conversion, data rights, or publication status.
 
-The 100 illustrative links are **a selected set of documented neighboring
+The 102 illustrative links are **a selected set of documented neighboring
 zone or area relationships**, not a comprehensive or current operational
 network. They are drawn between approximate label anchors, never along real
 routes or asset locations. Values and directions are independently fictional,
@@ -66,3 +66,12 @@ information imported):
 - [ENTSO-E 2023 CCR methodology proposal, Articles 3–6 and 8–11](https://eepublicdownloads.entsoe.eu/clean-documents/nc-tasks/231130_ALL%20TSOs_Determination_of_CCR_methodology.pdf): Nordic, Hansa, Central, Italy, south-west, Baltic and south-east zone pairs. Future France–SEM and conditional NO4–FI omitted.
 - [ACER Decision 10/2025, rectified Annex I, Arts. 4–7](https://www.acer.europa.eu/sites/default/files/documents/Individual%20Decisions_annex/ACER-Decision-10-2025-Annex-I.pdf): additional Balkan and eastern European pairs. The operator acronyms map to their country/area labels; conditional Albania–North Macedonia omitted.
 - [Swissgrid](https://www.swissgrid.ch/en/home/operation/grid-data/cross-border-load-flows.html): Swiss neighbor relationships; [NESO](https://www.neso.energy/news/interconnectors-role-transitioning-net-zero): selected GB neighbors; [Malta EWA](https://energywateragency.gov.mt/security-of-supply/): Malta–Sicily; [ENTSO-E annual report 2010](https://eepublicdownloads.entsoe.eu/clean-documents/pre2015/publications/entsoe/Annual_Report/110610_ENTSO-E_Annual_Report_2010.pdf#page=47): historic Bulgaria/Greece–Türkiye connections. These public references establish representative area relationships, not current live availability.
+
+- [North Sea Link operator](https://www.northsealink.com/general-information),
+  [JAO notice identifying NO2](https://www.jao.eu/news/notice-market-participants-regarding-nsl-dec-26-ii),
+  and [ENTSO-E HVDC Utilisation 2024, Viking DK1 (p. 72)](https://eepublicdownloads.entsoe.eu/clean-documents/SOC%20documents/Nordic/2024/HVDC_Utilisation_and_Availability_Statistics_2024.pdf#page=72):
+  GB–NO2 and DK1–GB. The synthetic geometry uses `GB-NO_2` and `DK_1-GB`
+  and appends them after the prior 100 pairs so the deterministic examples
+  remain stable. These are illustrative area relationships only, not named-link
+  provider data, line routes, actual capacities or aggregated measurements. See
+  [the independently checked named-link mapping](named-link-integration.md).

@@ -37,7 +37,7 @@ async fn demo_is_deterministic_and_explicit() {
         assert_eq!(zone["price"]["value"].is_number(), has_price);
         assert_eq!(zone["price"]["source"], "synthetic");
     }
-    assert_eq!(snapshot["borders"].as_array().unwrap().len(), 100);
+    assert_eq!(snapshot["borders"].as_array().unwrap().len(), 102);
     for border in snapshot["borders"].as_array().unwrap() {
         assert!(border["a"].as_str().unwrap() < border["b"].as_str().unwrap());
         assert_eq!(border["flow"]["unit"], "MW");
@@ -78,6 +78,52 @@ async fn series_preserves_zero_negative_and_missing() {
     .await;
     assert!(price["points"][0]["value"].is_number());
     assert!(price["points"][1]["value"].is_null());
+}
+
+#[tokio::test]
+async fn north_sea_and_viking_pairs_are_distinct_addressable_synthetic_flows() {
+    let catalog = json("/api/v1/borders").await;
+    let snapshot = json("/api/v1/snapshot").await;
+    for (index, id, a, b, expected_value) in [
+        (100, "GB-NO_2", "GB", "NO_2", 625.0),
+        (101, "DK_1-GB", "DK_1", "GB", -750.0),
+    ] {
+        // The two new pairs are appended after all previous 100 sample indices.
+        assert_eq!(catalog[index]["id"], id);
+        assert_eq!(catalog[index]["a"], a);
+        assert_eq!(catalog[index]["b"], b);
+        let border = &snapshot["borders"][index];
+        assert_eq!(border["id"], id);
+        assert_eq!(border["flow"]["value"].as_f64(), Some(expected_value));
+        assert_eq!(border["flow"]["source"], "synthetic");
+        assert_eq!(border["flow"]["quality"], "synthetic");
+        assert_eq!(border["flow"]["unit"], "MW");
+        let series = json(&format!(
+            "/api/v1/series?series_id=flow:{id}&from=2026-01-15T08:00:00Z&to=2026-01-15T12:30:00Z"
+        ))
+        .await;
+        let points = series["points"].as_array().unwrap();
+        assert_eq!(points.len(), 18);
+        assert!(points[..17].iter().all(|p| p["quality"] == "synthetic"));
+        assert!(
+            points[..17]
+                .iter()
+                .any(|p| p["value"].as_f64().unwrap() < 0.0)
+        );
+        assert!(
+            points[..17]
+                .iter()
+                .any(|p| p["value"].as_f64().unwrap() > 0.0)
+        );
+        assert!(
+            points[..17]
+                .iter()
+                .any(|p| p["value"].as_f64().unwrap() == 0.0)
+        );
+        assert_eq!(points[16], border["flow"]);
+        assert!(points[17]["value"].is_null());
+        assert_eq!(points[17]["quality"], "missing");
+    }
 }
 
 #[tokio::test]

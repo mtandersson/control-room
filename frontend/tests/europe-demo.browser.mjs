@@ -16,15 +16,26 @@ async function select(id){await evaluate(`(()=>{const el=document.querySelector(
 try {
  await call('Page.enable');await call('Runtime.enable');await call('Network.enable');
  await call('Emulation.setDeviceMetricsOverride',{width:1680,height:1360,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:app.href});
- await until(`document.querySelector('[data-zone=SE4]')!==null && document.querySelectorAll('#zones-title').length===1 && document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelectorAll('.zones-panel table tbody tr').length>=206`);
+ await until(`document.querySelector('[data-zone=SE4]')!==null && document.querySelectorAll('#zones-title').length===1 && document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelectorAll('.zones-panel table tbody tr').length>=208`);
  const overview=await evaluate(`({zones:document.querySelector('#zones-title').closest('section').querySelectorAll('tbody tr').length,flows:document.querySelector('#all-flows-title').closest('section').querySelectorAll('tbody tr').length,zoneLabels:document.querySelectorAll('.zone-marker').length,flowLabels:document.querySelectorAll('.flow-marker').length,priceOptions:document.querySelector('#zone-select optgroup').querySelectorAll('option').length})`);
 
  assert.equal(await evaluate(`document.querySelector('.time-card strong').textContent`),'15 Jan 2026');
  assert.equal(await evaluate(`document.querySelector('.time-card span').textContent`),'13:00 GMT+1 – 13:15 GMT+1');
- assert.equal(overview.zones,53);assert.equal(overview.flows,100);assert.equal(overview.priceOptions,50);assert.ok(overview.zoneLabels>0&&overview.zoneLabels<=8);assert.ok(overview.flowLabels<=5);
+ assert.equal(overview.zones,53);assert.equal(overview.flows,102);assert.equal(overview.priceOptions,50);assert.ok(overview.zoneLabels>0&&overview.zoneLabels<=8);assert.ok(overview.flowLabels<=5);
  await new Promise(r=>setTimeout(r,500));
  if(process.argv[4]){const screenshot=await call('Page.captureScreenshot',{format:'png'});await writeFile(process.argv[4],Buffer.from(screenshot.data,'base64'));}
  console.log('Europe overview',overview);
+ // Regression: North Sea and Viking area relationships must exist in the
+ // default complete table and GB's exact adjacent flow inspector.
+ for(const id of ['GB-NO_2','DK_1-GB'])assert.ok(await evaluate(`document.querySelector('#all-flows-title').closest('section').querySelector('[data-flow-choice=${id}]')!==null`));
+ await select('GB');await until(`document.querySelector('.inspector h2')?.textContent.includes('GB · day-ahead')&&document.querySelector('.border-table tbody').querySelectorAll('tr').length===6`);
+ for(const id of ['GB-NO_2','DK_1-GB'])assert.ok(await evaluate(`document.querySelector('.border-table [data-flow-choice=${id}]')!==null`));
+ await evaluate(`document.querySelector('.border-table [data-flow-choice=GB-NO_2]').click()`);
+ await until(`document.querySelector('.inspector h2')?.textContent.includes('GB ↔ NO_2 · synthetic flow')&&document.querySelector('.price-table summary')?.textContent==='Signed flow values · selectable table (192)'&&document.querySelector('.flow-marker[data-border=GB-NO_2]')?.getAttribute('aria-pressed')==='true'`);
+ assert.ok(await evaluate(`document.querySelector('.chart-head strong').textContent==='625'`));
+ assert.ok(requests.some(value=>new URL(value).searchParams.get('series_id')==='flow:GB-NO_2'));
+ await evaluate(`[...document.querySelectorAll('.inspector button')].find(b=>b.textContent==='Zone price').click()`);
+ await until(`document.querySelector('#zone-select')?.value==='GB'`);
  await select('FR');await until(`document.querySelector('.inspector h2')?.textContent.includes('FR · day-ahead') && document.querySelector('[data-zone=FR]')!==null && !document.body.textContent.includes('Previous chart') && document.querySelector('.price-table summary')?.textContent.includes('192')`);
  const url=await evaluate(`location.href`);assert.equal(new URL(url).searchParams.get('zone'),'FR');
  await call('Page.navigate',{url});await until(`document.querySelector('#zone-select')?.value==='FR' && document.querySelector('[data-zone=FR]')!==null`);
