@@ -94,8 +94,10 @@
     if (!map) return;
     // The live overview leaves Iceland outside the first view to give the
     // zones with prices more room.
-    const north:[[number,number],[number,number]] = !live ? [[4, 53], [31, 71]] : container.clientWidth < 680 ? [[5, 53.5], [25, 68.5]] : [[4, 47], [24, 69.5]];
-    map.fitBounds(region === 'nordic' ? north : live ? [[-10, 36], [30, 70]] : europeBounds, { padding: live ? 12 : 38, duration: 0 });
+    // A phone's legend lies over the bottom of the map. The wall view has none.
+    const narrow = container.clientWidth < 680;
+    const north:[[number,number],[number,number]] = !live ? [[4, 53], [31, 71]] : narrow ? [[5, 53.5], [25, 68.5]] : [[4, 47], [24, 69.5]];
+    map.fitBounds(region === 'nordic' ? north : live ? [[-10, 36], [30, 70]] : europeBounds, { padding: live ? narrow && !bare ? { top: 12, right: 12, bottom: 136, left: 12 } : 12 : 38, duration: 0 });
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }

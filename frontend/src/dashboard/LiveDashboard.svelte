@@ -54,6 +54,8 @@
   let panel = $state(false);
   let panelTitle = $state<HTMLElement>();
   let allFlows = $state(false);
+  // On a phone the legend shows only the price scale until it is opened.
+  let legendOpen = $state(false);
   let system = $state.raw(DARK), mode = $state<ThemeMode>('auto');
   let theme = $derived(themeFor(mode, system));
   const HOUR = 3_600_000;
@@ -295,13 +297,14 @@
           <button type="button" aria-pressed={!allFlows} onclick={() => allFlows = false}>Largest flows</button>
           <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
         </div>
-        <div class="legend">
+        <div class={['legend', legendOpen && 'open']}>
           <strong>{when === null || drawnAt === now ? 'Price now' : `Price ${formatInstant(new Date(drawnAt).toISOString())}`}, €/MWh</strong>
+          <button type="button" class="plain-link more" aria-expanded={legendOpen} onclick={() => legendOpen = !legendOpen}>{legendOpen ? 'Less' : 'More'}</button>
           <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => show('sources')}>Sources</button></div>
-          {#if snapshot?.refreshing}<p role="status">Refreshing sources…</p>{/if}
-          {#if europe && europe.progress.read < europe.progress.total}<p role="status">Europe: read {europe.progress.read} of {europe.progress.total} series.{europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
+          {#if snapshot?.refreshing}<p class="progress" role="status">Refreshing sources…</p>{/if}
+          {#if europe && europe.progress.read < europe.progress.total}<p class="progress" role="status">Europe: read {europe.progress.read} of {europe.progress.total} series.{europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if europe?.progress.failed}<p>{europe.progress.failed} series will be retried.</p>{/if}
           {#if europeError}<p class="error">Europe data: {europeError}</p>{/if}
           {#if mapError}<p class="error">Zone markers unavailable.</p>{/if}
@@ -462,15 +465,15 @@
     {#if settledDays(snapshot.settlement).length || snapshot.settlement.some(z => z.status !== 'ok')}
       <section class="panel"><h2>Settled consumption per day · GWh</h2>
         {#each snapshot.settlement.filter(z => note(z.status)) as z (z.id)}<p class="notice">{z.id}: {note(z.status)}</p>{/each}
-        <div class="table-scroll"><table class="live-table"><thead><tr><th>Day</th>{#each snapshot.settlement as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
-          <tbody>{#each settledDays(snapshot.settlement) as day (day.date)}<tr><th scope="row">{day.date}</th>{#each day.gwh as value, zoneIndex (zoneIndex)}<td>{formatValue(value == null ? null : Math.round(value * 10) / 10)}</td>{/each}</tr>{/each}</tbody></table></div>
+        {#if settledDays(snapshot.settlement).length}<details><summary>Values as a table ({settledDays(snapshot.settlement).length} days)</summary><div class="table-scroll"><table class="live-table"><thead><tr><th>Day</th>{#each snapshot.settlement as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
+          <tbody>{#each settledDays(snapshot.settlement) as day (day.date)}<tr><th scope="row">{day.date}</th>{#each day.gwh as value, zoneIndex (zoneIndex)}<td>{formatValue(value == null ? null : Math.round(value * 10) / 10)}</td>{/each}</tr>{/each}</tbody></table></div></details>{/if}
         <p class="notice">eSett settlement data. It trails delivery by a few days, only complete days are shown and values can still be corrected.</p>
       </section>
     {/if}
     {#if snapshot.monthly_use}
       <section class="panel"><h2>Monthly consumption · GWh</h2>
-        <div class="table-scroll"><table class="live-table"><thead><tr><th>Month</th>{#each snapshot.zones as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
-          <tbody>{#each [...snapshot.monthly_use.months.entries()].reverse() as [i, month] (month)}<tr><th scope="row">{month.replace('M', '-')}</th>{#each snapshot.monthly_use.gwh as values, zoneIndex (zoneIndex)}<td>{rounded(values[i])}</td>{/each}</tr>{/each}</tbody></table></div>
+        <details><summary>Values as a table ({snapshot.monthly_use.months.length} months)</summary><div class="table-scroll"><table class="live-table"><thead><tr><th>Month</th>{#each snapshot.zones as z (z.id)}<th>{z.id}</th>{/each}</tr></thead>
+          <tbody>{#each [...snapshot.monthly_use.months.entries()].reverse() as [i, month] (month)}<tr><th scope="row">{month.replace('M', '-')}</th>{#each snapshot.monthly_use.gwh as values, zoneIndex (zoneIndex)}<td>{rounded(values[i])}</td>{/each}</tr>{/each}</tbody></table></div></details>
         <p class="notice">{note(snapshot.monthly_status)} Official statistics, largely model-based, published with about two months' delay.</p>
       </section>
     {/if}
@@ -501,6 +504,10 @@
     .live.map-view { padding-bottom: 56px; }
     .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 6px 0; }
     .live .brand p, .live .brand-mark { display: none; }
+    .live .brand h1 { font-size: 16px; letter-spacing: .08em; }
+    .live .topbar, .live .top-meta { flex-wrap: nowrap; gap: 8px; }
+    .live .top-meta :global(svg) { display: none; }
+    .theme-choice { font-size: 13px; padding: 4px 8px; white-space: nowrap; }
     nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
     nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
   }
@@ -540,6 +547,7 @@
   .flow-choice button { border: 0; background: transparent; font-size: 13px; }
   .flow-choice button[aria-pressed=true] { background: #d8e8f5; color: #0b1521; }
   .legend { left: 10px; bottom: 10px; width: min(440px, calc(100% - 20px)); padding: 10px 12px; border-radius: 12px; font-size: 11px; }
+  .legend .more { display: none; position: absolute; top: 2px; right: 6px; min-height: 28px; padding: 4px 8px; font-size: 11px; }
   .legend .scale { display: flex; flex-wrap: wrap; margin-top: 5px; }
   .legend .scale span { flex: 1; min-width: 52px; text-align: center; }
   .legend .scale i { display: block; height: 10px; margin-bottom: 3px; }
@@ -591,8 +599,13 @@
     .flow-choice { left: 8px; top: 56px; }
     .link-card { top: 108px; }
     .legend { padding: 8px 10px; bottom: 44px; }
+    .legend .more { display: block; }
+    .legend .scale { flex-wrap: nowrap; }
+    .legend .scale span { min-width: 0; font-size: 10px; }
+    .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
     .map-stage :global(.map-reference) { display: none; }
     .with-panel .legend, .with-panel .flow-choice { display: none; }
     .zone-panel { left: 0; right: 0; bottom: 0; top: 40%; width: auto; max-width: none; border-radius: 18px 18px 0 0; }
   }
+  @media (max-width: 340px) { .live .brand h1 { font-size: 13px; letter-spacing: 0; } .live .topbar, .live .top-meta { gap: 5px; } .theme-choice { font-size: 12px; padding: 4px 6px; } }
 </style>

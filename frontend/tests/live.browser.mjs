@@ -269,11 +269,26 @@ try {
   await theme('light');
   await until(`getComputedStyle(document.querySelector('.legend')).backgroundColor!==${JSON.stringify(dark)}`);
 
+  await screen(320, 568, true);
+  await open(); await shows('SE4', 84);
+  assert.equal(await evaluate('document.documentElement.scrollWidth>document.documentElement.clientWidth'), false, 'the header fits the smallest phone');
   await screen(390, 844, true);
   for (const path of ['/', '/?zone=SE4', '/?view=area', '/?view=links', '/?view=history']) {
     await open(path); await until(`document.querySelector('.zone-marker, .live-table')!==null`);
-    assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false, `${path} fits a phone`);
+    assert.equal(await evaluate('document.documentElement.scrollWidth>document.documentElement.clientWidth'), false, `${path} fits a phone`);
   }
+  // The south of Sweden is not under the legend, which opens on request.
+  // A failed read is told without opening it.
+  await screen(360, 640, true);
+  answers = { ...normal, '/api/v1/live/europe': query => ({ body: { ...europe(query.get('zone')), progress: { keyed: true, read: 9, failed: 3, total: 9 } } }) };
+  await open(); await shows('SE4', 84);
+  await until(`[...document.querySelectorAll('.legend p')].some(p=>p.textContent.startsWith('3 series')&&p.getClientRects().length===1)`);
+  const covers = () => evaluate(`(()=>{const a=document.querySelector('.legend').getBoundingClientRect(),b=document.querySelector('.zone-marker[data-zone=SE4]').getBoundingClientRect();return a.top<b.bottom;})()`);
+  await until(`document.querySelector('.legend .keys').getClientRects().length===0`);
+  assert.equal(await covers(), false, 'SE4 is above the legend');
+  assert.ok(await evaluate(`document.querySelector('.topbar').getBoundingClientRect().height`) <= 56, 'the header is one row');
+  await evaluate(`document.querySelector('.legend .more').click()`);
+  await until(`document.querySelector('.legend .keys').getClientRects().length===1`);
 
   // Where the server does not offer it, the live view is neither shown nor read.
   answers = { '/api/v1/live/se/available': () => ({ status: 404 }) };
