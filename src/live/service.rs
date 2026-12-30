@@ -29,7 +29,10 @@ const SVK_RESOURCE: &str = "4aa94b88-9f42-4f0a-a6a8-8e47aadc782a";
 /// GET one fixed HTTPS URL. Injected so tests never touch the network.
 pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
-fn network(grid_key: Option<Confidential<String>>) -> Result<Fetch, reqwest::Error> {
+fn network(
+    grid_key: Option<Confidential<String>>,
+    fingrid_key: Option<Confidential<String>>,
+) -> Result<Fetch, reqwest::Error> {
     let client = Client::builder()
         .https_only(true)
         .redirect(Policy::none())
@@ -37,11 +40,15 @@ fn network(grid_key: Option<Confidential<String>>) -> Result<Fetch, reqwest::Err
         .user_agent("control-room")
         .build()?;
     let key = grid_key.map(Arc::new);
+    let fingrid_key = fingrid_key.map(Arc::new);
     Ok(Arc::new(move |url: Url| {
         let mut request = client.get(url.clone());
-        // The key goes to its own origin only.
+        // Each key goes to its own origin only.
         if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), key.as_ref()) {
             request = request.header("X-API-Key", key.expose_to_transport());
+        }
+        if let (Some("data.fingrid.fi"), Some(key)) = (url.host_str(), fingrid_key.as_ref()) {
+            request = request.header("x-api-key", key.expose_to_transport());
         }
         Box::pin(async move {
             let mut response = request.send().await.ok()?;
@@ -108,12 +115,14 @@ struct Cache {
     price: [Slot<Price>; 4],
     load: [Slot<Vec<Point>>; 4],
     flow: Slot<Flows>,
+    fingrid: Slot<Flows>,
     capacity: Slot<Capacity>,
     monthly: Slot<Monthly>,
 }
 
 pub struct Service {
     fetch: Fetch,
+    fingrid: bool,
     cache: Mutex<Cache>,
 }
 
@@ -165,11 +174,23 @@ impl Service {
     pub fn new(fetch: Fetch) -> Self {
         Self {
             fetch,
+            fingrid: false,
             cache: Mutex::default(),
         }
     }
-    pub fn over_network(grid_key: Option<Confidential<String>>) -> Result<Self, reqwest::Error> {
-        Ok(Self::new(network(grid_key)?))
+    /// Also read Fingrid. `fetch` must then authenticate to data.fingrid.fi.
+    pub fn with_fingrid(mut self) -> Self {
+        self.fingrid = true;
+        self
+    }
+    pub fn over_network(
+        grid_key: Option<Confidential<String>>,
+        fingrid_key: Option<Confidential<String>>,
+    ) -> Result<Self, reqwest::Error> {
+        let fingrid = fingrid_key.is_some();
+        let mut service = Self::new(network(grid_key, fingrid_key)?);
+        service.fingrid = fingrid;
+        Ok(service)
     }
 
     async fn grid(&self, series: &str, zone: &str, name: &str, unit: &str) -> Option<Vec<Point>> {
@@ -244,6 +265,28 @@ impl Service {
         parse::svk(&body).ok().filter(|f| !f.is_empty())
     }
 
+    /// Measured flows on the Finnish borders, much fresher than the Svk page.
+    /// One request per refresh stays far inside Fingrid's per-key limits.
+    async fn fingrid_flows(&self) -> Option<Flows> {
+        if !self.fingrid {
+            return None;
+        }
+        allowed("fingrid", "physical-flow")?;
+        let now = Utc::now();
+        let body = (self.fetch)(url(
+            "https://data.fingrid.fi/api/data",
+            &[
+                ("datasets", "60,61"),
+                ("startTime", &iso(now - Duration::hours(12))),
+                ("endTime", &iso(now)),
+                ("format", "json"),
+                ("pageSize", "200"),
+            ],
+        ))
+        .await?;
+        parse::fingrid(&body).ok().filter(|f| !f.is_empty())
+    }
+
     async fn capacity(&self) -> Option<Capacity> {
         allowed("jao", "nordic-max-exchange")?;
         // The publication tool accepts at most two days. Reach back far enough
@@ -281,10 +324,11 @@ impl Service {
         if cache.refreshed.is_some_and(|at| at.elapsed() < TTL) {
             return;
         }
-        let (price, load, flow, capacity, monthly) = tokio::join!(
+        let (price, load, flow, fingrid, capacity, monthly) = tokio::join!(
             join_all(ZONES.iter().map(|z| self.price(z))),
             join_all(ZONES.iter().map(|z| self.grid("total-load", z, LOAD, "MW"))),
             self.flows(),
+            self.fingrid_flows(),
             self.capacity(),
             self.monthly(),
         );
@@ -296,6 +340,7 @@ impl Service {
             slot.put(result, now);
         }
         cache.flow.put(flow, now);
+        cache.fingrid.put(fingrid, now);
         cache.capacity.put(capacity, now);
         cache.monthly.put(monthly, now);
         cache.refreshed = Some(Instant::now());
@@ -311,7 +356,7 @@ impl Service {
                 ..Cache::default()
             };
         }
-        view(&cache, Utc::now())
+        view(&cache, self.fingrid, Utc::now())
     }
 }
 
@@ -343,6 +388,7 @@ struct BorderView {
     /// Separately published virtual border (SouthWest Link).
     link: Option<&'static str>,
     flow: Option<Flow>,
+    flow_source: Option<&'static str>,
     capacity_now: Option<Maximum>,
     capacity_at_flow: Option<Maximum>,
 }
@@ -359,6 +405,8 @@ struct Snapshot {
     generated_at: DateTime<Utc>,
     zones: Vec<ZoneView>,
     flow_status: &'static str,
+    /// Absent when no Fingrid key is configured.
+    fingrid_status: Option<&'static str>,
     capacity_status: &'static str,
     borders: Vec<BorderView>,
     monthly_status: &'static str,
@@ -381,7 +429,7 @@ fn maximum(capacity: Option<&Capacity>, at: DateTime<Utc>, a: &str, b: &str) -> 
     })
 }
 
-fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
+fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
     let mut used: Vec<(&str, &str)> = Vec::new();
     let zones = ZONES
         .iter()
@@ -412,25 +460,28 @@ fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
             }
         })
         .collect();
-    if cache.flow.data.is_some() {
-        used.push(("svk", "physical-flow"));
-    }
     if cache.capacity.data.is_some() {
         used.push(("jao", "nordic-max-exchange"));
     }
     let capacity = cache.capacity.data.as_ref();
     let mut borders = Vec::new();
     for (a, b) in BORDERS {
-        let flow = cache
-            .flow
-            .data
-            .as_ref()
-            .and_then(|f| f.get(&(a, b)).copied());
+        // The newer measurement wins; the two publishers are never mixed.
+        let read = |slot: &Slot<Flows>| slot.data.as_ref().and_then(|f| f.get(&(a, b)).copied());
+        let (flow, flow_source) = match (read(&cache.flow), read(&cache.fingrid)) {
+            (svk, Some(fi)) if svk.is_none_or(|svk| svk.at <= fi.at) => (Some(fi), Some("fingrid")),
+            (Some(svk), _) => (Some(svk), Some("svk")),
+            _ => (None, None),
+        };
+        if let Some(source) = flow_source {
+            used.push((source, "physical-flow"));
+        }
         borders.push(BorderView {
             a,
             b,
             link: None,
             flow,
+            flow_source,
             capacity_now: maximum(capacity, now, a, b),
             capacity_at_flow: flow.and_then(|f| maximum(capacity, f.at, a, b)),
         });
@@ -440,6 +491,7 @@ fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
                 b,
                 link: Some("SouthWest Link"),
                 flow: None,
+                flow_source: None,
                 capacity_now: maximum(capacity, now, "SE3SWL", "SE4").map(|mut m| {
                     m.b_to_a = maximum(capacity, now, "SE4", "SE3SWL").and_then(|r| r.a_to_b);
                     m
@@ -461,6 +513,7 @@ fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
                     "rebase-entsoe" => "rebase-entsoe",
                     "elprisetjustnu" => "elprisetjustnu",
                     "svk" => "svk",
+                    "fingrid" => "fingrid",
                     "scb" => "scb",
                     _ => "jao",
                 },
@@ -476,6 +529,7 @@ fn view(cache: &Cache, now: DateTime<Utc>) -> Snapshot {
         generated_at: now,
         zones,
         flow_status: cache.flow.status(),
+        fingrid_status: fingrid.then(|| cache.fingrid.status()),
         capacity_status: cache.capacity.status(),
         borders,
         monthly_status: cache.monthly.status(),
@@ -610,6 +664,44 @@ mod tests {
         })));
         get(&once, "localhost").await;
         assert_eq!(after_two, fresh.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn fingrid_is_only_read_with_a_key_and_the_newer_flow_wins() {
+        let fetch: Fetch = Arc::new(|url: Url| {
+            let body = match url.host_str() {
+                Some("data.svk.se") => Some(json!({"success":true,"result":{"records":[
+                    {"from_bidding_zone":"SE1","to_bidding_zone":"FI","start_time_utc":"2025-01-01T00:00:00","power_unit":"MW","power":1.0},
+                    {"from_bidding_zone":"SE3","to_bidding_zone":"FI","start_time_utc":"2025-01-01T01:00:00","power_unit":"MW","power":2.0},
+                ]}})),
+                Some("data.fingrid.fi") => Some(json!({"data":[
+                    {"datasetId":60,"startTime":"2025-01-01T00:30:00.000Z","value":-30.0},
+                    {"datasetId":61,"startTime":"2025-01-01T00:30:00.000Z","value":-40.0},
+                ]})),
+                _ => None,
+            };
+            Box::pin(async move { body.map(|b| serde_json::to_vec(&b).unwrap()) })
+        });
+        let without = router(Service::new(fetch.clone()));
+        let (_, body) = get(&without, "localhost").await;
+        assert!(body["fingrid_status"].is_null());
+
+        let with = router(Service::new(fetch).with_fingrid());
+        let (_, body) = get(&with, "localhost").await;
+        assert_eq!(body["fingrid_status"], "ok");
+        let border = |b: &str| {
+            body["borders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["b"] == "FI" && x["a"] == b)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(border("SE1")["flow_source"], "fingrid");
+        assert_eq!(border("SE1")["flow"]["mw"], 30.0);
+        assert_eq!(border("SE3")["flow_source"], "svk");
+        assert_eq!(border("SE3")["flow"]["mw"], 2.0);
     }
 
     #[tokio::test]

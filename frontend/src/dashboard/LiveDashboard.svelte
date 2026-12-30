@@ -69,11 +69,11 @@
     {/if}
     <section class="panel" aria-labelledby="borders-title">
       <h2 id="borders-title">Flows and transfer capacity</h2>
-      <p class="notice">{note(snapshot.flow_status) && `Flows: ${note(snapshot.flow_status)}`} {note(snapshot.capacity_status) && `Capacity: ${note(snapshot.capacity_status)}`}</p>
+      <p class="notice">{note(snapshot.flow_status) && `Flows: ${note(snapshot.flow_status)}`} {snapshot.fingrid_status && note(snapshot.fingrid_status) ? `Fingrid: ${note(snapshot.fingrid_status)}` : ''} {note(snapshot.capacity_status) && `Capacity: ${note(snapshot.capacity_status)}`}</p>
       <div class="table-scroll"><table class="live-table"><thead><tr><th>Connection</th><th>Latest flow<small>MW and direction</small></th><th>Maximum then<small>MW, same direction</small></th><th>Maximum now<small>MW → / ←</small></th></tr></thead>
         <tbody>{#each snapshot.borders as border (border.a + border.b + (border.link ?? ''))}
           <tr><th scope="row">{border.a} – {border.b}{#if border.link}<small>{border.link}</small>{/if}</th>
-            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
+            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
             <td>{rounded(maximumInFlowDirection(border))}</td>
             <td>{rounded(border.capacity_now?.a_to_b)} / {rounded(border.capacity_now?.b_to_a)}</td></tr>
         {/each}</tbody></table></div>

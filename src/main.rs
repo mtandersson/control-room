@@ -69,7 +69,8 @@ fn private_live(mode: &ReadMode) -> Result<Option<live::Service>, Box<dyn std::e
         return Err("private live mode cannot be combined with public history".into());
     }
     let key = Confidential::from_env(live::GRID_KEY).ok();
-    Ok(Some(live::Service::over_network(key)?))
+    let fingrid = Confidential::from_env(live::FINGRID_KEY).ok();
+    Ok(Some(live::Service::over_network(key, fingrid)?))
 }
 
 enum CollectionJob {

@@ -165,6 +165,42 @@ pub fn svk(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>,
     Ok(latest)
 }
 
+/// Fingrid's measured 15-minute transmission series: dataset 60 is FI–SE1 and
+/// 61 is FI–SE3. Fingrid signs positive from Finland, the reverse of
+/// [`BORDERS`], so the sign is flipped. Latest value per border.
+pub fn fingrid(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>, Invalid> {
+    #[derive(Deserialize)]
+    struct Page {
+        data: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "datasetId")]
+        dataset: u32,
+        #[serde(rename = "startTime")]
+        start: DateTime<Utc>,
+        value: Option<f64>,
+    }
+    let page: Page = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
+    let mut latest: BTreeMap<(&str, &str), Flow> = BTreeMap::new();
+    for row in page.data {
+        let border = match row.dataset {
+            60 => ("SE1", "FI"),
+            61 => ("SE3", "FI"),
+            _ => return Err(Invalid),
+        };
+        let Some(value) = row.value else { continue };
+        let flow = Flow {
+            at: row.start,
+            mw: finite(-value)?,
+        };
+        if latest.get(&border).is_none_or(|old| old.at < flow.at) {
+            latest.insert(border, flow);
+        }
+    }
+    Ok(latest)
+}
+
 /// JAO Nordic maximum bilateral exchange rows, keyed by interval start. Column
 /// `border_A_B` is the maximum from A to B.
 pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>>, Invalid> {
@@ -322,6 +358,27 @@ mod tests {
         assert_eq!(flows[&("SE4", "DE")].mw, -5.0);
         assert!(!flows.contains_key(&("SE1", "SE2")));
         assert_eq!(flows.len(), 2);
+    }
+
+    #[test]
+    fn fingrid_flips_sign_and_keeps_latest() {
+        let row =
+            |id: u32, at: &str, value: Value| json!({"datasetId":id,"startTime":at,"value":value});
+        let flows = fingrid(&bytes(json!({"data":[
+            row(60,"2025-01-01T00:15:00.000Z",json!(-20.0)),
+            row(60,"2025-01-01T00:00:00.000Z",json!(-10.0)),
+            row(61,"2025-01-01T00:00:00.000Z",json!(5.0)),
+            row(61,"2025-01-01T00:15:00.000Z",Value::Null),
+        ]})))
+        .unwrap();
+        assert_eq!(flows[&("SE1", "FI")].mw, 20.0);
+        assert_eq!(flows[&("SE3", "FI")].mw, -5.0);
+        assert_eq!(
+            fingrid(&bytes(
+                json!({"data":[row(24,"2025-01-01T00:00:00Z",json!(1.0))]})
+            )),
+            Err(Invalid)
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
 export type LivePoint = { start: string; end: string; value: number };
 export type LiveSeries = { status: 'ok'|'stale'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
-export type LiveBorder = { a: string; b: string; link: string|null; flow: { at: string; mw: number }|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
+export type LiveBorder = { a: string; b: string; link: string|null; flow: { at: string; mw: number }|null; flow_source: string|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type LiveSnapshot = {
   mode: 'private-live'; generated_at: string;
   zones: { id: string; price: LiveSeries; load: LiveSeries }[];
-  flow_status: LiveSeries['status']; capacity_status: LiveSeries['status'];
+  flow_status: LiveSeries['status']; fingrid_status: LiveSeries['status']|null; capacity_status: LiveSeries['status'];
   borders: LiveBorder[];
   monthly_status: LiveSeries['status'];
   monthly_use: { months: string[]; gwh: (number|null)[][] }|null;

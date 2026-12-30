@@ -27,12 +27,21 @@ address is refused. There is no authentication, so keep the port on loopback.
 | Day-ahead price | Rebase Grid API (ENTSO-E); elprisetjustnu.se if that fails | Not licensed for republication |
 | Consumption | Rebase Grid API (ENTSO-E actual total load) | Newest quarters may be revised |
 | Physical flow | Svenska kraftnät datastore | CC BY 4.0; delayed by some hours |
+| Physical flow FI–SE1, FI–SE3 | Fingrid datasets 60 and 61 (optional, needs key) | CC BY 4.0; 15-minute values, shown instead of Svenska kraftnät when newer |
 | Monthly consumption | Statistics Sweden (SCB), TAB78 | CC0; about two months behind |
 | Maximum exchange | JAO Nordic publication tool | Flow-based: per connection, not simultaneous, not additive |
 
 No key is required. `CONTROL_ROOM_REBASE_GRID_KEY` optionally sends a free Grid
 API key, to `grid.rebase.energy` only. A Rebase *platform* key is a different
 credential and is rejected by the Grid API.
+
+`FINGRID` holds a free [data.fingrid.fi](https://data.fingrid.fi/en/instructions)
+API key and is sent to `data.fingrid.fi` only. Without it Fingrid is not
+contacted. One request per refresh stays well within the limit of 10,000 per day
+and one every two seconds. In a container, pass it through with `-e FINGRID`.
+
+Fingrid's day-ahead capacity datasets (24–27, 142–145) stopped updating in
+October 2024 and are not used; capacity comes from JAO.
 
 ## Behaviour and limits
 
