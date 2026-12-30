@@ -11,7 +11,7 @@ use std::{ffi::OsString, net::SocketAddr};
 pub const OPT_IN: &str = "CONTROL_ROOM_ENABLE_PRIVATE_LIVE";
 pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
 /// Optional Rebase Grid API key. Without it the open tier is enough.
-pub const GRID_KEY: &str = "CONTROL_ROOM_REBASE_GRID_KEY";
+pub const GRID_KEY: &str = "REBASE_GRID";
 /// Optional Fingrid open data API key. Without it Fingrid is not contacted.
 pub const FINGRID_KEY: &str = "FINGRID";
 
