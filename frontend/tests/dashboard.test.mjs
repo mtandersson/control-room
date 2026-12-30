@@ -303,3 +303,26 @@ test('zoom-dependent OMT settlement and road labels use bounded visible source f
  assert.deepEqual(roadLabels([road,road],12).map(p=>[p.kind,p.name,p.longitude,p.latitude]),[['road','Invented street',13,56]]);
  assert.deepEqual(roadLabels([{...road,properties:{name:'bad\u202e'}}],12),[]);
 });
+
+test('live map joins zone prices and signed multi-provider flows without synthetic values', async () => {
+  const {liveMap,liveZone} = await import('../src/dashboard/live-model.ts');
+  const start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z';
+  const anchors=['SE_1','FI','DK_1','SE3','DE_LU'].map(id=>({id,label:id,price:reading(999)}));
+  const price={source:'rebase-entsoe',status:'ok',points:[{start,end,value:0}],fallback_starts:[start]};
+  const snapshot={zones:[{id:'SE1',price}],borders:[
+    {a:'SE1',b:'FI',flow_source:'fingrid',flow:{at:start,mw:-12}},
+    {a:'SE3',b:'DK1',flow_source:'energinet',flow:{at:start,mw:0}},
+    {a:'SE3',b:'SE4',link:'SouthWest Link',flow:null}
+  ]};
+  const map=liveMap(anchors,snapshot,Date.parse(start));
+  assert.equal(map.zones[0].price.value,0);
+  assert.equal(map.zones[0].price.source,'elprisetjustnu');
+  assert.equal(map.zones[1].price,undefined);
+  assert.equal(liveMap(anchors,snapshot,Date.parse(end)).zones[0].price,undefined);
+  assert.equal(liveZone('DE_LU'),'DE');
+  assert.equal(map.borders.length,2);
+  assert.equal(direction(map.borders[0]),'FI → SE1');
+  assert.equal(map.borders[1].b,'DK_1');
+  assert.equal(map.borders[1].flow.value,0);
+  assert.equal(map.borders[1].flow.source,'energinet');
+});

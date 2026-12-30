@@ -1,5 +1,7 @@
+import type { MapSnapshot, Zone } from './model';
+
 export type LivePoint = { start: string; end: string; value: number };
-export type LiveSeries = { status: 'ok'|'stale'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
+export type LiveSeries = { fallback_starts?: string[]; status: 'ok'|'stale'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
 export type LiveBorder = { a: string; b: string; link: string|null; flow: { at: string; mw: number }|null; flow_source: string|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type LiveSnapshot = {
@@ -40,4 +42,39 @@ export function suspectLatest(load: LiveSeries): boolean {
 export function maximumInFlowDirection(border: LiveBorder): number | null {
   if (!border.flow || !border.capacity_at_flow) return null;
   return border.flow.mw >= 0 ? border.capacity_at_flow.a_to_b : border.capacity_at_flow.b_to_a;
+}
+
+export type ZoneAnchor = Pick<Zone, 'id' | 'label' | 'longitude' | 'latitude'>;
+
+// Geometry IDs predate the private feed. Only SE3, SE4 and DK2 already match.
+const mapIds: Record<string, string> = {
+  SE1: 'SE_1', SE2: 'SE_2', NO1: 'NO_1', NO3: 'NO_3', NO4: 'NO_4',
+  DK1: 'DK_1', DE: 'DE_LU'
+};
+export const geometryZone = (id: string) => mapIds[id] ?? id;
+export const liveZone = (id: string) =>
+  Object.keys(mapIds).find(key => mapIds[key] === id) ?? id;
+
+export function priceSource(series: LiveSeries, start: string) {
+  return series.fallback_starts?.includes(start) ? 'elprisetjustnu' : series.source;
+}
+
+export function liveMap(anchors: ZoneAnchor[], snapshot: LiveSnapshot | null, now: number): MapSnapshot {
+  const zones = anchors.map(({ id, label, longitude, latitude }) => {
+    const zone = snapshot?.zones.find(z => geometryZone(z.id) === id);
+    const point = zone && at(zone.price, now);
+    const price = point && zone ? {
+      ...point, unit: 'EUR/MWh', source: priceSource(zone.price, point.start) ?? '', quality: zone.price.status
+    } : undefined;
+    return { id, label, longitude, latitude, price };
+  });
+  const borders = (snapshot?.borders ?? []).filter(b => !b.link).map(b => ({
+    id: b.a + '-' + b.b, a: geometryZone(b.a), b: geometryZone(b.b),
+    canonicalA: b.a, canonicalB: b.b,
+    flow: {
+      value: b.flow?.mw ?? null, unit: 'MW', start: b.flow?.at ?? '', end: '',
+      source: b.flow_source ?? '', quality: b.flow ? 'reported' : 'missing'
+    }
+  }));
+  return { zones, borders };
 }

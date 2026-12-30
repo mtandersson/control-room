@@ -140,16 +140,9 @@
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div>
     <div class="top-meta">{#if historyAvailable}<button type="button" onclick={openHistory}>Historical observations</button>{/if}<span class="demo-chip">DEMO · SYNTHETIC DATA</span><span class="mode-chip"><span class={["status-dot", isLatest && "live"]}></span>{isLatest ? 'Latest demo' : 'Historical replay'}</span></div>
   </header>
-  <div class="intro"><div><p class="eyebrow">EUROPEAN MARKET OVERVIEW</p><h2>Energy in motion<span>.</span></h2><p>Explore wholesale prices and physical exchanges across bidding zones. All readings here are synthetic, not actual market data.</p></div><div class="time-card"><small>Selected delivery period · CET/CEST</small><strong>{formatDay(at)}</strong><span>{formatClockRange(at,iso(timestamp + QUARTER))}</span></div></div>
-  <div class="metrics" aria-label="Selected zone overview">
-    <article><span>ZONE · {zone}</span><strong>{current?.label ?? selectedGeometry?.label ?? zone}</strong><small>{selectablePrice ? "Synthetic comparison" : "No demo price"}</small></article>
-    <article><span>DAY-AHEAD CLEARING PRICE</span><strong class="price">{hasMatchingSnapshot ? formatValue(current?.price.value) : '—'} <small>€/MWh</small></strong><small>{loading ? 'Loading interval' : current?.price.quality === 'missing' || !current ? 'Not available' : 'Synthetic wholesale price'}</small></article>
-    <article><span>PHYSICAL BORDER SERIES</span><strong>{borders.filter(b => b.flow.value != null).length}<small> / {borders.length}</small></strong><small>Available adjacent demo series</small></article>
-    <article><span>GENERATION / LOAD</span><strong>—</strong><small>Not available in pilot</small></article>
-  </div>
   <div class="panels">
     <section class="panel main-panel" aria-labelledby="map-title">
-      <div class="section-header"><div><p class="eyebrow">01 / GEOGRAPHY</p><h2 id="map-title">Bidding-zone map</h2></div><div class="toggle-list"><label><input type="checkbox" bind:checked={showPrice}> Prices</label><label><input type="checkbox" bind:checked={showFlow}> Physical flows</label></div></div>
+      <div class="section-header"><div><h2 id="map-title">European bidding zones</h2><p class="notice">{formatDay(at)} · {formatClockRange(at,iso(timestamp + QUARTER))} CET/CEST</p></div><div class="toggle-list"><label><input type="checkbox" bind:checked={showPrice}> Prices</label><label><input type="checkbox" bind:checked={showFlow}> Physical flows</label></div></div>
       <EnergyMap snapshot={snapshotForSelection} selected={zone} initialRegion="europe" onSelect={selectZone} onSelectBorder={selectBorder} selectedSeries={borderId??undefined} {showPrice} {showFlow} />
       <div class="map-legend" aria-label="Map legend">
         <div><strong>PRICE · EUR/MWh</strong><div class="key-items"><span><i style="background:#5479d5"></i>&lt; 0</span><span><i style="background:#296b83"></i>0–25</span><span><i style="background:#2b918f"></i>&gt;25–75</span><span><i style="background:#a18c4b"></i>&gt;75–150</span><span><i style="background:#bc6848"></i>&gt;150</span><span><i style="background:#233240"></i>No data</span></div></div>
@@ -183,6 +176,12 @@
       <p class="notice">One signed net-flow observation per zone pair. Boundary and gap indicators are schematic; they do not represent individual power lines.</p>
       <hr><p class="eyebrow">05 / PROVENANCE</p><h2>Data status</h2><p class="notice">Source: synthetic demo. All observations are generated examples. No live market source, API credentials or forecast model are in use.</p>
     </aside>
+  </div>
+  <div class="metrics" aria-label="Selected zone overview">
+    <article><span>ZONE · {zone}</span><strong>{current?.label ?? selectedGeometry?.label ?? zone}</strong><small>{selectablePrice ? "Synthetic comparison" : "No demo price"}</small></article>
+    <article><span>DAY-AHEAD CLEARING PRICE</span><strong class="price">{hasMatchingSnapshot ? formatValue(current?.price.value) : '—'} <small>€/MWh</small></strong><small>{loading ? 'Loading interval' : current?.price.quality === 'missing' || !current ? 'Not available' : 'Synthetic wholesale price'}</small></article>
+    <article><span>PHYSICAL BORDER SERIES</span><strong>{borders.filter(b => b.flow.value != null).length}<small> / {borders.length}</small></strong><small>Available adjacent demo series</small></article>
+    <article><span>GENERATION / LOAD</span><strong>—</strong><small>Not available in pilot</small></article>
   </div>
   <section class="panel zones-panel" aria-labelledby="zones-title"><div class="section-header"><div><p class="eyebrow">06 / DATA TABLE</p><h2 id="zones-title">European bidding zones</h2></div><label class="sort">Sort <select bind:value={sortKey} aria-label="Sort zone table"><option value="name">Zone</option><option value="value">Price high to low</option></select></label></div>
     <div class="table-scroll"><table><thead><tr><th>Zone</th><th>Price (EUR/MWh)</th><th>Delivery / quality</th></tr></thead><tbody>{#each listedZones as z (z.id)}<tr><th scope="row"><button type="button" class="plain-link" aria-pressed={z.id === zone} onclick={() => selectZone(z.id)}>{z.id} · {z.label}</button></th><td>{formatValue(z.price.value)}</td><td>{period(z.price)} · {z.price.value === null ? 'Missing' : 'Synthetic'}</td></tr>{:else}<tr><td colspan="3">No zone data for this interval.</td></tr>{/each}</tbody></table></div>
