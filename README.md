@@ -12,7 +12,7 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 - Run a single Rust executable in a single Docker container, with embedded SQLite and bundled web assets. No separate database server, worker or cron service.
 - Use accessible HTML controls and charts alongside an interactive geographic map.
 
-**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 102 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
+**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 102 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `collect` or `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
 
 ## Preview
 
@@ -100,7 +100,41 @@ Alternatively, use `CONTROL_ROOM_ENABLE_NESO_NAMED_LINK_HISTORY=1` with the same
 
 See [persisted history](docs/persisted-history.md) for precise request limits, configuration and security constraints. Invalid or incomplete configuration fails closed; ordinary demo mode requires no history settings.
 
-### Optional in-process Nordic collection (operator only)
+### Optional no-key collection and retained history (operator only)
+
+`collect all` starts the reviewed anonymous Svenska kraftnät, Energinet and
+rolling NESO physical-flow jobs **inside the web process** and makes only the
+currently authorized retained catalog available to the separate observations
+view. It requires no API key or separate cron/worker. Use `collect nordic`
+or `collect neso` to select just one group. Explicit collection never makes
+the synthetic dashboard into a real feed.
+
+```sh
+umask 077
+mkdir -m 700 -p "$HOME/.local/share/control-room"
+cargo run --locked -- collect all "$HOME/.local/share/control-room/flow-history.sqlite"
+```
+
+Open <http://127.0.0.1:8080/> and choose **Historical observations** to see
+eligible retained readings. Initial imports may take time, and freshness is
+source-specific; see delivery time, quality, receipt time and expected delay.
+The Nordic catalog includes the two reviewed Svk borders and the Energinet
+DK2–SE4 measurement as a separate feed. The NESO rolling product covers four
+individually measured GB-end links; imported archive values remain independently
+readable but the archive is not automatically fetched. No licensed prices,
+pair-total derivations or further sources are enabled. All actual data routes
+are anonymous HTTP, not an authenticated view; bind or expose only to the
+intended audience. Keep the SQLite database private.
+
+Use one private absolute database path, omit the separate historical read
+environment flags in this mode, and do not start a second writer. Previously
+successful scheduled cursors resume, not jump to the present. An overdue
+cursor, expired rights or failed source can stop that collector without
+fabricating values or hiding retained observations; inspect the safe diagnostics.
+See [bounded collection](docs/scheduler.md#standard-no-key-collection) and
+[container persistence](docs/container-persistence.md) before enabling.
+
+### Optional explicit-window Nordic collection (operator only)
 
 The `scheduled-flow` subcommand explicitly selects one or more reviewed pilot
 sources and a local database, starts bounded ingestion jobs in the same process
