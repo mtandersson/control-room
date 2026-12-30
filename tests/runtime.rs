@@ -674,3 +674,110 @@ async fn explicit_read_catalogs_remain_separate_or_union_only_with_both_flags() 
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
+
+#[tokio::test]
+async fn collection_modes_share_only_selected_currently_authorized_history() {
+    use control_room::{
+        basemap::Basemap,
+        history,
+        rights::{Operation, RightsKey, Viewer, series_scope},
+        runtime::CollectionMode,
+        sources::{neso::Dataset, neso_pilot::NesoPilot, pilot::Pilot},
+    };
+    use std::collections::BTreeSet;
+
+    let d = tempdir().unwrap();
+    let all = history::pilot_flow_catalog()
+        .into_iter()
+        .chain(history::neso_named_link_catalog())
+        .collect::<Vec<_>>();
+    for mode in [
+        CollectionMode::Nordic,
+        CollectionMode::Neso,
+        CollectionMode::All,
+    ] {
+        let reg = mode.registry().unwrap();
+        let rights = |key: &control_room::domain::SeriesKey, operation| {
+            let scope = series_scope(key);
+            reg.authorize(
+                RightsKey {
+                    provider: key.provider.as_str(),
+                    series: key.upstream_series.as_str(),
+                    scope: &scope,
+                },
+                &Viewer::anonymous(),
+                operation,
+                |_| (),
+            )
+            .is_ok()
+        };
+        let expected = all
+            .iter()
+            .filter(|s| rights(&s.key, Operation::ReadApi))
+            .map(|s| s.id.as_str())
+            .collect::<BTreeSet<_>>();
+        for pilot in Pilot::ALL {
+            let key = pilot.key();
+            assert_eq!(
+                rights(&key, Operation::Ingest),
+                rights(&key, Operation::ReadApi)
+            );
+            if !mode.nordic() {
+                assert!(!rights(&key, Operation::Ingest));
+            }
+        }
+        for pilot in NesoPilot::ALL {
+            let key = pilot.key();
+            if pilot.dataset == Dataset::Archive2026 || !mode.neso() {
+                assert!(!rights(&key, Operation::Ingest));
+            } else {
+                assert_eq!(
+                    rights(&key, Operation::Ingest),
+                    rights(&key, Operation::ReadApi)
+                );
+            }
+        }
+        assert!(
+            all.iter()
+                .all(|s| !rights(&s.key, Operation::DerivativeApi))
+        );
+        let path = d.path().join(format!("{mode:?}.sqlite"));
+        let store = Store::open_with_registry(&path, reg).await.unwrap();
+        let app = Application::from_collection_store_with_basemap(
+            store.clone(),
+            mode,
+            Basemap::unavailable(),
+        )
+        .unwrap();
+        let response = get(&app, "/api/v1/persisted/capabilities").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        let rows = body["series"].as_array().unwrap();
+        let ids = rows
+            .iter()
+            .map(|r| r["series"]["id"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(ids, expected);
+        for row in rows {
+            assert!(row["earliest_start"].is_null());
+            assert!(row["latest_end"].is_null());
+        }
+        for s in all.iter().filter(|s| !expected.contains(s.id.as_str())) {
+            let url = format!(
+                "/api/v1/persisted/series?series_id={}&from=2026-12-01T00:00:00Z&to=2026-12-01T00:30:00Z",
+                s.id.as_str()
+            );
+            assert_eq!(get(&app, &url).await.status(), StatusCode::NOT_FOUND);
+        }
+        let response = get(&app, "/api/v1/snapshot").await;
+        let demo: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(demo["mode"], "demo");
+        drop(store);
+        app.close().await;
+    }
+}
