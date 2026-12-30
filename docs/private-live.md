@@ -253,11 +253,13 @@ faster readings, and can differ from the connections listed above it.
 ## Production per month
 
 History opens with the production mix: stacked bars per year or month, as share
-or TWh, for the selected zone or its country, and a table with the same figures
-that also splits burned fuels where the source does. A year without all twelve
-months is marked, and so is a figure that covers only some of them. Zeros before
-a type's first production are shown as missing, because sources give zero for
-what they did not count yet, such as Swedish wind before 2011.
+or TWh, and a table with the same figures that also splits burned fuels where
+the source does. Its list has every country on the map, and below them the
+bidding zones that have figures of their own (Sweden, Norway and Finland). A
+year without all twelve months is marked, and so is a figure that covers only
+some of them. Zeros before a type's first production are shown as missing,
+because sources give zero for what they did not count yet, such as Swedish wind
+before 2011.
 
 `GET /api/v1/live/mix?zone=SE3` returns energy per type in GWh for every whole
 month the source has, oldest first. It takes a map zone id. `level=zone` is the
