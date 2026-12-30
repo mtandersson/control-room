@@ -217,19 +217,20 @@
     const zoneCandidates:LabelCandidate[]=[];
     for(const zone of byId.values()) {
       if(live && zone.price?.value == null && zone.id !== active) continue;
+      const swedish=/^SE/.test(zone.id);
       const point=currentMap.project([zone.longitude,zone.latitude]);
       const offset=zoneOffset(zone.id);
-      if(live) {
+      if(live && swedish) {
         // Alternate sides of the narrow Swedish zones to keep arrows visible.
         const side = zone.id === 'SE_1' || zone.id === 'SE3' ? 1 : -1;
         const x = point.x + side * 66;
         zoneCandidates.push({id:zone.id, x: x < 56 || x > width-56 ? point.x : x,
-          y:point.y, width:108,height:28,priority:zone.id===active?1e6:1});
+          y:point.y, width:108,height:28,priority:zone.id===active?1e6:5e5});
         continue;
       }
       const bounds=zoneById.get(zone.id)?.bounds;
       const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
-      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-21,width:100,height:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
+      const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-(live?15:21),width:live?108:100,height:live?28:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
       // Prefer the existing representative anchor. If its price tag would
       // obscure an adjacent compact glyph, nudge the tag locally rather than
       // moving the geographic flow. Never force a zone label off the view.
@@ -248,7 +249,7 @@
     if(selectedLink){const link=projected.get(selectedLink.id);
       if(link)reserved=selectLabels([flowLabelCandidate(selectedLink,link,true)],width,height,1);
     }
-    const visibleZones=dense?selectLabels(zoneCandidates,width,height,Math.min(currentMap.getZoom()<4.5?8:18,count),reserved):zoneCandidates;
+    const visibleZones=dense?selectLabels(zoneCandidates,width,height,Math.min(currentMap.getZoom()<4.5?(live?20:8):(live?40:18),count),reserved):zoneCandidates;
     for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone){const point=currentMap.project([zone.longitude,zone.latitude]);
       createZoneMarker(currentMap,zone,active,withPrice,focused,[marker.x-point.x,marker.y+(live?15:21)-point.y]);}}
     if(!withFlow)return;

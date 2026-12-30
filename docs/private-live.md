@@ -1,4 +1,4 @@
-# Private live view (SE1–SE4)
+# Private live views (SE1–SE4 and Europe)
 
 Real values for the person running the instance. Off by default, never public.
 
@@ -59,16 +59,38 @@ and one every two seconds. In a container, pass it through with `-e FINGRID`.
 Fingrid's day-ahead capacity datasets (24–27, 142–145) stopped updating in
 October 2024 and are not used; capacity comes from JAO.
 
+## Europe overview
+
+The private view's map and its second flow table cover Europe: day-ahead prices for 45 bidding zones, physical flows on
+about 100 connections and, where published, their transfer capacity, all from
+the Rebase Grid API (ENTSO-E and JAO data). Private use only.
+
+Capacity is one measure per connection, shown with its name: JAO's flow-based
+maximum exchange (Nordic or Core region) where it exists, otherwise ENTSO-E's
+day-ahead NTC. The two are not comparable, and some connections have neither.
+Great Britain, Türkiye, Ukraine, Moldova, Bosnia and Herzegovina and Cyprus have
+no day-ahead price series in this source. Forward-filled ENTSO-E points are
+shown as reported.
+
+The server reads one series per request and only while the page is open, plus
+ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
+in a couple of minutes. Without it, about 11 a minute, which leaves room for the
+Swedish view within the open tier and takes about half an hour. Prices are read
+again after an hour, flows after half an hour and capacity after six hours.
+Flows and capacity older than 12 hours are not shown. The list of zones and
+connections is fixed in `src/live/europe_catalog.json`.
+
 ## Local cache
 
-The private server keeps a single SQLite snapshot in `data/private-live.sqlite`
+The private server keeps its SQLite file in `data/private-live.sqlite`
 relative to the working directory. The Docker example mounts a named volume
 at `/data` so this file survives container replacement. Set
 `CONTROL_ROOM_LIVE_CACHE` to a dedicated local file to change the location,
 or set `CONTROL_ROOM_LIVE_CACHE=` for memory-only operation. Keep the file
 private. To clear it, stop the server and remove the cache file.
 
-The snapshot contains parsed observations, timestamps and source status.
+The SE1–SE4 view stores one snapshot and the Europe view one row per series.
+The file contains parsed observations, timestamps and source status.
 Credentials and raw responses stay out of SQLite. The server falls back to
 memory if it cannot open the file. The public history API uses separate storage.
 

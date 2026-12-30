@@ -1,10 +1,14 @@
-//! Private SE1–SE4 observations with an optional local SQLite cache.
-//! The default demo never constructs this router or client.
+//! Private real values with an optional local SQLite cache: SE1–SE4 in detail
+//! and an overview of Europe. The default demo never constructs these routers
+//! or their client.
 //! See `docs/private-live.md`.
+mod europe;
 mod parse;
 mod service;
 
-pub use service::{Fetch, Service, router};
+pub use service::{Fetch, Service};
+
+use crate::rights::Confidential;
 
 use std::{ffi::OsString, net::SocketAddr};
 
@@ -23,6 +27,22 @@ pub enum ConfigError {
         "private live mode binds loopback only; set CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 if access is otherwise restricted"
     )]
     Bind,
+}
+
+/// Both views' routes, reading over the network with whichever keys are set.
+pub async fn router(
+    grid_key: Option<Confidential<String>>,
+    fingrid_key: Option<Confidential<String>>,
+) -> Result<axum::Router, reqwest::Error> {
+    let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
+    // One client for both, so that each key still goes to its own origin only.
+    let fetch = service::network(grid_key, fingrid_key)?;
+    let mut se = Service::new(fetch.clone());
+    if fingrid {
+        se = se.with_fingrid();
+    }
+    let europe = europe::Europe::new(fetch, keyed).with_local_cache().await;
+    Ok(service::router(se.with_local_cache().await).merge(europe::router(europe)))
 }
 
 /// Whether the mode is on. `remote` allows a non-loopback bind, for container

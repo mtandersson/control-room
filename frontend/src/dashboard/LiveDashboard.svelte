@@ -2,6 +2,9 @@
   import { onMount } from 'svelte';
   import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
+  import EuropeFlows from './EuropeFlows.svelte';
+  import { withEurope, zoneConnections } from './europe-model';
+  import type { EuropeSnapshot } from './europe-model';
   import { formatInstant, formatValue, getJson } from './model';
   import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
   import type { LiveSeries, LiveSnapshot, ZoneAnchor } from './live-model';
@@ -16,11 +19,21 @@
   let mapError = $state(false);
   let showPrice = $state(true);
   let showFlow = $state(true);
-  let mapData = $derived(liveMap(anchors, snapshot, now));
+  let europe = $state<EuropeSnapshot|null>(null);
+  let europeError = $state('');
+  let refetchEurope = () => {};
+  let mapData = $derived(withEurope(liveMap(anchors, snapshot, now), europe));
+  let zoneLabel = $derived(anchors.find(a => a.id === geometryZone(zone))?.label ?? zone);
+  // Zones outside Sweden are described by the Europe overview.
+  let abroad = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
+  let abroadBorders = $derived(abroad && europe ? zoneConnections(europe, mapData, abroad.id) : []);
+  // Never chart the previous zone's prices while the next ones are on the way.
+  let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'rebase-entsoe', quality: 'reported' })));
   let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
   function selectZone(id: string) {
     zone = liveZone(id);
+    refetchEurope();
     if (window.matchMedia('(max-width: 980px)').matches) {
       document.getElementById('zone-details')?.scrollIntoView({block: 'nearest'});
     }
@@ -36,6 +49,24 @@
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
   onMount(() => {
+    let europeRequest = new AbortController();
+    let europeTimer: ReturnType<typeof setTimeout>;
+    async function pollEurope() {
+      clearTimeout(europeTimer); europeRequest.abort(); europeRequest = new AbortController();
+      const active = europeRequest;
+      try {
+        const result = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: geometryZone(zone) }, active.signal);
+        if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
+        europe = result; europeError = '';
+      } catch (failure) {
+        if (active.signal.aborted) return;
+        europeError = failure instanceof Error ? failure.message : 'Data unavailable.';
+      }
+      // Faster while the server is still filling its cache.
+      europeTimer = setTimeout(pollEurope, europe && europe.progress.read < europe.progress.total ? 5000 : POLL_MS);
+    }
+    refetchEurope = pollEurope;
+    pollEurope();
     const controller = new AbortController();
     getJson<ZoneAnchor[]>('/api/v1/zones', {}, controller.signal)
       .then(result => { anchors = result; })
@@ -54,7 +85,7 @@
       timer = setTimeout(poll, snapshot?.refreshing ? 2000 : POLL_MS);
     }
     poll();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); europeRequest.abort(); clearTimeout(europeTimer); };
   });
 </script>
 
@@ -76,16 +107,37 @@
       <EnergyMap live snapshot={mapData} selected={geometryZone(zone)} initialRegion="europe"
         onSelect={selectZone} {showPrice} {showFlow} />
       {#if mapError}<p class="error">Zone markers unavailable. See the tables below.</p>{/if}
-      <p class="notice">Live prices in €/MWh for SE1–SE4 · Arrows show measured flows in MW. Grey zones have no current price. Zoom in for more labels.</p>
+      <p class="notice">Day-ahead prices in €/MWh · Arrows show measured flows in MW, not cable routes. Grey zones have no current price. Zoom in for more labels.</p>
+      {#if europe && europe.progress.read < europe.progress.total}<p role="status" class="notice">Europe: read {europe.progress.read} of {europe.progress.total} series.{europe.progress.keyed ? '' : ' Without a Rebase Grid key this takes about half an hour; set REBASE_GRID to make it a couple of minutes.'}</p>{/if}
+      {#if europe?.progress.failed}<p class="notice">Europe: {europe.progress.failed} series could not be read and will be retried.</p>{/if}
+      {#if europeError}<p class="error">Europe data: {europeError}</p>{/if}
     </section>
     <aside id="zone-details" class="panel inspector" aria-label="Selected zone details">
       <div class="section-header"><h2>{zone}</h2>
-        <select aria-label="Select bidding zone" value={geometryZone(zone)} onchange={e => zone = liveZone(e.currentTarget.value)}>
+        <select aria-label="Select bidding zone" value={geometryZone(zone)} onchange={e => selectZone(e.currentTarget.value)}>
           {#each anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
         </select>
       </div>
       {#if !snapshot}
         <p class="notice">{error || 'Loading observations…'}</p>
+      {:else if abroad}
+        {#if abroad.price}
+          <div class="chart-head"><div><strong>{formatValue(abroad.price.value)}</strong> €/MWh</div></div>
+          <p class="notice">ENTSO-E via Rebase · {formatInstant(abroad.price.start)}</p>
+        {:else}
+          <p class="notice">{abroad.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
+        {/if}
+        {#if abroadSeries.length}
+          <PriceChart readings={abroadSeries} from={abroadSeries[0].start} to={abroadSeries.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>
+        {/if}
+        <h3>Physical flows · MW</h3>
+        {#each abroadBorders as b (b.a + b.b)}
+          <div class="connection">
+            <span>{b.mw !== null && b.mw < 0 ? b.b + ' → ' + b.a : b.mw ? b.a + ' → ' + b.b : b.a + ' ↔ ' + b.b}</span>
+            <strong>{b.mw !== null ? rounded(Math.abs(b.mw)) : '—'}</strong>
+            {#if b.at}<small>{provider(b.source)} · {formatInstant(b.at)}</small>{/if}
+          </div>
+        {:else}<p class="notice">No connections for this zone.</p>{/each}
       {:else}
         {#if selected && price}
           <div class="chart-head"><div><strong>{formatValue(price.value)}</strong> €/MWh</div></div>
@@ -147,6 +199,7 @@
         {/each}</tbody></table></div>
       <p class="notice">Maximum is JAO's flow-based maximum exchange for one connection on its own. The values cannot all be reached at once and must not be added together.</p>
     </section>
+    {#if europe}<EuropeFlows snapshot={europe} zone={geometryZone(zone)} label={zoneLabel}/>{/if}
     {#if settledDays(snapshot.settlement).length || snapshot.settlement.some(z => z.status !== 'ok')}
       <section class="panel"><h2>Settled consumption per day · GWh</h2>
         {#each snapshot.settlement.filter(z => note(z.status)) as z (z.id)}<p class="notice">{z.id}: {note(z.status)}</p>{/each}
