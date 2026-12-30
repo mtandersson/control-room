@@ -20,7 +20,7 @@
   import type { LabelCandidate } from './marker-layout';
   import { labelCrossesFlow, majorPlaces, roadLabels, MIN_PLACE_ZOOM } from './place-labels';
   import type { ScreenSegment, PlaceLabel } from './place-labels';
-  import { attachLocalBasemap, attachOnlineBasemap, contextCapability, removeBasemap, CONTEXT_SOURCE } from './basemap';
+  import { attachLocalBasemap, attachOnlineBasemap, colourBasemap, contextCapability, removeBasemap, CONTEXT_SOURCE } from './basemap';
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
@@ -47,6 +47,7 @@
     if(onlineChosen&&result!=='online'){
       rememberOnline(localPreference(),false);void selectContext(false,true);return;
     }
+    colourBasemap(currentMap,theme.dark);
     contextStatus=result;
     renderContextLabels(currentMap);
   }
@@ -369,6 +370,7 @@
     currentMap.setPaintProperty('flows-outline','line-color',theme.casing);
     currentMap.setPaintProperty('flows-outline','line-width',['+',['get','width'],3]);
     installArrowImage(currentMap);
+    colourBasemap(currentMap,theme.dark);
   }
   // Select an unambiguous nearby rendered path, not an arbitrary link at
   // shared endpoints or crossings. Markers and table buttons always retain the
