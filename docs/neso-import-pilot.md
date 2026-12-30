@@ -144,10 +144,16 @@ never a complete cross-border total.
 New rolling streams begin two eligible London days back; an existing scheduled
 cursor resumes its exact complete-day boundary. A gap exceeding seven calendar
 days fails closed, without resetting to today or filling omitted periods. The
-maximum request horizon is the most recent London midnight plus a three-hour
-publication allowance (not a guarantee). Each six-hour tick requests one
+maximum request horizon is the latest London settlement midnight whose UTC
+publication date passed 09:00 UTC, allowing half an hour beyond the
+[usual 08:30 UTC resource update](https://www.neso.energy/data-portal/daily-demand-update/demand_data_update).
+This is not a guarantee of available measurements; the
+[dataset explicitly describes approximately ten days' settlement lag](https://www.neso.energy/data-portal/daily-demand-update). Each six-hour tick requests one
 complete local day, 46/48/50 distinct native half-hours; once caught up the
-latest complete day is revisited to detect revisions. A missing or incomplete
+latest complete day is revisited to detect immediate revisions. This minimal
+rolling pilot does not promise re-fetch or final settlement of older days;
+retained preliminary records remain preliminary, and manual bounded imports
+can discover older available corrections. A missing or incomplete
 day never advances the cursor, even when a manual import exists later than it.
 The current rolling retention range and documented exclusion still apply.
 
