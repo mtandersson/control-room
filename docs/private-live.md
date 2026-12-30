@@ -265,7 +265,7 @@ and highest, and whether part of the day is missing. A day is a Central European
 calendar day. Both come from the Rebase Grid API (ENTSO-E). A zone is read when
 asked for, about 400 days in five requests per series the first time and the
 last 40 days after that, at most every six hours; only the daily figures are
-kept in the local cache. Great Britain has no price here.
+kept in the local cache. Great Britain has neither here.
 
 ## Local cache
 

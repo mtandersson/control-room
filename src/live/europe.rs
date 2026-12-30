@@ -375,7 +375,17 @@ fn parse(body: &[u8], spec: &Spec) -> Option<Vec<Value>> {
             }
         }
     }
-    Some(values.into_values().collect())
+    let starts: Vec<_> = values.keys().copied().collect();
+    let steps = super::parse::steps(&starts, step);
+    let timed = values.into_values().zip(steps);
+    Some(
+        timed
+            .map(|(v, step)| Value {
+                end: v.start + step,
+                ..v
+            })
+            .collect(),
+    )
 }
 
 #[derive(Default)]

@@ -413,7 +413,8 @@
       {#if selected}
       <div class="live-charts">
         <section class="panel"><h2>{zone} consumption since yesterday · MW</h2>
-          {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" ink={theme}/>{:else}<p class="notice">No consumption values.</p>{/if}
+          {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" ink={theme}/>
+            <PriceTable name="Consumption" unit="MW" readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} {provider}/>{:else}<p class="notice">No consumption values.</p>{/if}
         </section>
       </div>
     {/if}
