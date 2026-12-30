@@ -1,10 +1,10 @@
 # Bidding-zone geometry
 
-`zones.geojson` is an unmodified snapshot of [Electricity Spot's European electricity bidding zones](https://electricity-spot.com/data/zones.geojson), obtained 29 December 2026.
+`zones.geojson` is a modified version of [Electricity Spot's European electricity bidding zones](https://electricity-spot.com/data/zones.geojson), obtained 29 December 2026 (source SHA-256 `bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896`). Control-Room replaced coasts and national borders with [Natural Earth](https://www.naturalearthdata.com/) 1:10m map subunits (public domain), so neighbouring zones share one line, and simplified the result to 1.5 km. `scripts/make-zones.py` rebuilds it.
 
 - Copyright/credit: Electricity Spot (https://electricity-spot.com), assembled from Natural Earth (public domain).
 - License: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - Source and limitations: https://electricity-spot.com/data#the-boundaries-and-why-they-exist
-- SHA-256: `bd98072500ff0ddc1b50f0ee59842a8ff7d1b3e78a915c364af7b524a2a19896`
+- SHA-256: `046cb5c5df43f4f1164fc94c2fafd28609897fc6f7d1b313fd0416f2a82b69e5`
 
-This geometry is approximate (8 km simplification), not historic zone boundaries, exact grid assets or cable paths. Rendering adds an internal ID mapping and a stylistic overlay, without modifying the source geometry. Geometry rights do not grant rights to electricity prices or measurements. The demonstration uses synthetic readings only.
+The lines between zones inside one country keep the source accuracy of about 8 km. Nothing here is a historic zone boundary, an exact grid asset or a cable path. Rendering adds an internal ID mapping and a stylistic overlay. Geometry rights do not grant rights to electricity prices or measurements. The demonstration uses synthetic readings only.

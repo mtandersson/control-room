@@ -11,7 +11,7 @@ async fn get(uri: &str) -> (StatusCode, Vec<u8>) {
         .await
         .unwrap();
     let status = response.status();
-    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    let body = to_bytes(response.into_body(), 4_000_000).await.unwrap();
     (status, body.to_vec())
 }
 
