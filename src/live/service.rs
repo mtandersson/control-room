@@ -18,10 +18,13 @@ pub(super) mod storage;
 use crate::rights::private_live::can_cache_live;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 /// Minimum spacing between upstream refreshes, also after a failure.
 const TTL: std::time::Duration = std::time::Duration::from_secs(300);
+/// With nothing saved, the first answer waits at most this long for the values
+/// on the map. The page reads again while the rest is on its way.
+const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const ZONES: [&str; 4] = ["SE1", "SE2", "SE3", "SE4"];
 /// Market balance area codes of the same zones.
@@ -138,7 +141,8 @@ impl<T> Slot<T> {
         match (&self.data, self.failed) {
             (Some(_), false) => "ok",
             (Some(_), true) => "stale",
-            (None, _) => "unavailable",
+            (None, true) => "unavailable",
+            (None, false) => "pending",
         }
     }
 }
@@ -216,6 +220,9 @@ pub struct Service {
     fingrid: bool,
     cache: Mutex<Cache>,
     refreshing: Arc<Mutex<()>>,
+    /// Set when every source on the map has answered or failed once, or the
+    /// first request has waited long enough for them.
+    map_read: watch::Sender<bool>,
     database: Option<sqlx::SqlitePool>,
 }
 
@@ -303,6 +310,7 @@ impl Service {
             fingrid: false,
             cache: Mutex::default(),
             refreshing: Arc::default(),
+            map_read: watch::Sender::new(false),
             database: None,
         }
     }
@@ -508,104 +516,112 @@ impl Service {
         parse::scb(&body).ok()
     }
 
-    async fn refresh_history(
+    /// Each source's values are kept as soon as it answers, so that a slow one
+    /// holds up nothing else.
+    async fn keep<T>(
         &self,
-        settlement: &mut [Slot<Vec<Day>>; 4],
-        monthly: &mut Slot<Monthly>,
+        read: impl Future<Output = Option<T>>,
+        slot: impl FnOnce(&mut Cache) -> &mut Slot<T>,
     ) {
-        let zones = settlement
-            .iter_mut()
-            .zip(ZONE_EIC)
-            .map(|(slot, zone)| async move {
-                if !slot.due(Duration::hours(1)) {
-                    return;
-                }
-                let mut days = self.settlement(zone).await;
-                if let Some(new) = &mut days {
-                    // Keep complete days outside the upstream window. New revisions win.
-                    let cutoff =
-                        Utc::now().with_timezone(&Stockholm).date_naive() - Duration::days(90);
-                    let mut by_date = BTreeMap::new();
-                    for day in slot.data.iter().flatten().chain(new.iter()) {
-                        if day.date >= cutoff {
-                            by_date.insert(day.date, *day);
-                        }
+        let result = read.await;
+        slot(&mut *self.cache.lock().await).put(result, Utc::now());
+    }
+
+    async fn refresh_map(&self) {
+        let by_border =
+            |flows: Option<Flows>| flows.map(|f| BORDERS.map(|key| f.get(&key).copied()));
+        tokio::join!(
+            join_all(ZONES.iter().enumerate().map(|(i, zone)| {
+                self.keep(self.price(zone), move |cache| &mut cache.price[i])
+            })),
+            join_all(ZONES.iter().enumerate().map(|(i, zone)| {
+                let load = self.grid("total-load", zone, LOAD, "MW");
+                self.keep(load, move |cache| &mut cache.load[i])
+            })),
+            self.keep(async { by_border(self.flows().await) }, |c| &mut c.flow),
+            self.keep(async { by_border(self.fingrid_flows().await) }, |c| {
+                &mut c.fingrid
+            }),
+            self.keep(async { by_border(self.energinet_flows().await) }, |c| {
+                &mut c.energinet
+            }),
+            self.keep(self.capacity(), |c| &mut c.capacity),
+        );
+        self.map_read.send_replace(true);
+    }
+
+    async fn refresh_history(&self) {
+        let zones = ZONE_EIC.iter().enumerate().map(|(i, zone)| async move {
+            if !self.cache.lock().await.settlement[i].due(Duration::hours(1)) {
+                return;
+            }
+            let mut days = self.settlement(zone).await;
+            let slot = &mut self.cache.lock().await.settlement[i];
+            if let Some(new) = &mut days {
+                // Keep complete days outside the upstream window. New revisions win.
+                let cutoff = Utc::now().with_timezone(&Stockholm).date_naive() - Duration::days(90);
+                let mut by_date = BTreeMap::new();
+                for day in slot.data.iter().flatten().chain(new.iter()) {
+                    if day.date >= cutoff {
+                        by_date.insert(day.date, *day);
                     }
-                    *new = by_date.into_values().collect();
                 }
-                slot.put(days, Utc::now());
-            });
+                *new = by_date.into_values().collect();
+            }
+            slot.put(days, Utc::now());
+        });
         tokio::join!(join_all(zones), async {
-            if monthly.due(Duration::days(1)) {
-                monthly.put(self.monthly().await, Utc::now());
+            let due = self.cache.lock().await.monthly.due(Duration::days(1));
+            if due {
+                self.keep(self.monthly(), |cache| &mut cache.monthly).await;
             }
         });
     }
 
-    async fn refresh(&self, cache: &mut Cache) {
-        let (price, load, flow, fingrid, energinet, (), capacity) = tokio::join!(
-            join_all(ZONES.iter().map(|z| self.price(z))),
-            join_all(ZONES.iter().map(|z| self.grid("total-load", z, LOAD, "MW"))),
-            self.flows(),
-            self.fingrid_flows(),
-            self.energinet_flows(),
-            self.refresh_history(&mut cache.settlement, &mut cache.monthly),
-            self.capacity(),
-        );
-        let now = Utc::now();
-        for (slot, result) in cache.price.iter_mut().zip(price) {
-            slot.put(result, now);
-        }
-        for (slot, result) in cache.load.iter_mut().zip(load) {
-            slot.put(result, now);
-        }
-        cache.flow.put(
-            flow.map(|flows| BORDERS.map(|key| flows.get(&key).copied())),
-            now,
-        );
-        cache.fingrid.put(
-            fingrid.map(|flows| BORDERS.map(|key| flows.get(&key).copied())),
-            now,
-        );
-        cache.energinet.put(
-            energinet.map(|flows| BORDERS.map(|key| flows.get(&key).copied())),
-            now,
-        );
-        cache.capacity.put(capacity, now);
-        cache.refreshed = Some(now);
+    /// `_only` keeps a second refresh from starting until this one is saved.
+    async fn refresh(&self, _only: OwnedMutexGuard<()>) {
+        tokio::join!(self.refresh_map(), self.refresh_history());
+        let mut done = self.cache.lock().await.clone();
+        done.refreshed = Some(Utc::now());
         if let Some(pool) = &self.database
             && can_cache_live()
-            && storage::save(pool, cache).await.is_err()
+            && storage::save(pool, &done).await.is_err()
         {
             eprintln!("Cannot save private live cache. Keeping observations in memory.");
         }
+        self.cache.lock().await.refreshed = done.refreshed;
     }
 
     async fn snapshot(self: Arc<Self>) -> Snapshot {
-        let mut cache = self.cache.lock().await;
         if allowed("svk", "physical-flow").is_none() {
+            let mut cache = self.cache.lock().await;
             *cache = Cache::default();
-            return view(&cache, self.fingrid, Utc::now());
+            return view(&cache, self.fingrid, false, Utc::now());
         }
-        if cache.refreshed.is_none() {
-            // Cold readers wait together for the first usable response.
-            self.refresh(&mut cache).await;
-        } else if !cache.fresh()
-            && let Ok(guard) = self.refreshing.clone().try_lock_owned()
+        if let Ok(only) = self.refreshing.clone().try_lock_owned()
+            && !self.cache.lock().await.fresh()
         {
-            // Serve the previous snapshot while one task refreshes a private copy.
+            // In the background: what is there already is served meanwhile.
             let service = self.clone();
-            let mut next = cache.clone();
-            tokio::spawn(async move {
-                let _guard = guard;
-                service.refresh(&mut next).await;
-                *service.cache.lock().await = next;
-            });
+            tokio::spawn(async move { service.refresh(only).await });
         }
+        if self.cache.lock().await.refreshed.is_none() {
+            let mut read = self.map_read.subscribe();
+            let late = tokio::time::timeout(FIRST_WAIT, read.wait_for(|&read| read))
+                .await
+                .is_err();
+            if late {
+                // Late sources hold up only the first request, not the next ones.
+                self.map_read.send_replace(true);
+            }
+        }
+        let mut cache = self.cache.lock().await;
+        // The review may have ended during the wait.
         if allowed("svk", "physical-flow").is_none() {
             *cache = Cache::default();
+            return view(&cache, self.fingrid, false, Utc::now());
         }
-        view(&cache, self.fingrid, Utc::now())
+        view(&cache, self.fingrid, !cache.fresh(), Utc::now())
     }
 }
 
@@ -690,7 +706,12 @@ fn maximum(capacity: Option<&Capacity>, at: DateTime<Utc>, a: &str, b: &str) -> 
     })
 }
 
-fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
+fn view(cache: &Cache, fingrid: bool, refreshing: bool, now: DateTime<Utc>) -> Snapshot {
+    // Nothing is on its way unless a refresh runs.
+    let shown = |status| match status {
+        "pending" if !refreshing => "unavailable",
+        status => status,
+    };
     let mut used: Vec<(&str, &str)> = Vec::new();
     let zones = ZONES
         .iter()
@@ -718,14 +739,14 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
             ZoneView {
                 id,
                 price: SeriesView {
-                    status: price.status(),
+                    status: shown(price.status()),
                     fetched_at: price.fetched_at,
                     source: provider,
                     fallback_starts,
                     points: price.data.as_ref().map_or(Vec::new(), |p| p.points.clone()),
                 },
                 load: SeriesView {
-                    status: load.status(),
+                    status: shown(load.status()),
                     fallback_starts: Vec::new(),
                     fetched_at: load.fetched_at,
                     source: load.data.as_ref().map(|_| "rebase-entsoe"),
@@ -788,7 +809,7 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
         .zip(&cache.settlement)
         .map(|(&id, slot)| Settlement {
             id,
-            status: slot.status(),
+            status: shown(slot.status()),
             days: slot.data.clone().unwrap_or_default(),
         })
         .collect();
@@ -819,17 +840,17 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
         .collect();
     sources.dedup_by_key(|s| s.attribution);
     Snapshot {
-        refreshing: cache.refreshed.is_some() && !cache.fresh(),
+        refreshing,
         mode: "private-live",
         generated_at: now,
         zones,
-        flow_status: cache.flow.status(),
-        fingrid_status: fingrid.then(|| cache.fingrid.status()),
-        capacity_status: cache.capacity.status(),
+        flow_status: shown(cache.flow.status()),
+        fingrid_status: fingrid.then(|| shown(cache.fingrid.status())),
+        capacity_status: shown(cache.capacity.status()),
         borders,
-        energinet_status: cache.energinet.status(),
+        energinet_status: shown(cache.energinet.status()),
         settlement,
-        monthly_status: cache.monthly.status(),
+        monthly_status: shown(cache.monthly.status()),
         monthly_use: cache.monthly.data.clone(),
         sources,
     }
@@ -876,6 +897,7 @@ mod tests {
     use axum::{body::Body, http::Request};
     use serde_json::{Value, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Semaphore;
     use tower::ServiceExt;
 
     /// Invented values only. Rebase price fails, so the fallback is used.
@@ -892,7 +914,18 @@ mod tests {
         })
     }
 
+    /// The answer once every source has been read and saved.
     async fn get(app: &Router, host: &str) -> (StatusCode, Value) {
+        loop {
+            let (status, body) = get_now(app, host).await;
+            if body["refreshing"] != true {
+                return (status, body);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn get_now(app: &Router, host: &str) -> (StatusCode, Value) {
         let request = Request::get("/api/v1/live/se")
             .header(header::HOST, host)
             .body(Body::empty())
@@ -949,7 +982,7 @@ mod tests {
         storage::save(&pool, &old).await.unwrap();
         pool.close().await;
 
-        let blocked = Arc::new(tokio::sync::Semaphore::new(0));
+        let blocked = Arc::new(Semaphore::new(0));
         let gate = blocked.clone();
         let requests = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
@@ -1016,6 +1049,45 @@ mod tests {
         let snapshot = Arc::new(service).snapshot().await;
         assert!(snapshot.borders[0].flow.is_none());
         assert!(snapshot.fingrid_status.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_source_does_not_hold_up_the_first_map() {
+        async fn first(slow: &'static str) -> (Value, std::time::Duration, Router, Arc<Semaphore>) {
+            let gate = Arc::new(Semaphore::new(0));
+            let (other, held) = (fake(Arc::default()), gate.clone());
+            let app = router(Service::new(Arc::new(move |url: Url| {
+                if url.host_str() != Some(slow) {
+                    return other(url);
+                }
+                let held = held.clone();
+                Box::pin(async move {
+                    held.acquire().await.unwrap().forget();
+                    None
+                })
+            })));
+            let started = tokio::time::Instant::now();
+            let (_, body) = get_now(&app, "localhost").await;
+            assert_eq!(body["refreshing"], true);
+            assert_eq!(body["zones"][3]["price"]["points"][0]["value"], 42.0);
+            (body, started.elapsed(), app, gate)
+        }
+        // Not on the map: not waited for at all.
+        let (body, waited, ..) = first("statistikdatabasen.scb.se").await;
+        assert_eq!(body["monthly_status"], "pending");
+        assert!(waited < FIRST_WAIT);
+
+        // On the map: waited for, but not longer than the limit.
+        let (body, waited, app, gate) = first("publicationtool.jao.eu").await;
+        assert_eq!(body["capacity_status"], "pending");
+        assert!(waited >= FIRST_WAIT);
+        let again = tokio::time::Instant::now();
+        let (_, body) = get_now(&app, "localhost").await;
+        assert_eq!(body["capacity_status"], "pending");
+        assert!(again.elapsed() < FIRST_WAIT);
+        gate.add_permits(1);
+        let (_, done) = get(&app, "localhost").await;
+        assert_eq!(done["capacity_status"], "unavailable");
     }
 
     #[tokio::test]

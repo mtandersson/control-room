@@ -2,7 +2,7 @@ import type { MapSnapshot, Zone } from './model';
 import { capacityOf } from './price-scale.ts';
 
 export type LivePoint = { start: string; end: string; value: number };
-export type LiveSeries = { fallback_starts?: string[]; status: 'ok'|'stale'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
+export type LiveSeries = { fallback_starts?: string[]; status: 'ok'|'stale'|'pending'|'unavailable'; fetched_at: string|null; source: string|null; points: LivePoint[] };
 export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
 export type LiveBorder = { a: string; b: string; link: string|null; flow: { at: string; mw: number }|null; flow_source: string|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type LiveSnapshot = {

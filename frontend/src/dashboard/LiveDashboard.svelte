@@ -192,7 +192,7 @@
   let dayReadings = $derived(when === null ? allReadings
     : (current?.series_zone === geometryZone(zone) ? current.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: current?.series_source ?? 'entsoe', quality: 'reported' })));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
-  const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
+  const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : status === 'pending' ? 'Not read yet.' : 'Source unavailable.';
   onMount(() => {
     const restore = () => {
       view = viewFrom(); chosenLink = null;
@@ -437,7 +437,7 @@
       <div class="table-scroll"><table class="live-table"><thead><tr><th>Connection</th><th>Latest flow<small>MW and direction</small></th><th>Maximum then<small>MW, same direction</small></th><th>Used<small>of that maximum</small></th><th>Maximum now<small>MW → / ←</small></th></tr></thead>
         <tbody>{#each snapshot.borders as border (border.a + border.b + (border.link ?? ''))}
           <tr><th scope="row">{border.a} – {border.b}{#if border.link}<small>{border.link}</small>{/if}</th>
-            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : border.flow_source === 'energinet' ? ' · Energinet' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : 'Not reported'}</small>{/if}</td>
+            <td>{#if border.flow}{rounded(Math.abs(border.flow.mw))}<small>{border.flow.mw >= 0 ? `${border.a} → ${border.b}` : `${border.b} → ${border.a}`} · {formatInstant(border.flow.at)}{border.flow_source === 'fingrid' ? ' · Fingrid' : border.flow_source === 'energinet' ? ' · Energinet' : ''}</small>{:else}—<small>{border.link ? 'Included in the pair above' : snapshot.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
             <td>{rounded(maximumInFlowDirection(border))}</td>
             <td>{capacityOf(border.flow, maximumInFlowDirection(border), 'nordic')?.share ?? '—'}{capacityOf(border.flow, maximumInFlowDirection(border), 'nordic') ? ' %' : ''}</td>
             <td>{rounded(border.capacity_now?.a_to_b)} / {rounded(border.capacity_now?.b_to_a)}</td></tr>
@@ -448,6 +448,7 @@
     {/if}
   {:else if view === 'history'}
     {#if snapshot && !snapshot.monthly_use && !settledDays(snapshot.settlement).length}<p class="notice">No history to show yet.</p>{/if}
+    {#if snapshot?.monthly_status === 'pending'}<p class="notice">Monthly consumption: {note('pending')}</p>{/if}
     {#if !snapshot}
       {#if !error}<p role="status">Fetching from the sources…</p>{/if}
     {:else}

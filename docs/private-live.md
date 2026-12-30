@@ -259,7 +259,8 @@ memory if it cannot open the file. The public history API uses separate storage.
 
 - The first request after a restart reuses the saved values. After five minutes
   the page shows cached data while one background task refreshes it. Without a
-  snapshot the first request waits for the sources.
+  snapshot the first request waits for the sources on the map, at most three
+  seconds, and the page reads again every other second until all have answered.
 - The Europe view keeps seven days of prices, flows and capacity; newer reads
   replace what they overlap. The SE1–SE4 view keeps the most recent price, load,
   flow, capacity and monthly windows. Successful eSett requests are reused for one hour and SCB for
@@ -272,3 +273,23 @@ memory if it cannot open the file. The public history API uses separate storage.
   mode cannot be combined with the public history API. The review expires after
   90 days, after which the sources show as unavailable until re-reviewed.
 - "Spot value" is price × consumption for the same interval, not a household bill.
+
+## Loading time
+
+Time from opening the page to the first map with a price and a flow on it,
+measured on 2026-12-30 with a release build and real sources, in headless
+Chromium with software rendering on the same machine:
+
+| Server | Browser cache | Time |
+| --- | --- | --- |
+| Values saved from before | cold | 0.6–0.8 s |
+| Values saved from before | warm | 0.6–0.7 s |
+| Nothing saved | cold | 1.8–2.8 s, spent waiting for the sources |
+
+With nothing saved, the map waits at most three seconds for slow sources and the
+rest is filled in. The browser test `live` prints the time with invented
+answers on every run, but does not fail on it:
+
+```sh
+node frontend/tests/run-browser.mjs live
+```
