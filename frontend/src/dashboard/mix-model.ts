@@ -83,6 +83,16 @@ export const present = (gwh: number|undefined) => gwh !== undefined && Math.abs(
 /** A year with fewer than twelve months is not comparable with the others. */
 export const partial = (p: Period) => p.id.length === 4 && p.months < 12;
 export const share = (gwh: number|undefined, total: number) => gwh === undefined || total <= 0 ? null : 100 * gwh / total;
+/** Map ids start with the country's ISO code. */
+export const countryOf = (zone: string) => zone.slice(0, 2);
+/** Only these countries' zones have figures of their own, from eSett. */
+export const hasZoneFigures = (zone: string) => ['SE', 'NO', 'FI'].includes(countryOf(zone));
+/** Every country on the map by name, with one of its zones to ask for it by. */
+export function countriesOf(zones: string[]) {
+  const first = new Map<string, string>();
+  for (const zone of zones) if (!first.has(countryOf(zone))) first.set(countryOf(zone), zone);
+  return [...first].map(([code, zone]) => ({ code, zone, name: countryName(code) })).sort((a, b) => a.name.localeCompare(b.name, 'en'));
+}
 /** Eurostat's country codes differ from ISO for two countries. */
 export function countryName(code: string) {
   return new Intl.DisplayNames(['en'], { type: 'region' }).of({ EL: 'GR', UK: 'GB' }[code] ?? code) ?? code;

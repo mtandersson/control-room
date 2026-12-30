@@ -1,21 +1,32 @@
 <script lang="ts">
   import MixChart from './MixChart.svelte';
   import { getJson } from './model';
-  import { FUELS, GROUPS, countryName, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
-  import type { Level, Mix, Period } from './mix-model';
+  import { FUELS, GROUPS, countriesOf, countryName, countryOf, hasZoneFigures, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
+  import type { Mix, Period } from './mix-model';
   import type { ZoneAnchor } from './live-model';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
-  let level = $state<Level>('zone');
+  // A whole country is chosen here only. It gives way when the page's zone changes.
+  let whole = $state<{ code: string; beside: string }|null>(null);
+  $effect(() => { if (whole && whole.beside !== zone) whole = null; });
+  let country = $derived(whole?.beside === zone ? whole.code : hasZoneFigures(zone) ? null : countryOf(zone));
+  let countries = $derived(countriesOf(anchors.map(a => a.id)));
+  let zones = $derived(anchors.filter(a => hasZoneFigures(a.id)).sort((a, b) => a.id.replace('_', '').localeCompare(b.id.replace('_', ''))));
+  // Any zone of a country stands for it in the request.
+  let member = $derived(country === null || country === countryOf(zone) ? zone : countries.find(c => c.code === country)?.zone ?? zone);
+  function choose(value: string) {
+    const [kind, id] = value.split(':');
+    if (kind === 'country') whole = { code: id, beside: zone };
+    else { whole = null; if (id !== zone) onSelect(id); }
+  }
   let by = $state<'year'|'month'>('year');
   let asShare = $state(true);
   let year = $state<string|null>(null);
   let mix = $state<Mix|null>(null);
   let error = $state('');
   let attempt = $state(0);
-  // Not every zone has figures of its own; the server then answers for the country.
   $effect(() => {
-    const request = new AbortController(), asked = { zone, ...(level === 'country' ? { level } : {}) };
+    const request = new AbortController(), asked = { zone: member, level: country === null ? 'zone' : 'country' };
     void attempt;
     mix = null; error = ''; year = null;
     getJson<Mix>('/api/v1/live/mix', asked, request.signal)
@@ -39,15 +50,10 @@
 <section class="panel" aria-labelledby="mix-title">
   <h2 id="mix-title">Production mix{mix?.months.length ? ` · ${name}` : ''}</h2>
   <div class="choices">
-    <select aria-label="Select area" value={zone} onchange={e => onSelect(e.currentTarget.value)}>
-      {#each anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
+    <select aria-label="Select country or bidding zone" value={country === null ? `zone:${zone}` : `country:${country}`} onchange={e => choose(e.currentTarget.value)}>
+      <optgroup label="Whole countries">{#each countries as c (c.code)}<option value={`country:${c.code}`}>{c.name}</option>{/each}</optgroup>
+      <optgroup label="Bidding zones">{#each zones as z (z.id)}<option value={`zone:${z.id}`}>{z.label}</option>{/each}</optgroup>
     </select>
-    {#if !mix || mix.levels.length > 1}
-      <div class="group" role="group" aria-label="Zone or country">
-        <button type="button" aria-pressed={level === 'zone'} onclick={() => level = 'zone'}>Zone</button>
-        <button type="button" aria-pressed={level === 'country'} onclick={() => level = 'country'}>Country</button>
-      </div>
-    {/if}
     <div class="group" role="group" aria-label="Years or months">
       <button type="button" aria-pressed={by === 'year'} onclick={() => by = 'year'}>Years</button>
       <button type="button" aria-pressed={by === 'month'} onclick={() => by = 'month'}>Months</button>

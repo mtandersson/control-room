@@ -212,9 +212,14 @@ try {
   await click('section[aria-labelledby=mix-title] button', 'Months');
   await click('section[aria-labelledby=mix-title] button', 'Energy');
   await until(`/^2025-01 e\\s*0\\.60/.test(document.querySelector('section[aria-labelledby=mix-title] tbody tr')?.textContent.trim())`);
-  await click('section[aria-labelledby=mix-title] button', 'Country');
+  await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=mix-title] select');s.value='country:SE';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('#mix-title')?.textContent.endsWith('Sweden')`);
   assert.ok(requests.includes('/api/v1/live/mix?zone=SE3&level=country'));
+  // Another zone on the page replaces the country, also after going back.
+  for (const [id, name] of [['SE4', 'SE4'], ['SE3', 'SE3']]) {
+    await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=trend-title] select');s.value='${id}';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(`document.querySelector('#mix-title')?.textContent.includes('${name}')`);
+  }
   await open('/?view=sources');
   await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
   await click('button', 'Open the synthetic demo');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GROUPS, countryName, partial, perMonth, perYear, share, withoutLeadingZeros } from '../src/dashboard/mix-model.ts';
+import { countriesOf, hasZoneFigures, GROUPS, countryName, partial, perMonth, perYear, share, withoutLeadingZeros } from '../src/dashboard/mix-model.ts';
 import { DARK, LIGHT } from '../src/dashboard/theme.ts';
 
 const month = (id, gwh, estimated = false) => ({ month: id, estimated, gwh });
@@ -52,4 +52,11 @@ test('every group has a colour in both themes, and countries a name', () => {
   assert.equal(countryName('EL'), 'Greece');
   assert.equal(countryName('UK'), 'United Kingdom');
   assert.equal(countryName('SE'), 'Sweden');
+});
+
+test('a country with several zones is listed once, by name', () => {
+  assert.deepEqual(countriesOf(['SE_3', 'NO_1', 'SE_4', 'DE_LU', 'FI']), [
+    { code: 'FI', zone: 'FI', name: 'Finland' }, { code: 'DE', zone: 'DE_LU', name: 'Germany' },
+    { code: 'NO', zone: 'NO_1', name: 'Norway' }, { code: 'SE', zone: 'SE_3', name: 'Sweden' }]);
+  assert.deepEqual(['SE_3', 'FI', 'DK_1', 'DE_LU'].map(hasZoneFigures), [true, true, false, false]);
 });
