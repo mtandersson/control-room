@@ -43,7 +43,7 @@ const fn grant(
 
 const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
 
-static GRANTS: [ReviewedGrant; 6] = [
+static GRANTS: [ReviewedGrant; 7] = [
     grant(
         "rebase-entsoe",
         "day-ahead-price",
@@ -71,6 +71,13 @@ static GRANTS: [ReviewedGrant; 6] = [
         "Source: Svenska kraftnät (data.svk.se), CC BY 4.0. Information only; not for grid operation.",
         "https://creativecommons.org/licenses/by/4.0/",
         "https://data.svk.se/about",
+    ),
+    grant(
+        "fingrid",
+        "physical-flow",
+        "Source: Fingrid / data.fingrid.fi, license CC BY 4.0. Datasets 60 and 61, sign reversed to show direction from Sweden.",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://data.fingrid.fi/en/about",
     ),
     grant(
         "jao",
