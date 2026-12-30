@@ -171,7 +171,7 @@ its date are shown with it. The whole chart uses the same rate.
 | --- | --- | --- |
 | Ukraine, day-ahead price | ENTSO-E Transparency Platform | UAH, hourly; needs `ENTSOE`, the Grid API does not have it |
 | UAH to EUR | National Bank of Ukraine official rate | Read only with `ENTSOE` too |
-| Moldova, day-ahead price | [OPEM](https://opem.md/tranzactionare-rezultate/rezultate-pzu), one file per delivery day | MDL, hourly, local time; no key and no published reuse terms |
+| Moldova, day-ahead price | [OPEM](https://opem.md/tranzactionare-rezultate/rezultate-pzu), one file per delivery day | MDL, hourly, local time; no key; [non-commercial, internal use only](https://opem.md/tranzactionare-produse/6) |
 | MDL to EUR | National Bank of Moldova official rate | |
 
 OPEM states a price for hours in which nothing was traded too, set by its rules.
@@ -203,7 +203,7 @@ asked for, and is not stored.
 | Area | Source | Terms |
 | --- | --- | --- |
 | NSA (Nordic) | Svenska kraftnät | CC BY 4.0 according to Rebase, not confirmed at the source; some minutes behind |
-| CESA (continental) | MAVIR | No published terms; private use only |
+| CESA (continental) | MAVIR | [Website terms](https://www.mavir.hu/web/mavir/impresszum); private use only |
 | GBSA (Great Britain) | Elexon BMRS | BMRS Data Licence |
 | ISA (Ireland) | EirGrid | EirGrid open data licence; up to about 15 minutes behind |
 
@@ -285,8 +285,8 @@ memory if it cannot open the file. The public history API uses separate storage.
   synthetic values are never substituted.
 - Access is checked against a separate rights registry whose grants are
   restricted to the local owner. Anonymous (public) viewers are denied, and the
-  mode cannot be combined with the public history API. The review expires after
-  90 days, after which the sources show as unavailable until re-reviewed.
+  mode cannot be combined with the public history API. The review expires on
+  30 December 2027, after which the sources show as unavailable until re-reviewed.
 - "Spot value" is price × consumption for the same interval, not a household bill.
 
 ## Loading time

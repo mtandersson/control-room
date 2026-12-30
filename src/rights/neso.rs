@@ -4,8 +4,8 @@
 use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey};
 
 pub const NESO_RIGHTS_VERSION: &str = "neso-named-link-ogl-review-2026-12-29";
-const REVIEWED_AT: i64 = 1_798_502_400; // 2026-12-29 UTC, evidence checked on this date
-const REVIEW_EXPIRES_AT: i64 = 1_801_094_400; // 30-day engineering review, not licence expiry
+const REVIEWED_AT: i64 = 1_798_588_800; // 2026-12-30 UTC, evidence checked on this date
+const REVIEW_EXPIRES_AT: i64 = 1_830_124_800; // 2027-12-30 UTC; engineering review, not licence expiry
 const TERMS: &str = "https://www.neso.energy/data-portal/neso-open-licence";
 const ARCHIVE: &str =
     "https://www.neso.energy/data-portal/historic-demand-data/historic_demand_data_2026";

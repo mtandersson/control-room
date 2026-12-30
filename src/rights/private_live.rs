@@ -4,7 +4,7 @@ use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, Rights
 
 const COHORT: &str = "local-owner";
 const REVIEWED_AT: i64 = 1_798_588_800; // 2026-12-30 UTC.
-const REVIEW_EXPIRES_AT: i64 = 1_806_364_800; // 90 days, then review the terms again.
+const REVIEW_EXPIRES_AT: i64 = 1_830_124_800; // 2027-12-30 UTC, then review the terms again.
 /// The only scope these grants cover: the SE1–SE4 live view.
 pub const PRIVATE_LIVE_SCOPE: &str = "private-live|SE1-SE4";
 
@@ -99,8 +99,8 @@ static GRANTS: [ReviewedGrant; 34] = [
         PRIVATE_LIVE_EUROPE_SCOPE,
         "opem",
         "day-ahead-price",
-        "OPEM day-ahead market results (Moldova). No published reuse terms; private use only.",
-        "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+        "Source: OPEM, day-ahead market results (Moldova). Non-commercial, internal use only; not for republication.",
+        "https://opem.md/tranzactionare-produse/6",
         "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
     ),
     scoped(
@@ -108,7 +108,7 @@ static GRANTS: [ReviewedGrant; 34] = [
         "nbu",
         "day-ahead-price",
         "UAH converted to EUR with the National Bank of Ukraine official rate.",
-        "https://bank.gov.ua/en/open-data/api-dev",
+        "https://bank.gov.ua/en/useterms",
         "https://bank.gov.ua/en/markets/exchangerates",
     ),
     scoped(
@@ -116,7 +116,7 @@ static GRANTS: [ReviewedGrant; 34] = [
         "bnm",
         "day-ahead-price",
         "MDL converted to EUR with the National Bank of Moldova official rate.",
-        "https://www.bnm.md/en/content/terms-use",
+        "https://www.bnm.md/en/content/terms-and-conditions-use-data-and-statistics-published-website-national-bank-moldova",
         "https://www.bnm.md/en/official_exchange_rates",
     ),
     scoped(
@@ -218,7 +218,7 @@ static GRANTS: [ReviewedGrant; 34] = [
     grant(
         "scb",
         "monthly-use",
-        "Source: Statistics Sweden (SCB), table TAB78, CC0.",
+        "Source: Swedish Energy Administration, via Statistics Sweden (SCB), table TAB78, CC0.",
         "https://creativecommons.org/publicdomain/zero/1.0/",
         "https://www.scb.se/en/services/open-data-api/",
     ),
@@ -251,7 +251,7 @@ static GRANTS: [ReviewedGrant; 34] = [
         "rebase-jao",
         "transfer-capacity",
         "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
-        "https://publicationtool.jao.eu/nordic/",
+        "https://www.jao.eu/terms-conditions",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(
@@ -290,8 +290,8 @@ static GRANTS: [ReviewedGrant; 34] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-mavir",
         "frequency",
-        "MAVIR, via Rebase Grid API. No published terms; private use only.",
-        "https://mavir.hu/web/mavir/jogi-nyilatkozat",
+        "Source: MAVIR, via Rebase Grid API. Private use.",
+        "https://www.mavir.hu/web/mavir/impresszum",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(

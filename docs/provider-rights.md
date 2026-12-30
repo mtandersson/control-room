@@ -101,7 +101,7 @@ by default.
 
 ## Reviewed opt-in physical-flow import and display
 
-Checked 29 December 2026; re-review due 29 March 2027 (a conservative project
+Checked 30 December 2026; re-review due 30 December 2027 (a conservative project
 control, not an expiration of CC BY 4.0). The default registry remains empty.
 
 - Svenska kraftnät [Physical Power Flows resource](https://data.svk.se/dataset/net_cross_border_physical_flows/resource/4aa94b88-9f42-4f0a-a6a8-8e47aadc782a):
