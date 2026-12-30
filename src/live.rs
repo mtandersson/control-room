@@ -6,6 +6,7 @@ mod entsoe;
 mod epias;
 mod europe;
 mod gb;
+mod grid;
 mod mix;
 mod national;
 mod parse;
@@ -84,11 +85,14 @@ pub async fn router(
     let entsoe = entsoe_key.is_some();
     // One shared client; each key still goes to its own origin only.
     let (fetch, post, epias) = service::network(grid_key, fingrid_key, entsoe_key, epias)?;
+    let pace = Arc::new(grid::Pace::new(keyed));
+    let collect = fetch.clone();
+    let (fetch, post) = grid::paced(fetch, post, pace.clone());
     let mut se = Service::new(fetch.clone(), store.clone());
     if fingrid {
         se = se.with_fingrid();
     }
-    let mut europe = europe::Europe::new(fetch.clone(), keyed, store.clone());
+    let mut europe = europe::Europe::new(collect, keyed, pace, store.clone());
     if entsoe {
         europe = europe.with_entsoe();
     }

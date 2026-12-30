@@ -3,8 +3,9 @@
 //! from the stored values. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
 use super::europe::{grid_entity, zone_id};
-use super::parse::steps;
-use super::service::{Fetch, allowed_in, iso, loopback_host, midnight, url};
+use super::grid;
+use super::service::{Fetch, allowed_in, loopback_host, midnight};
+use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
 use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
 use axum::{
@@ -64,61 +65,8 @@ struct Day {
     partial: bool,
 }
 
-/// Each value with the length that its response is labelled with.
-type Points = BTreeMap<DateTime<Utc>, (Duration, f64)>;
-
 fn local_date(at: DateTime<Utc>) -> NaiveDate {
     at.with_timezone(&Stockholm).date_naive()
-}
-
-fn parse(body: &[u8], entity: &str, measure: Measure, into: &mut Points) -> Option<()> {
-    #[derive(Deserialize)]
-    struct Page {
-        entity: String,
-        name: String,
-        provider: String,
-        unit: String,
-        resolution: String,
-        points: Vec<Row>,
-    }
-    #[derive(Deserialize)]
-    struct Row {
-        valid_time: DateTime<Utc>,
-        value: Option<f64>,
-    }
-    let page: Page = serde_json::from_slice(body).ok()?;
-    let step = match page.resolution.as_str() {
-        "PT15M" => Duration::minutes(15),
-        "PT30M" => Duration::minutes(30),
-        "PT60M" | "PT1H" => Duration::hours(1),
-        _ => return None,
-    };
-    if page.entity != entity
-        || page.name != measure.name
-        || page.provider != "entsoe"
-        || page.unit != measure.unit
-    {
-        return None;
-    }
-    for row in page.points {
-        if let Some(value) = row.value {
-            into.insert(row.valid_time, (step, value.is_finite().then_some(value)?));
-        }
-    }
-    Some(())
-}
-
-/// The values with their intervals.
-fn timed(points: &Points) -> Vec<Value> {
-    let starts: Vec<_> = points.keys().copied().collect();
-    let point = |(i, (&at, &(label, value)))| {
-        let i: usize = i;
-        // One response's label stands in where the neighbours do not tell.
-        let near = i.saturating_sub(1)..(i + 2).min(starts.len());
-        let step = steps(&starts[near.clone()], label)[i - near.start];
-        Value::new(at, at + step, value)
-    };
-    points.iter().enumerate().map(point).collect()
 }
 
 /// The days from `first` to `last` that have any value.
@@ -175,27 +123,22 @@ impl Trend {
         first: NaiveDate,
         last: NaiveDate,
     ) -> Option<Vec<Value>> {
-        let mut points = Points::new();
+        let wanted = grid::Wanted {
+            entity,
+            name: measure.name,
+            provider: "entsoe",
+            unit: measure.unit,
+        };
+        let mut found = BTreeMap::new();
         let end = midnight(last.succ_opt()?);
         let mut from = midnight(first);
         while from < end {
             let to = (from + Duration::days(CHUNK_DAYS)).min(end);
-            let body = (self.fetch)(url(
-                &format!(
-                    "https://grid.rebase.energy/api/v1/entities/{entity}/timeseries/{}/values",
-                    measure.name
-                ),
-                &[
-                    ("provider", "entsoe"),
-                    ("start", &iso(from)),
-                    ("end", &iso(to)),
-                ],
-            ))
-            .await?;
-            parse(&body, entity, measure, &mut points)?;
+            let values = grid::labelled(&self.fetch, wanted, from, to).await?;
+            found.extend(values.into_iter().map(|v| (v.start, v)));
             from = to;
         }
-        Some(timed(&points))
+        Some(grid::timed(found.into_values().collect()))
     }
 
     /// The measure's days, read again first if they are due.
@@ -257,11 +200,7 @@ impl Trend {
         let own = found.iter().find(|s| s.source == SOURCE);
         view.days = own.map_or(Vec::new(), |s| daily(&s.values, first, today));
         if !view.days.is_empty() {
-            view.source = Some(SourceView {
-                attribution: credit.attribution,
-                terms: credit.terms,
-                source: credit.source,
-            });
+            view.source = Some(credit);
         }
         Ok(view)
     }
@@ -287,17 +226,11 @@ impl Trend {
 }
 
 #[derive(Serialize)]
-struct SourceView {
-    attribution: &'static str,
-    terms: &'static str,
-    source: &'static str,
-}
-#[derive(Serialize)]
 struct SeriesView {
     status: &'static str,
     /// Oldest first; a day without any value is left out.
     days: Vec<Day>,
-    source: Option<SourceView>,
+    source: Option<Credit>,
 }
 #[derive(Serialize)]
 struct Body {
@@ -341,18 +274,20 @@ pub(super) fn router(service: Trend) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use super::super::service::iso;
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn date(month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, month, day).unwrap()
     }
-    fn quarters(day: NaiveDate, count: i64, value: f64) -> Points {
+    fn quarters(day: NaiveDate, count: i64, value: f64) -> Vec<Value> {
         let start = midnight(day);
         (0..count)
             .map(|i| {
                 let step = Duration::minutes(15);
-                (start + step * i as i32, (step, value))
+                let at = start + step * i as i32;
+                Value::new(at, at + step, value)
             })
             .collect()
     }
@@ -360,17 +295,17 @@ mod tests {
     #[test]
     fn a_day_follows_the_clock_changes_and_keeps_negative_and_zero() {
         for (day, whole) in [(date(3, 29), 92), (date(10, 25), 100), (date(1, 15), 96)] {
-            let days = daily(&timed(&quarters(day, whole, -5.0)), day, day);
+            let days = daily(&grid::timed(quarters(day, whole, -5.0)), day, day);
             assert_eq!(
                 (days.len(), days[0].partial, days[0].mean),
                 (1, false, -5.0)
             );
-            assert!(daily(&timed(&quarters(day, whole - 1, 0.0)), day, day)[0].partial);
+            assert!(daily(&grid::timed(quarters(day, whole - 1, 0.0)), day, day)[0].partial);
         }
         let mut points = quarters(date(1, 15), 2, -10.0);
         let later = midnight(date(1, 15)) + Duration::hours(1);
-        points.insert(later, (Duration::hours(1), 0.0));
-        let day = daily(&timed(&points), date(1, 15), date(1, 15))[0];
+        points.push(Value::new(later, later + Duration::hours(1), 0.0));
+        let day = daily(&grid::timed(points), date(1, 15), date(1, 15))[0];
         // Half an hour at -10 and an hour at 0.
         assert_eq!((day.mean, day.min, day.max), (-3.33, -10.0, 0.0));
     }

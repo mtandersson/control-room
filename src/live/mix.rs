@@ -421,12 +421,7 @@ impl Mix {
             fetched_at: read.and_then(|r| r.succeeded),
             source: credit
                 .filter(|_| !months.is_empty())
-                .map(|credit| SourceView {
-                    provider,
-                    attribution: credit.attribution,
-                    terms: credit.terms,
-                    source: credit.source,
-                }),
+                .map(|credit| SourceView { provider, credit }),
             months,
         }))
     }
@@ -466,9 +461,8 @@ impl Mix {
 #[derive(Serialize)]
 struct SourceView {
     provider: &'static str,
-    attribution: &'static str,
-    terms: &'static str,
-    source: &'static str,
+    #[serde(flatten)]
+    credit: Credit,
 }
 #[derive(Serialize)]
 struct Body {

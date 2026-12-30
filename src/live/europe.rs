@@ -7,9 +7,11 @@
 //! Everything read is kept in the database; the last days of it also in memory.
 use super::entsoe;
 use super::gb;
+use super::grid::{self, Pace};
 use super::national::{self, National};
-use super::service::{Fetch, Post, allowed_in, iso, loopback_host, url};
+use super::service::{Fetch, Post, allowed_in, loopback_host};
 use crate::demo::ZONES as PLACES;
+use crate::rights::Credit;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
 use crate::store::{Answer, Area, Key, Measure, Store, Value};
 use axum::{
@@ -26,12 +28,8 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
 };
-use tokio::{sync::Mutex, time::Instant};
+use tokio::sync::Mutex;
 
-/// Request spacing: the keyed tier allows 240 a minute, the open tier 20 per
-/// address, of which the SE1–SE4 view takes eight at once every five minutes.
-const KEYED_SPACING: std::time::Duration = std::time::Duration::from_millis(300);
-const OPEN_SPACING: std::time::Duration = std::time::Duration::from_millis(5500);
 /// A series read from ENTSO-E takes at most two requests, so this stays under
 /// 200 a minute of the 400 that one token allows.
 const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
@@ -465,58 +463,6 @@ fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> Duration {
     usual.min(opens - now)
 }
 
-fn parse(body: &[u8], spec: &Spec) -> Option<Vec<Value>> {
-    #[derive(Deserialize)]
-    struct Page {
-        entity: String,
-        name: String,
-        provider: String,
-        unit: String,
-        resolution: String,
-        points: Vec<Row>,
-    }
-    #[derive(Deserialize)]
-    struct Row {
-        valid_time: DateTime<Utc>,
-        value: Option<f64>,
-    }
-    let page: Page = serde_json::from_slice(body).ok()?;
-    let step = match page.resolution.as_str() {
-        "PT15M" => Duration::minutes(15),
-        "PT30M" => Duration::minutes(30),
-        "PT60M" | "PT1H" => Duration::hours(1),
-        _ => return None,
-    };
-    if page.entity != spec.id.entity
-        || page.name != spec.id.name
-        || page.provider != spec.provider
-        || page.unit != spec.unit
-    {
-        return None;
-    }
-    let mut values = BTreeMap::new();
-    for row in page.points {
-        if let Some(value) = row.value {
-            let value = value.is_finite().then_some(value)?;
-            let value = Value::new(row.valid_time, row.valid_time + step, value);
-            if values.insert(row.valid_time, value).is_some() {
-                return None;
-            }
-        }
-    }
-    let starts: Vec<_> = values.keys().copied().collect();
-    let steps = super::parse::steps(&starts, step);
-    let timed = values.into_values().zip(steps);
-    Some(
-        timed
-            .map(|(v, step)| Value {
-                end: v.start + step,
-                ..v
-            })
-            .collect(),
-    )
-}
-
 #[derive(Default)]
 struct Entry {
     /// `None` until a read succeeds; a failed read keeps the earlier values.
@@ -524,6 +470,9 @@ struct Entry {
     /// When to read again; `None` has never been tried.
     due: Option<DateTime<Utc>>,
     failed: bool,
+    /// Not to be picked again until the read under way has answered, however
+    /// long that waits for its turn.
+    reading: bool,
     /// Some values came from ENTSO-E itself.
     direct: bool,
     /// Some values came from elsewhere: the Grid API, or GB's own sources.
@@ -560,15 +509,13 @@ struct Cache {
 pub struct Europe {
     fetch: Fetch,
     keyed: bool,
-    /// Between two requests to the Grid API.
-    spacing: std::time::Duration,
+    /// Shared with the other views, which ask the Grid API when somebody looks.
+    pace: Arc<Pace>,
     entsoe: bool,
     /// Asks EPİAŞ, logged in; Türkiye has no price without it.
     epias: Option<Post>,
     catalog: &'static Catalog,
     specs: Vec<Spec>,
-    /// When the Grid API may be asked next.
-    grid_slot: Mutex<Option<Instant>>,
     cache: Mutex<Cache>,
     store: Store,
 }
@@ -616,19 +563,19 @@ fn merge(direct: Vec<Value>, other: Vec<Value>) -> (Vec<Value>, bool, bool) {
 }
 
 impl Europe {
-    /// `keyed` says that `fetch` authenticates to the Grid API.
-    pub fn new(fetch: Fetch, keyed: bool, store: Store) -> Self {
+    /// `keyed` says that `fetch` authenticates to the Grid API. It must not wait
+    /// for the pace itself: the overview takes the turns that are to spare.
+    pub fn new(fetch: Fetch, keyed: bool, pace: Arc<Pace>, store: Store) -> Self {
         let catalog = &*CATALOG;
         let specs = specs(catalog, false, false);
         Self {
             fetch,
             keyed,
-            spacing: if keyed { KEYED_SPACING } else { OPEN_SPACING },
+            pace,
             entsoe: false,
             epias: None,
             catalog,
             specs,
-            grid_slot: Mutex::default(),
             cache: Mutex::default(),
             store,
         }
@@ -738,7 +685,11 @@ impl Europe {
     fn due(&self, cache: &Cache, now: DateTime<Utc>) -> Option<&Spec> {
         let mut overdue: Option<(DateTime<Utc>, &Spec)> = None;
         for spec in &self.specs {
-            let Some(due) = cache.entries.get(&spec.id).and_then(|e| e.due) else {
+            let entry = cache.entries.get(&spec.id);
+            if entry.is_some_and(|e| e.reading) {
+                continue;
+            }
+            let Some(due) = entry.and_then(|e| e.due) else {
                 return Some(spec);
             };
             // Further ahead than any wait: the clock has been set back.
@@ -838,18 +789,6 @@ impl Europe {
         )
     }
 
-    /// Waits for the Grid API's turn, whatever pace the collection keeps.
-    async fn grid_turn(&self) {
-        let at = {
-            let mut slot = self.grid_slot.lock().await;
-            let now = Instant::now();
-            let at = slot.map_or(now, |next| next.max(now));
-            *slot = Some(at + self.spacing);
-            at
-        };
-        tokio::time::sleep_until(at).await;
-    }
-
     async fn read_grid(
         &self,
         spec: &Spec,
@@ -857,20 +796,14 @@ impl Europe {
         end: DateTime<Utc>,
     ) -> Option<Vec<Value>> {
         allowed(rights_provider(spec.provider, false), spec.group.rights())?;
-        self.grid_turn().await;
-        let body = (self.fetch)(url(
-            &format!(
-                "https://grid.rebase.energy/api/v1/entities/{}/timeseries/{}/values",
-                spec.id.entity, spec.id.name
-            ),
-            &[
-                ("provider", spec.provider),
-                ("start", &iso(start)),
-                ("end", &iso(end)),
-            ],
-        ))
-        .await?;
-        parse(&body, spec)
+        self.pace.spare().await;
+        let wanted = grid::Wanted {
+            entity: &spec.id.entity,
+            name: &spec.id.name,
+            provider: spec.provider,
+            unit: spec.unit,
+        };
+        grid::values(&self.fetch, wanted, start, end).await
     }
 
     /// Reads the series and stores what it answers.
@@ -907,6 +840,7 @@ impl Europe {
             Err(error) => {
                 eprintln!("Cannot read from the database: {error}");
                 entry.failed = true;
+                entry.reading = false;
                 entry.due = Some(now + RETRY);
             }
         }
@@ -915,18 +849,18 @@ impl Europe {
     /// Reads each series when it is due, for as long as the server runs.
     pub async fn collect(self: Arc<Self>) {
         loop {
-            let mut spacing = self.spacing;
+            let mut spacing = self.pace.spacing;
             let next = {
                 let mut cache = self.cache.lock().await;
                 let now = Utc::now();
                 let next = self.due(&cache, now);
                 // Claimed until the read answers, so it is not picked again.
                 if let Some(spec) = next {
-                    // Long enough to cover the wait for a Grid API turn.
-                    cache.entries.entry(spec.id.clone()).or_default().due =
-                        Some(now + spec.group.refresh());
+                    let entry = cache.entries.entry(spec.id.clone()).or_default();
+                    entry.due = Some(now + spec.group.refresh());
+                    entry.reading = true;
                 }
-                // Series only the Grid API has keep its pace, so none queue.
+                // Series only the Grid API has keep its pace.
                 if self.entsoe && next.is_some_and(|spec| spec.direct.is_some()) {
                     spacing = ENTSOE_SPACING;
                 }
@@ -1186,14 +1120,9 @@ impl Europe {
             .collect();
         used.sort_unstable();
         used.dedup();
-        let mut sources: Vec<SourceView> = used
+        let mut sources: Vec<Credit> = used
             .into_iter()
             .filter_map(|(provider, series)| allowed(provider, series))
-            .map(|credit| SourceView {
-                attribution: credit.attribution,
-                terms: credit.terms,
-                source: credit.source,
-            })
             .collect();
         sources.dedup_by_key(|s| s.attribution);
         Snapshot {
@@ -1424,12 +1353,6 @@ struct BorderView {
     capacity_at_flow: Option<Maximum>,
 }
 #[derive(Serialize)]
-struct SourceView {
-    attribution: &'static str,
-    terms: &'static str,
-    source: &'static str,
-}
-#[derive(Serialize)]
 struct Snapshot {
     mode: &'static str,
     generated_at: DateTime<Utc>,
@@ -1447,7 +1370,7 @@ struct Snapshot {
     series: Vec<Value>,
     /// Flows on every border of that zone, also those without values.
     flow_series: Vec<FlowSeries>,
-    sources: Vec<SourceView>,
+    sources: Vec<Credit>,
 }
 /// Positive is `a` → `b`.
 #[derive(Serialize)]
@@ -1488,6 +1411,7 @@ pub fn router(service: Arc<Europe>) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use super::super::service::iso;
     use super::*;
     use axum::{body::Body, http::Request};
     use serde_json::{Value as Json_, json};
@@ -1495,9 +1419,8 @@ mod tests {
     use tower::ServiceExt;
 
     async fn service(fetch: Fetch) -> Europe {
-        let mut service = Europe::new(fetch, true, Store::in_memory().await.unwrap());
-        service.spacing = std::time::Duration::ZERO;
-        service
+        let pace = Arc::new(Pace::of(std::time::Duration::ZERO, 1));
+        Europe::new(fetch, true, pace, Store::in_memory().await.unwrap())
     }
 
     /// The routes once everything has been read.
@@ -1579,23 +1502,27 @@ mod tests {
     async fn collection_keeps_its_pace_and_goes_on_when_nobody_looks() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut service = service(fake(calls.clone())).await;
-        service.spacing = std::time::Duration::from_millis(20);
+        service.pace = Arc::new(Pace::of(std::time::Duration::from_millis(20), 1));
         let service = Arc::new(service);
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let task = tokio::spawn(service.clone().collect());
         while calls.load(Ordering::SeqCst) < 10 {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         task.abort();
-        assert!(started.elapsed() >= service.spacing * 9);
+        assert!(started.elapsed() >= service.pace.spacing * 9);
 
         for spec in &service.specs {
             service.refresh(spec).await;
         }
-        let cache = service.cache.lock().await;
+        let mut cache = service.cache.lock().await;
         assert!(service.due(&cache, Utc::now()).is_none());
         let later = Utc::now() + Duration::hours(1);
         assert!(service.due(&cache, later).is_some());
+        // A read that still waits for its turn is not started again.
+        cache.entries.values_mut().for_each(|e| e.reading = true);
+        assert!(service.due(&cache, later).is_none());
+        cache.entries.values_mut().for_each(|e| e.reading = false);
         // The clock has been set back by a day.
         let earlier = Utc::now() - Duration::days(1);
         assert!(service.due(&cache, earlier).is_some());
@@ -1835,7 +1762,15 @@ mod tests {
         let before = first.cache.lock().await.entries[&spec.id].values.clone();
         assert!(before.as_ref().is_some_and(|v| !v.is_empty()));
 
-        let start = || Europe::new(fake(Arc::default()), true, first.store.clone()).restored();
+        let start = || {
+            Europe::new(
+                fake(Arc::default()),
+                true,
+                first.pace.clone(),
+                first.store.clone(),
+            )
+            .restored()
+        };
         let second = start().await;
         let cache = second.cache.lock().await;
         assert_eq!(cache.entries[&spec.id].values, before);

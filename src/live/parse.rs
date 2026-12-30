@@ -46,52 +46,6 @@ pub(super) fn steps(starts: &[DateTime<Utc>], label: Duration) -> Vec<Duration> 
         .collect()
 }
 
-/// A Rebase Grid API values page for one 15-minute series. Null values are gaps.
-pub fn grid(bytes: &[u8], entity: &str, name: &str, unit: &str) -> Result<Vec<Point>, Invalid> {
-    #[derive(Deserialize)]
-    struct Page {
-        entity: String,
-        name: String,
-        provider: String,
-        unit: String,
-        resolution: String,
-        points: Vec<Row>,
-    }
-    #[derive(Deserialize)]
-    struct Row {
-        valid_time: DateTime<Utc>,
-        value: Option<f64>,
-    }
-    let page: Page = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
-    let step = match page.resolution.as_str() {
-        "PT15M" => Duration::minutes(15),
-        "PT60M" | "PT1H" => Duration::hours(1),
-        _ => return Err(Invalid),
-    };
-    if page.entity != entity || page.name != name || page.provider != "entsoe" || page.unit != unit
-    {
-        return Err(Invalid);
-    }
-    let mut points = BTreeMap::new();
-    for row in page.points {
-        if let Some(value) = row.value {
-            let point = Point::new(row.valid_time, row.valid_time + step, finite(value)?);
-            if points.insert(row.valid_time, point).is_some() {
-                return Err(Invalid);
-            }
-        }
-    }
-    let starts: Vec<_> = points.keys().copied().collect();
-    Ok(points
-        .into_values()
-        .zip(steps(&starts, step))
-        .map(|(point, step)| Point {
-            end: point.start + step,
-            ..point
-        })
-        .collect())
-}
-
 /// One day of elprisetjustnu.se prices, converted to EUR/MWh.
 pub fn elpriset(bytes: &[u8]) -> Result<Vec<Point>, Invalid> {
     #[derive(Deserialize)]
@@ -417,22 +371,6 @@ mod tests {
     }
     fn bytes(v: Value) -> Vec<u8> {
         serde_json::to_vec(&v).unwrap()
-    }
-
-    #[test]
-    fn grid_requires_the_exact_series_and_keeps_gaps() {
-        let page = |unit: &str| {
-            bytes(
-                json!({"entity":"SE-SE1","name":"n","provider":"entsoe","unit":unit,"resolution":"PT15M",
-                "points":[{"valid_time":"2025-01-01T00:00:00Z","value":1.5},
-                          {"valid_time":"2025-01-01T00:15:00Z","value":null}]}),
-            )
-        };
-        let points = grid(&page("MW"), "SE-SE1", "n", "MW").unwrap();
-        assert_eq!(points.len(), 1);
-        assert_eq!(points[0].value, 1.5);
-        assert_eq!(grid(&page("GW"), "SE-SE1", "n", "MW"), Err(Invalid));
-        assert_eq!(grid(&page("MW"), "SE-SE2", "n", "MW"), Err(Invalid));
     }
 
     #[test]
