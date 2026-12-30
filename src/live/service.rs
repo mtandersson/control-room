@@ -1,5 +1,6 @@
 //! Fetching, storing and the single read route of the private view.
 use super::europe::{border, zone_id};
+use super::grid;
 use super::mix::month;
 use super::parse::{self, BORDERS, Day, Flow, Flows, Monthly};
 use super::reach::{Failure, REACH};
@@ -108,7 +109,7 @@ pub(super) fn network(
             .post(url.clone())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(json);
-        if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), post_key.as_ref()) {
+        if let (Some(grid::HOST), Some(key)) = (url.host_str(), post_key.as_ref()) {
             request = request.header("X-API-Key", key.expose_to_transport());
         }
         Box::pin(body_of(request))
@@ -116,7 +117,7 @@ pub(super) fn network(
     let fetch: Fetch = Arc::new(move |url: Url| {
         let mut request = client.get(url.clone());
         // Each key goes to its own origin only.
-        if let (Some("grid.rebase.energy"), Some(key)) = (url.host_str(), key.as_ref()) {
+        if let (Some(grid::HOST), Some(key)) = (url.host_str(), key.as_ref()) {
             request = request.header("X-API-Key", key.expose_to_transport());
         }
         if let (Some("data.fingrid.fi"), Some(key)) = (url.host_str(), fingrid_key.as_ref()) {
@@ -354,18 +355,13 @@ impl Service {
         };
         let from = self.since(&format!("{kind}/{zone}"), now - from).await;
         let entity = format!("SE-{zone}");
-        let body = (self.fetch)(url(
-            &format!(
-                "https://grid.rebase.energy/api/v1/entities/{entity}/timeseries/{name}/values"
-            ),
-            &[
-                ("provider", "entsoe"),
-                ("start", &iso(from)),
-                ("end", &iso(to)),
-            ],
-        ))
-        .await?;
-        let points = parse::grid(&body, &entity, name, unit).ok()?;
+        let wanted = grid::Wanted {
+            entity: &entity,
+            name,
+            provider: "entsoe",
+            unit,
+        };
+        let points = grid::values(&self.fetch, wanted, from, to).await?;
         (!points.is_empty()).then_some(points)
     }
 
@@ -972,9 +968,8 @@ struct BorderView {
 #[derive(Serialize)]
 struct SourceView {
     id: &'static str,
-    attribution: &'static str,
-    terms: &'static str,
-    source: &'static str,
+    #[serde(flatten)]
+    credit: Credit,
 }
 #[derive(Serialize)]
 struct Settlement {
@@ -1153,13 +1148,11 @@ fn view(cache: &Cache, fingrid: bool, refreshing: bool, now: DateTime<Utc>) -> S
                     "scb" => "scb",
                     _ => "jao",
                 },
-                attribution: credit.attribution,
-                terms: credit.terms,
-                source: credit.source,
+                credit,
             })
         })
         .collect();
-    sources.dedup_by_key(|s| s.attribution);
+    sources.dedup_by_key(|s| s.credit.attribution);
     Snapshot {
         refreshing,
         mode: "private-live",

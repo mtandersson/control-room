@@ -97,7 +97,7 @@ impl Permissions {
 
 /// Information reviewed as safe for publication, never derived from provider
 /// responses. Supply the published licence/terms and any required attribution.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Credit {
     pub attribution: &'static str,
     pub terms: &'static str,

@@ -224,8 +224,8 @@ values, marked stale. Repeated ENTSO-E points are read as described under
 storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
 asked for, at most every 15 minutes, in four requests,
 and is kept in the database. Set `REBASE_GRID` for this route: without it one
-zone can take most of the open tier's 20 series a minute, and reads here and in
-the other views then fail until the next minute.
+zone can take most of the open tier's 20 series a minute, and further reads here
+and in the other views then fail for a minute or so.
 
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
 seconds, for each synchronous area. It is read at most once a minute, only when
@@ -332,6 +332,10 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   seven days; `GET /api/v1/live/europe?at=` takes any earlier time. The SE1–SE4
   view reads settled consumption from eSett once an hour, 90 days back the first
   time, and monthly use from SCB once a day.
+- All reads from the Rebase Grid API share one pace, counted in series as the API
+  does: with a key 40 at once and then 200 a minute, without one eight and then
+  eleven. What a page asks for goes before what is collected for the Europe view,
+  and is not asked for if its turn is more than 20 seconds away.
 - Each source fails on its own. An earlier value is kept and marked stale;
   synthetic values are never substituted.
 - Access is checked against a separate rights registry whose grants are

@@ -3,7 +3,7 @@
 //! zone: what the zone publishes first, then all of it in one call.
 use super::europe::{grid_entity, zone_id};
 use super::gb;
-use super::parse::steps;
+use super::grid::{self, API, Series, timed};
 use super::service::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
-const GRID: &str = "https://grid.rebase.energy/api/v1";
 const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
 const REALISED_LOAD: &str = "consumption.realised_load.";
 /// What the zone uses: its load, which leaves out what storage takes in, and
@@ -131,68 +130,6 @@ impl Kind {
     }
 }
 
-#[derive(Deserialize)]
-struct Series {
-    entity: String,
-    name: String,
-    provider: String,
-    unit: Option<String>,
-    resolution: Option<String>,
-    #[serde(default)]
-    points: Vec<Row>,
-    /// Set instead of values when the API could not read this one series.
-    error: Option<serde_json::Value>,
-}
-#[derive(Deserialize)]
-struct Row {
-    valid_time: DateTime<Utc>,
-    value: Option<f64>,
-}
-
-/// A series' values with their intervals. `None` if it is not what was asked for.
-fn values(series: &Series, unit: &str) -> Option<Vec<Value>> {
-    let step = match series.resolution.as_deref()? {
-        "PT1S" => Duration::seconds(1),
-        "PT5S" => Duration::seconds(5),
-        "PT10S" => Duration::seconds(10),
-        "PT15S" => Duration::seconds(15),
-        "PT1M" => Duration::minutes(1),
-        "PT15M" => Duration::minutes(15),
-        "PT30M" => Duration::minutes(30),
-        "PT60M" | "PT1H" => Duration::hours(1),
-        _ => return None,
-    };
-    if series.unit.as_deref()? != unit {
-        return None;
-    }
-    let mut values = BTreeMap::new();
-    for row in &series.points {
-        if let Some(value) = row.value {
-            if !value.is_finite() {
-                return None;
-            }
-            let point = Value::new(row.valid_time, row.valid_time + step, value);
-            if values.insert(row.valid_time, point).is_some() {
-                return None;
-            }
-        }
-    }
-    Some(values.into_values().collect())
-}
-
-/// The same values with the lengths that the distances between them show,
-/// because a series labelled as quarters can hold hours.
-fn timed(mut values: Vec<Value>) -> Vec<Value> {
-    values.sort_by_key(|v| v.start);
-    let starts: Vec<_> = values.iter().map(|v| v.start).collect();
-    let label = values.first().map(|v| v.end - v.start);
-    let steps = steps(&starts, label.unwrap_or_default());
-    for (value, step) in values.iter_mut().zip(steps) {
-        value.end = value.start + step;
-    }
-    values
-}
-
 /// One many-series read: what answered, and the types that could not be read.
 #[derive(Default)]
 struct Read {
@@ -256,7 +193,7 @@ impl Power {
             name: String,
             provider: String,
         }
-        let body = (self.fetch)(url(&format!("{GRID}/entities/{entity}/timeseries"), &[])).await?;
+        let body = (self.fetch)(url(&format!("{API}/entities/{entity}/timeseries"), &[])).await?;
         let listing: Listing = serde_json::from_slice(&body).ok()?;
         (listing.id == entity).then(|| {
             listing
@@ -311,7 +248,7 @@ impl Power {
         let mut failed = Vec::new();
         for _ in 0..PAGES {
             let body = (self.post)(
-                url(&format!("{GRID}/timeseries/values"), &[]),
+                url(&format!("{API}/timeseries/values"), &[]),
                 serde_json::to_vec(&query).ok()?,
             )
             .await?;
@@ -324,18 +261,15 @@ impl Power {
                     return None;
                 }
                 let kind = series.name.strip_prefix(prefix)?.to_owned();
-                if series.error.is_some() {
+                if series.failed() {
                     failed.push(kind);
                     continue;
                 }
                 // A series without values here carries no unit to check.
-                if series.points.is_empty() {
+                if series.is_empty() {
                     continue;
                 }
-                found
-                    .entry(kind)
-                    .or_default()
-                    .extend(values(&series, "MW")?);
+                found.entry(kind).or_default().extend(series.values("MW")?);
             }
             match page.next {
                 Some(next) => query["cursor"] = next.into(),
@@ -537,7 +471,7 @@ impl Power {
         ]
         .into_iter()
         .filter(|(used, ..)| *used)
-        .filter_map(|(_, provider, series)| allowed(provider, series).map(SourceView::from))
+        .filter_map(|(_, provider, series)| allowed(provider, series))
         .collect();
         Ok(Production {
             mode: "private-live-production",
@@ -556,21 +490,16 @@ impl Power {
 
     async fn samples(&self, area: &str, provider: &str, now: DateTime<Utc>) -> Option<Vec<Value>> {
         let entity = format!("sync:{area}");
-        let body = (self.fetch)(url(
-            &format!("{GRID}/entities/{entity}/timeseries/{FREQUENCY}/values"),
-            &[
-                ("provider", provider),
-                ("start", &iso(now - Duration::minutes(FREQUENCY_MINUTES))),
-                ("end", &iso(now)),
-            ],
-        ))
-        .await?;
-        let series: Series = serde_json::from_slice(&body).ok()?;
-        if series.entity != entity || series.name != FREQUENCY || series.provider != provider {
-            return None;
-        }
+        let wanted = grid::Wanted {
+            entity: &entity,
+            name: FREQUENCY,
+            provider,
+            unit: "Hz",
+        };
+        let from = now - Duration::minutes(FREQUENCY_MINUTES);
+        let values = grid::labelled(&self.fetch, wanted, from, now).await?;
         let mut steps = BTreeMap::new();
-        for value in values(&series, "Hz")? {
+        for value in values {
             steps.insert(value.start.timestamp().div_euclid(SAMPLE_SECONDS), value);
         }
         Some(steps.into_values().collect())
@@ -630,30 +559,11 @@ impl Power {
             mode: "private-live-frequency",
             generated_at: now,
             areas,
-            sources: credits
-                .into_iter()
-                .flatten()
-                .map(SourceView::from)
-                .collect(),
+            sources: credits.into_iter().flatten().collect(),
         }
     }
 }
 
-#[derive(Serialize)]
-struct SourceView {
-    attribution: &'static str,
-    terms: &'static str,
-    source: &'static str,
-}
-impl From<Credit> for SourceView {
-    fn from(credit: Credit) -> Self {
-        Self {
-            attribution: credit.attribution,
-            terms: credit.terms,
-            source: credit.source,
-        }
-    }
-}
 #[derive(Serialize)]
 struct Production {
     mode: &'static str,
@@ -669,7 +579,7 @@ struct Production {
     settled_status: &'static str,
     /// Settled net production per type and complete day; trails by days.
     settled: Vec<Day>,
-    sources: Vec<SourceView>,
+    sources: Vec<Credit>,
 }
 #[derive(Clone, Copy, Serialize)]
 struct Sample {
@@ -689,7 +599,7 @@ struct Frequency {
     mode: &'static str,
     generated_at: DateTime<Utc>,
     areas: Vec<Area>,
-    sources: Vec<SourceView>,
+    sources: Vec<Credit>,
 }
 
 #[derive(Deserialize)]
