@@ -3,6 +3,12 @@
 !Dockerfile
 !Cargo.toml
 !Cargo.lock
+!LICENSE
+!third-party/
+!third-party/**
+!scripts/
+scripts/**
+!scripts/third-party-notices.sh
 !frontend/
 frontend/**
 !frontend/package.json

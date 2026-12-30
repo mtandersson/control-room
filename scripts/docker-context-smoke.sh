@@ -33,7 +33,9 @@ printf 'FROM scratch\nCOPY . /context/\nCMD ["/not-executed"]\n' | \
   docker build --network none -q -f - -t "$tag" "$context" >/dev/null
 container=$(docker create "$tag")
 docker export "$container" | tar -tf - >"$work/paths"
-for expected in Cargo.toml Cargo.lock frontend/package.json frontend/package-lock.json \
+for expected in Cargo.toml Cargo.lock LICENSE scripts/third-party-notices.sh \
+  third-party/pmtiles-LICENSE third-party/murmurhash-js-LICENSE \
+  third-party/crc-catalog-LICENSE frontend/package.json frontend/package-lock.json \
   frontend/index.html frontend/tsconfig.json frontend/vite.config.ts \
   frontend/src/dashboard/assets/zones.geojson src/main.rs migrations/0001_domain.sql; do
   grep -Fxq "context/$expected" "$work/paths" || { echo "Missing required context input: $expected" >&2; exit 1; }
@@ -44,7 +46,7 @@ for sentinel in "${sentinels[@]}"; do
   fi
 done
 # Nothing outside these compile-time paths should enter the build context.
-if ! awk '/^context\// && $0 !~ /^context\/(Dockerfile|Cargo\.(toml|lock)|frontend\/?|frontend\/(package(-lock)?\.json|index\.html|tsconfig\.json|vite\.config\.ts)|frontend\/src(\/.*)?|src(\/.*)?|migrations(\/.*)?)?$/ { bad=1 } END { exit bad+0 }' "$work/paths"; then
+if ! awk '/^context\// && $0 !~ /^context\/(Dockerfile|LICENSE|Cargo\.(toml|lock)|third-party(\/.*)?|scripts\/?|scripts\/third-party-notices\.sh|frontend\/?|frontend\/(package(-lock)?\.json|index\.html|tsconfig\.json|vite\.config\.ts)|frontend\/src(\/.*)?|src(\/.*)?|migrations(\/.*)?)?$/ { bad=1 } END { exit bad+0 }' "$work/paths"; then
   echo 'Unexpected path in Docker context' >&2; exit 1
 fi
 echo 'PASS: required source inputs retained; invented secrets and local artifacts excluded from actual Docker context.'
