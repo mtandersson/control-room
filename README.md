@@ -62,7 +62,12 @@ cargo test --locked
 npm run check --prefix frontend
 cargo build --locked
 bash scripts/smoke.sh target/debug/control-room
+node --test frontend/tests/*.test.mjs
+CHROMIUM_BIN=chromium node frontend/tests/run-browser.mjs
 ```
+
+The last command starts its own loopback servers and a disposable Chromium
+profile. Pass test names, such as `europe-demo`, to run only those.
 
 Container (local demo):
 
