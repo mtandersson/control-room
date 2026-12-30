@@ -1,9 +1,11 @@
 //! Europe-wide day-ahead prices, physical flows and transfer capacity from the
 //! Rebase Grid API and, with a token, directly from ENTSO-E, which is then
-//! read first. Series are read one at a time, paced to the APIs' limits, so
+//! read first. Great Britain's comes from its own sources (`gb`).
+//! Series are read one at a time, paced to the APIs' limits, so
 //! the cache fills progressively. Each series is kept in the private SQLite
 //! cache, and collection stops when nobody has asked for the view for a while.
 use super::entsoe;
+use super::gb;
 use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
 use crate::demo::ZONES as PLACES;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
@@ -188,7 +190,24 @@ fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
             )
         });
     }
+    for (name, provider, unit) in [
+        (gb::DAY_AHEAD, "neso", "GBP/MWh"),
+        (gb::INDEX, "elexon", "GBP/MWh"),
+        (gb::RATE, "ecb", "EUR/GBP"),
+    ] {
+        specs.push(spec(Group::Price, "GB", name.into(), provider, unit, None));
+    }
     for border in &catalog.borders {
+        if border.a == "GB" || border.b == "GB" {
+            specs.push(spec(
+                Group::Flow,
+                &border.entity,
+                gb::FLOW.into(),
+                "elexon",
+                "MW",
+                None,
+            ));
+        }
         specs.push(spec(
             Group::Flow,
             &border.entity,
@@ -337,6 +356,9 @@ fn allowed(provider: &str, series: &str) -> Option<crate::rights::Credit> {
 fn rights_provider(provider: &str, direct: bool) -> &'static str {
     match (provider, direct) {
         ("jao", _) => "rebase-jao",
+        ("neso", _) => "neso",
+        ("elexon", _) => "elexon",
+        ("ecb", _) => "ecb",
         (_, true) => "entsoe",
         (_, false) => "rebase-entsoe",
     }
@@ -431,6 +453,20 @@ impl Europe {
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
     async fn read(&self, spec: &Spec) -> Option<(Vec<Value>, bool)> {
         let now = Utc::now();
+        if matches!(spec.provider, "neso" | "elexon" | "ecb") {
+            allowed(rights_provider(spec.provider, false), spec.group.rights())?;
+        }
+        let british = match spec.id.name.as_str() {
+            gb::DAY_AHEAD => Some(gb::day_ahead(&self.fetch).await),
+            gb::INDEX => Some(gb::market_index(&self.fetch, now).await),
+            gb::RATE => Some(gb::rate(&self.fetch, now).await),
+            gb::FLOW => Some(gb::flow(&self.fetch, &spec.id.entity, now).await),
+            _ => None,
+        };
+        if let Some(points) = british {
+            let value = |(start, end, value)| Value { start, end, value };
+            return points.map(|p| (p.into_iter().map(value).collect(), false));
+        }
         let (back, ahead) = spec.group.window();
         let (start, end) = (now - Duration::hours(back), now + Duration::hours(ahead));
         let mut direct = None;
@@ -642,13 +678,29 @@ impl Europe {
                 if selected == Some(zone.id.as_str()) {
                     series = points;
                 }
+                // GB publishes no price to the source of the others.
+                let gb = (zone.id == "GB").then(|| British::read(cache, now));
+                let (mut status, mut current) = (price.map_or("none", status), current);
+                let (mut source, mut note) = (None, None);
+                if let Some(gb) = gb {
+                    status = gb.status;
+                    current = gb.current;
+                    source = gb.source;
+                    note = gb.note;
+                    used.extend(gb.used);
+                    if selected == Some("GB") {
+                        series = gb.series;
+                    }
+                }
                 Some(ZoneView {
                     id: zone.id.clone(),
                     label: place.label,
                     longitude: place.longitude,
                     latitude: place.latitude,
-                    status: price.map_or("none", status),
+                    status,
                     price: current,
+                    source,
+                    note,
                 })
             })
             .collect();
@@ -657,17 +709,29 @@ impl Europe {
             .borders
             .iter()
             .map(|border| {
-                let flow_entry = entry(&border.entity, FLOW.into());
-                let flow = values(flow_entry)
-                    .iter()
-                    .rfind(|v| v.start <= now)
-                    .filter(|v| now - v.start < Duration::hours(SHOWN_HOURS))
-                    .map(|v| Flow {
-                        at: v.start,
-                        mw: v.value,
-                    });
-                if flow.is_some() {
-                    let provider = rights_provider("entsoe", direct(flow_entry));
+                let latest = |e: Option<&Entry>, source: Option<&'static str>| {
+                    values(e)
+                        .iter()
+                        .rfind(|v| v.start <= now)
+                        .filter(|v| now - v.start < Duration::hours(SHOWN_HOURS))
+                        .map(|v| Flow {
+                            at: v.start,
+                            mw: v.value,
+                            source,
+                        })
+                };
+                // GB's own five-minute readings are hours ahead of the others.
+                let own = entry(&border.entity, gb::FLOW.into());
+                let other = entry(&border.entity, FLOW.into());
+                let (mine, theirs) = (latest(own, Some("elexon")), latest(other, None));
+                let (flow_entry, flow) = match (mine, theirs) {
+                    (Some(m), Some(t)) if t.at > m.at => (other, Some(t)),
+                    (Some(m), _) => (own, Some(m)),
+                    (None, t) => (other, t),
+                };
+                if let Some(flow) = flow {
+                    let provider =
+                        rights_provider(flow.source.unwrap_or("entsoe"), direct(flow_entry));
                     used.push((provider, "physical-flow"));
                 }
                 // Without a stated measure there is only what ENTSO-E has.
@@ -770,11 +834,115 @@ struct ZoneView {
     status: &'static str,
     /// The delivery interval that is running now.
     price: Option<Value>,
+    /// Set where the price is not the Grid API's day-ahead price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
+    /// Which measure it is and how it was converted to EUR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+/// GB's price in EUR: the day-ahead auction, else Elexon's market index.
+struct British {
+    status: &'static str,
+    current: Option<Value>,
+    series: Vec<Value>,
+    source: Option<&'static str>,
+    note: Option<String>,
+    used: Vec<(&'static str, &'static str)>,
+}
+/// The market index is published after its half hour has ended.
+const INDEX_HOURS: i64 = 3;
+impl British {
+    fn read(cache: &Cache, now: DateTime<Utc>) -> Self {
+        let entry = |name: &str| {
+            cache.entries.get(&SeriesId {
+                entity: "GB".into(),
+                name: name.into(),
+            })
+        };
+        let values = |name| {
+            entry(name)
+                .and_then(|e| e.values.clone())
+                .unwrap_or_default()
+        };
+        let state = |name| entry(name).map_or("pending", Entry::status);
+        let mut british = British {
+            status: state(gb::DAY_AHEAD),
+            current: None,
+            series: Vec::new(),
+            source: None,
+            note: None,
+            used: Vec::new(),
+        };
+        // A cached rate outlives a failing source, so its age counts here too.
+        let fresh = |v: &Value| now - v.start < Duration::days(gb::RATE_DAYS);
+        let Some(rate) = values(gb::RATE).last().copied().filter(fresh) else {
+            british.status = match state(gb::RATE) {
+                "pending" => "pending",
+                _ => "unavailable",
+            };
+            return british;
+        };
+        let auction = values(gb::DAY_AHEAD);
+        let running = auction
+            .iter()
+            .find(|v| v.start <= now && now < v.end)
+            .copied();
+        let (points, current, provider, name, measure) = match running {
+            Some(v) => (
+                auction.clone(),
+                v,
+                "neso",
+                gb::DAY_AHEAD,
+                "Nord Pool N2EX day-ahead via NESO",
+            ),
+            None => {
+                let index = values(gb::INDEX);
+                let newest = index
+                    .iter()
+                    .rfind(|v| v.start <= now && now - v.start < Duration::hours(INDEX_HOURS))
+                    .copied();
+                let Some(v) = newest else {
+                    return british;
+                };
+                (
+                    index,
+                    v,
+                    "elexon",
+                    gb::INDEX,
+                    "Elexon market index, not a day-ahead price",
+                )
+            }
+        };
+        let euro = |v: Value| Value {
+            value: (v.value * rate.value * 100.0).round() / 100.0,
+            ..v
+        };
+        british.status = state(name);
+        british.note = Some(format!(
+            "{measure} · £{:.2} at {:.4} €/£ (ECB {})",
+            current.value,
+            rate.value,
+            rate.start.date_naive()
+        ));
+        british.current = Some(euro(current));
+        // The fallback covers the running hour only; the chart keeps the
+        // auction, with tomorrow's prices, whenever there is one.
+        let auction = values(gb::DAY_AHEAD);
+        let chart = if auction.is_empty() { points } else { auction };
+        british.series = chart.into_iter().map(euro).collect();
+        british.source = Some(provider);
+        british.used = vec![(provider, "day-ahead-price"), ("ecb", "day-ahead-price")];
+        british
+    }
 }
 #[derive(Clone, Copy, Serialize)]
 struct Flow {
     at: DateTime<Utc>,
     mw: f64,
+    /// Set for readings from Elexon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
 }
 #[derive(Clone, Copy, Serialize)]
 struct Maximum {
@@ -847,6 +1015,10 @@ mod tests {
     fn fake(calls: Arc<AtomicUsize>) -> Fetch {
         Arc::new(move |url: reqwest::Url| {
             calls.fetch_add(1, Ordering::SeqCst);
+            if url.host_str() != Some("grid.rebase.energy") {
+                let body = gb::fake(&url);
+                return Box::pin(async move { body });
+            }
             let path: Vec<&str> = url.path().split('/').collect();
             let (entity, name) = (path[4].to_owned(), path[6].to_owned());
             let provider = url
@@ -940,6 +1112,37 @@ mod tests {
         assert!(border["capacity_now"]["at"].is_string());
         assert_eq!(border["flow"]["mw"], 30.0);
         assert!(!body["series"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn britain_comes_from_its_own_sources_in_euro() {
+        let app = router(Europe::new(fake(Arc::default()), true));
+        request(&app, "localhost").await;
+        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        let (_, body) = request(&app, "localhost").await;
+        let gb = body["zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|z| z["id"] == "GB")
+            .unwrap();
+        // £80 at 0.8 pounds per euro.
+        assert_eq!(gb["price"]["value"], 100.0);
+        assert_eq!(gb["source"], "neso");
+        assert!(gb["note"].as_str().unwrap().contains("day-ahead"));
+        let border = |a: &str, b: &str| {
+            body["borders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["a"] == a && x["b"] == b)
+                .unwrap()
+                .clone()
+        };
+        // Three links into GB, and one out of GB to the Netherlands.
+        assert_eq!(border("FR", "GB")["flow"]["mw"], 300.0);
+        assert_eq!(border("GB", "NL")["flow"]["mw"], -100.0);
+        assert_eq!(border("GB", "NL")["flow"]["source"], "elexon");
     }
 
     #[tokio::test]

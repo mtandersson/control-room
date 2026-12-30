@@ -2,6 +2,7 @@
 //! Grid API when somebody asks and then reused. Production is read per map
 //! zone: what the zone publishes first, then all of it in one call.
 use super::europe::grid_entity;
+use super::gb;
 use super::service::{
     Fetch, Post, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url,
 };
@@ -375,12 +376,32 @@ impl Power {
 
     async fn refresh(&self, entity: &str, zone: &mut Zone, now: DateTime<Utc>) {
         let generation = zone.generation.due(PRODUCTION_TTL, now);
-        let settled = zone.settled.due(PRODUCTION_TTL, now);
+        // GB's generation comes from Elexon, and eSett does not cover it.
+        let british = entity == "GB";
+        let settled = !british && zone.settled.due(PRODUCTION_TTL, now);
         if !generation && !settled {
             return;
         }
-        let names = self.listing(entity).await;
-        if generation {
+        if british && generation && allowed("elexon", "generation").is_some() {
+            let from = now - Duration::hours(GENERATION_HOURS);
+            let result = gb::generation(&self.fetch, from, now).await.map(|kinds| {
+                let value = |(start, end, value)| Value { start, end, value };
+                kinds
+                    .into_iter()
+                    .map(|(kind, points)| TypeSeries {
+                        kind,
+                        points: points.into_iter().map(value).collect(),
+                    })
+                    .collect()
+            });
+            zone.generation.put(result, now);
+        }
+        let names = if british {
+            None
+        } else {
+            self.listing(entity).await
+        };
+        if generation && !british {
             let result = match &names {
                 Some(names) if allowed("rebase-entsoe", "generation").is_some() => {
                     let from = now - Duration::hours(GENERATION_HOURS);
@@ -459,20 +480,25 @@ impl Power {
             .clone();
         let mut zone = slot.lock().await;
         // All grants share one review period. After it, earlier values go too.
-        if allowed("rebase-entsoe", "generation").is_none() {
+        let provider = if entity == "GB" {
+            "elexon"
+        } else {
+            "rebase-entsoe"
+        };
+        if allowed(provider, "generation").is_none() {
             *zone = Zone::default();
         }
         let now = Utc::now();
         self.refresh(&entity, &mut zone, now).await;
         // Each dataset needs its own grant to be served.
-        let generation = allowed("rebase-entsoe", "generation")
+        let generation = allowed(provider, "generation")
             .and_then(|_| zone.generation.data.clone())
             .unwrap_or_default();
         let settled = allowed("rebase-esett", "settled-production")
             .and_then(|_| zone.settled.data.clone())
             .unwrap_or_default();
         let sources = [
-            (!generation.is_empty(), "rebase-entsoe", "generation"),
+            (!generation.is_empty(), provider, "generation"),
             (!settled.is_empty(), "rebase-esett", "settled-production"),
         ]
         .into_iter()
