@@ -7,7 +7,7 @@ pre-existing volume may have different ownership. SQLite also needs its parent
 directory for locks and WAL sidecars. Do not mount the SQLite file by itself.
 
 The synthetic demo needs no volume. The [private live view](private-live.md)
-stores what it reads. Keep that file and its backups private, and run one process
+stores what it reads in [one file](database.md). Keep that file and its backups private, and run one process
 per file.
 
 ## Recommended: dedicated named volume

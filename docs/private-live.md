@@ -127,9 +127,9 @@ are nearly always the zeros of the direction the power does not take. Nothing is
 carried past the end of the period ENTSO-E published. Within a period, a value
 that was never reported cannot be told apart from a repeated one.
 
-The first read of each series after a start reaches seven days back, except
-Great Britain's flows (12 hours), market index (24 hours) and exchange rate, and
-Türkiye's exchange rate (the latest only).
+The first read of each series reaches seven days back, except the exchange rates
+from the ECB (the latest only). Later ones overlap the one before, and reach back
+over the time the server was stopped, seven days at most.
 The server reads one series at a time, around the clock, whether the page is
 open or not. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
@@ -215,7 +215,7 @@ values, marked stale. Repeated ENTSO-E points are read as described under
 `consumption` holds the zone's `load` for the same hours and, per type, what
 storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
 asked for, at most every 15 minutes, in four requests,
-and is kept in the local cache. Set `REBASE_GRID` for this route: without it one
+and is kept in the database. Set `REBASE_GRID` for this route: without it one
 zone can take most of the open tier's 20 series a minute, and reads here and in
 the other views then fail until the next minute.
 
@@ -263,7 +263,7 @@ what they did not count yet, such as Swedish wind before 2011.
 month the source has, oldest first. It takes a map zone id. `level=zone` is the
 bidding zone and `level=country` the whole country; without it the zone is used
 where it exists. No key is needed. An area is read when asked for, at most once
-a day, and kept in the local cache.
+a day, and kept in the database.
 
 | Level | Source | Notes |
 | --- | --- | --- |
@@ -287,22 +287,19 @@ and a table. `GET /api/v1/live/trend?zone=SE3` returns the days: average, lowest
 and highest, and whether part of the day is missing. A day is a Central European
 calendar day. Both come from the Rebase Grid API (ENTSO-E). A zone is read when
 asked for, about 400 days in five requests per series the first time and the
-last 40 days after that, at most every six hours; only the daily figures are
-kept in the local cache. Great Britain has neither here.
+last 40 days after that, at most every six hours; the values are kept in the
+database and the daily figures worked out from them. Great Britain has neither here.
 
-## Local cache
+## Database
 
-The private server keeps its SQLite file in `data/private-live.sqlite`
-relative to the working directory. The Docker example mounts a named volume
-at `/data` so this file survives container replacement. Set
-`CONTROL_ROOM_LIVE_CACHE` to a dedicated local file to change the location,
-or set `CONTROL_ROOM_LIVE_CACHE=` for memory-only operation. Keep the file
-private. To clear it, stop the server and remove the cache file.
+What is read is stored in `data/control-room.sqlite` relative to the working
+directory and kept for good; see [database](database.md) for the tables, copies
+and `CONTROL_ROOM_DATABASE`. The Docker example mounts a named volume at `/data`
+so that the file survives container replacement. Keep the file private.
+Credentials and raw responses are never stored.
 
-The SE1–SE4 view stores one snapshot and the Europe view one row per series.
-The file contains parsed observations, timestamps and source status.
-Credentials and raw responses stay out of SQLite. The server falls back to
-memory if it cannot open the file.
+Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
+`CONTROL_ROOM_LIVE_CACHE`. It is no longer read, and can be deleted.
 
 ## Behaviour and limits
 
@@ -314,11 +311,14 @@ memory if it cannot open the file.
   page shows the values from before. Without a
   snapshot the first request waits for the sources on the map, at most three
   seconds, and the page reads again every other second until all have answered.
-- The Europe view keeps seven days of prices, flows and capacity; newer reads
-  replace what they overlap. The SE1–SE4 view keeps the most recent price, load,
-  flow, capacity and monthly windows. Successful eSett requests are reused for one hour and SCB for
-  one day. Each successful eSett update merges corrections by date and keeps
-  up to 90 days of settled observations collected over time.
+- The Swedish view's prices, flows and consumption are read a week back the first time
+  and then over the time the server was stopped, a week at most. Its capacity is
+  read 12 hours back; the Europe view has it a week back, except
+  for the SouthWest Link.
+- Newer reads replace what they overlap, and the rest is kept. The slider reaches
+  seven days; `GET /api/v1/live/europe?at=` takes any earlier time. The SE1–SE4
+  view reads settled consumption from eSett once an hour, 90 days back the first
+  time, and monthly use from SCB once a day.
 - Each source fails on its own. An earlier value is kept and marked stale;
   synthetic values are never substituted.
 - Access is checked against a separate rights registry whose grants are

@@ -1,4 +1,4 @@
-//! Private real values with an optional local SQLite cache: SE1–SE4 in detail,
+//! Private real values, kept in a local SQLite database: SE1–SE4 in detail,
 //! an overview of Europe, and production and grid frequency. The default demo never constructs these routers
 //! or their client.
 //! See `docs/private-live.md`.
@@ -16,9 +16,12 @@ mod trend;
 pub use epias::Login;
 pub use service::{Fetch, Post, Service};
 
-use crate::rights::Confidential;
+use crate::{
+    rights::{Confidential, private_live::can_cache_live},
+    store::{OpenError, Store},
+};
 
-use std::{ffi::OsString, net::SocketAddr, sync::Arc};
+use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
 
 pub const OPT_IN: &str = "CONTROL_ROOM_ENABLE_PRIVATE_LIVE";
 pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
@@ -33,6 +36,18 @@ pub const ENTSOE_KEY: &str = "ENTSOE";
 /// it Türkiye has no price.
 pub const EPIAS_USERNAME: &str = "EPIAS_USERNAME";
 pub const EPIAS_PASSWORD: &str = "EPIAS_PASSWORD";
+
+/// The database file. An empty value keeps everything in memory only.
+pub const DATABASE: &str = "CONTROL_ROOM_DATABASE";
+const DEFAULT_DATABASE: &str = "data/control-room.sqlite";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("{error} ({path}, set with {DATABASE})")]
+    Database { path: String, error: OpenError },
+    #[error(transparent)]
+    Client(#[from] reqwest::Error),
+}
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -51,27 +66,39 @@ pub async fn router(
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
     epias: Option<Login>,
-) -> Result<axum::Router, reqwest::Error> {
+    database: Option<OsString>,
+) -> Result<axum::Router, StartError> {
+    let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
+    // Nothing is kept past the run without the right to.
+    let opened = if database.is_empty() || !can_cache_live() {
+        Store::in_memory().await
+    } else {
+        Store::open(Path::new(&database)).await
+    };
+    let store = opened.map_err(|error| StartError::Database {
+        path: database.to_string_lossy().into_owned(),
+        error,
+    })?;
     let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
     let entsoe = entsoe_key.is_some();
     // One shared client; each key still goes to its own origin only.
     let (fetch, post, epias) = service::network(grid_key, fingrid_key, entsoe_key, epias)?;
-    let mut se = Service::new(fetch.clone());
+    let mut se = Service::new(fetch.clone(), store.clone());
     if fingrid {
         se = se.with_fingrid();
     }
-    let mut europe = europe::Europe::new(fetch.clone(), keyed);
+    let mut europe = europe::Europe::new(fetch.clone(), keyed, store.clone());
     if entsoe {
         europe = europe.with_entsoe();
     }
     if let Some(post) = epias {
         europe = europe.with_epias(post);
     }
-    let europe = Arc::new(europe.with_local_cache().await);
-    let mix = mix::Mix::new(fetch.clone()).with_local_cache().await;
-    let trend = trend::Trend::new(fetch.clone()).with_local_cache().await;
-    let power = power::Power::new(fetch, post).with_local_cache().await;
-    let se = Arc::new(se.with_local_cache().await);
+    let europe = Arc::new(europe.restored().await);
+    let mix = mix::Mix::new(fetch.clone(), store.clone());
+    let trend = trend::Trend::new(fetch.clone(), store.clone());
+    let power = power::Power::new(fetch, post, store);
+    let se = Arc::new(se);
     tokio::spawn(se.clone().collect());
     tokio::spawn(europe.clone().collect());
     Ok(service::router(se)

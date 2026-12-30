@@ -90,7 +90,7 @@ after the required checks pass, never from a pull request.
 
 ### Private live view for SE1–SE4 (operator only)
 
-`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. The owner-only view caches observations in `data/private-live.sqlite` across restarts. Settings and keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). See [private live view](docs/private-live.md).
+`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. What it reads is kept in `data/control-room.sqlite`; see [database](docs/database.md). Settings and keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). See [private live view](docs/private-live.md).
 
 ### Optional local geographic context
 
@@ -99,6 +99,7 @@ The default map uses bundled approximate bidding-zone geometry, not an external 
 ## Project documents
 
 - [Architecture](docs/architecture.md)
+- [Database](docs/database.md)
 - [Data sources and rights](docs/data-sources.md)
 - [Frontend and visual design](docs/frontend.md)
 - [Optional local basemap](docs/local-basemap.md)

@@ -94,11 +94,16 @@ async fn fuelinst(
     )
 }
 
-/// Net flow over all links of a border. An interval missing any link is left
+/// Net flow over all links of a border, `back` from now. An interval missing any link is left
 /// out rather than shown as a smaller flow.
-pub(super) async fn flow(fetch: &Fetch, border: &str, now: DateTime<Utc>) -> Option<Vec<Point>> {
+pub(super) async fn flow(
+    fetch: &Fetch,
+    border: &str,
+    back: Duration,
+    now: DateTime<Utc>,
+) -> Option<Vec<Point>> {
     let (links, sign) = links(border)?;
-    let rows = fuelinst(fetch, now - Duration::hours(12), now, links).await?;
+    let rows = fuelinst(fetch, now - back, now, links).await?;
     let mut sums: BTreeMap<DateTime<Utc>, (usize, f64)> = BTreeMap::new();
     for ((kind, start), value) in rows {
         if links.contains(&kind.as_str()) {
@@ -195,8 +200,13 @@ pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
     Some(ordered(points))
 }
 
-/// Elexon's APX market index for the last day, half-hourly, GBP/MWh.
-pub(super) async fn market_index(fetch: &Fetch, now: DateTime<Utc>) -> Option<Vec<Point>> {
+/// Elexon's APX market index, half-hourly, GBP/MWh. One request may span
+/// seven days at most.
+pub(super) async fn market_index(
+    fetch: &Fetch,
+    back: Duration,
+    now: DateTime<Utc>,
+) -> Option<Vec<Point>> {
     #[derive(Deserialize)]
     struct Page {
         data: Vec<Row>,
@@ -213,7 +223,7 @@ pub(super) async fn market_index(fetch: &Fetch, now: DateTime<Utc>) -> Option<Ve
     let body = fetch(url(
         &format!("{ELEXON}/balancing/pricing/market-index"),
         &[
-            ("from", &iso(now - Duration::hours(24))),
+            ("from", &iso(now - back)),
             ("to", &iso(now)),
             ("dataProviders", "APXMIDP"),
         ],
@@ -338,11 +348,17 @@ mod tests {
             row(early, early, "INTIRL", 10),
             row(late, late, "INTEW", 100),
         ]}));
-        let points = flow(&fetch, "border:GB~IE", Utc::now()).await.unwrap();
+        let points = flow(&fetch, "border:GB~IE", Duration::hours(12), Utc::now())
+            .await
+            .unwrap();
         assert_eq!(points.len(), 1);
         // 80 MW into GB is -80 MW on the GB → IE border.
         assert_eq!(points[0].2, -80.0);
-        assert!(flow(&fetch, "border:DE-LU~FR", Utc::now()).await.is_none());
+        assert!(
+            flow(&fetch, "border:DE-LU~FR", Duration::hours(12), Utc::now())
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

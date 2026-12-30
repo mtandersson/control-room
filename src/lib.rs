@@ -5,3 +5,4 @@ pub mod http;
 pub mod basemap;
 pub mod live;
 pub mod rights;
+mod store;

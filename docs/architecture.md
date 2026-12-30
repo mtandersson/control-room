@@ -7,7 +7,7 @@ the background. There is no other service, worker or database server.
 flowchart LR
   P[Data sources] --> L
   subgraph App["One Rust process"]
-    L[Private live view] <--> S[(SQLite file)]
+    L[Private live view] <--> S[(SQLite database)]
     L --> A[Axum API]
     D[Synthetic demo] --> A
     A --> W[Bundled web assets]
@@ -20,6 +20,7 @@ flowchart LR
 | --- | --- |
 | `http`, `demo` | The page's assets and the synthetic demo API. See [demo API](demo-api.md) |
 | `live` | Real values for the owner: reading the sources, keeping them and serving them. Off unless enabled. See [private live view](private-live.md) |
+| `store` | The one [database](database.md): tables, migrations, and writing and reading values |
 | `rights` | Which source and series may be used, by whom and until when. See [provider rights](provider-rights.md) |
 | `basemap` | An optional local map archive. See [local basemap](local-basemap.md) |
 

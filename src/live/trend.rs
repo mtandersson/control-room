@@ -1,14 +1,12 @@
 //! Daily day-ahead price and consumption of one zone, about a year back, from
-//! the Rebase Grid API. Read when asked for, and only the daily figures are
-//! kept. A day is a Central European calendar day, so it has 23 or 25 hours
+//! the Rebase Grid API. Read when asked for; the daily figures are worked out
+//! from the stored values. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
-use super::europe::grid_entity;
+use super::europe::{grid_entity, zone_id};
 use super::parse::steps;
-use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
-use crate::rights::Credit;
-use crate::rights::private_live::{
-    PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE, can_cache_live,
-};
+use super::service::{Fetch, allowed_in, iso, loopback_host, midnight, url};
+use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
+use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -16,23 +14,21 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
-/// Row name in the series cache; no Grid series is called this.
-const STORED: &str = "control-room.trend";
-/// Days kept, and reached on the first read.
-const KEPT_DAYS: i64 = 400;
+/// Days shown, and reached on the first read.
+const SHOWN_DAYS: i64 = 400;
 /// Later reads reach this far, which also picks up revisions.
 const AGAIN_DAYS: i64 = 40;
 /// One request's span: a year of quarters is over the size limit for a body.
 const CHUNK_DAYS: i64 = 90;
-const TTL: i64 = 6 * 3600;
-const RETRY: i64 = 300;
+const TTL: Duration = Duration::hours(6);
+const RETRY: Duration = Duration::minutes(5);
+const SOURCE: &str = "rebase-entsoe";
 
 #[derive(Clone, Copy)]
 struct Measure {
@@ -40,21 +36,24 @@ struct Measure {
     unit: &'static str,
     scope: &'static str,
     rights: &'static str,
+    stored: store::Measure,
 }
 const PRICE: Measure = Measure {
     name: "price.day_ahead.day_ahead_auction_price",
     unit: "EUR/MWh",
     scope: PRIVATE_LIVE_EUROPE_SCOPE,
     rights: "day-ahead-price",
+    stored: store::Measure::DayAheadPrice,
 };
 const LOAD: Measure = Measure {
     name: "consumption.realised_load.total_load",
     unit: "MW",
     scope: PRIVATE_LIVE_POWER_SCOPE,
     rights: "total-load",
+    stored: store::Measure::Load,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 struct Day {
     date: NaiveDate,
     /// Of the values there are, weighted by their length.
@@ -65,15 +64,9 @@ struct Day {
     partial: bool,
 }
 
-/// Each value with the length of its interval.
+/// Each value with the length that its response is labelled with.
 type Points = BTreeMap<DateTime<Utc>, (Duration, f64)>;
 
-fn midnight(date: NaiveDate) -> Option<DateTime<Utc>> {
-    Stockholm
-        .from_local_datetime(&date.and_time(NaiveTime::MIN))
-        .earliest()
-        .map(|at| at.with_timezone(&Utc))
-}
 fn local_date(at: DateTime<Utc>) -> NaiveDate {
     at.with_timezone(&Stockholm).date_naive()
 }
@@ -115,31 +108,38 @@ fn parse(body: &[u8], entity: &str, measure: Measure, into: &mut Points) -> Opti
     Some(())
 }
 
+/// The values with their intervals.
+fn timed(points: &Points) -> Vec<Value> {
+    let starts: Vec<_> = points.keys().copied().collect();
+    let point = |(i, (&at, &(label, value)))| {
+        let i: usize = i;
+        // One response's label stands in where the neighbours do not tell.
+        let near = i.saturating_sub(1)..(i + 2).min(starts.len());
+        let step = steps(&starts[near.clone()], label)[i - near.start];
+        Value::new(at, at + step, value)
+    };
+    points.iter().enumerate().map(point).collect()
+}
+
 /// The days from `first` to `last` that have any value.
-fn daily(points: &Points, first: NaiveDate, last: NaiveDate) -> Vec<Day> {
+fn daily(values: &[Value], first: NaiveDate, last: NaiveDate) -> Vec<Day> {
     // Seconds covered, the value-seconds, the lowest and the highest.
     let mut days: BTreeMap<NaiveDate, (i64, f64, f64, f64)> = BTreeMap::new();
-    let starts: Vec<_> = points.keys().copied().collect();
-    // One response's label stands in where the neighbours do not tell.
-    let fallback = points.values().map(|&(label, _)| label);
-    let timed = fallback.enumerate().map(|(i, label)| {
-        let near = i.saturating_sub(1)..(i + 2).min(starts.len());
-        steps(&starts[near.clone()], label)[i - near.start]
-    });
-    for ((&at, &(_, value)), step) in points.iter().zip(timed) {
-        let date = local_date(at);
+    for v in values {
+        let date = local_date(v.start);
         if date < first || date > last {
             continue;
         }
-        let day = days.entry(date).or_insert((0, 0.0, value, value));
-        day.0 += step.num_seconds();
-        day.1 += value * step.num_seconds() as f64;
-        day.2 = day.2.min(value);
-        day.3 = day.3.max(value);
+        let seconds = (v.end - v.start).num_seconds();
+        let day = days.entry(date).or_insert((0, 0.0, v.value, v.value));
+        day.0 += seconds;
+        day.1 += v.value * seconds as f64;
+        day.2 = day.2.min(v.value);
+        day.3 = day.3.max(v.value);
     }
     days.into_iter()
         .filter_map(|(date, (seconds, sum, min, max))| {
-            let length = midnight(date.succ_opt()?)? - midnight(date)?;
+            let length = midnight(date.succ_opt()?) - midnight(date);
             Some(Day {
                 date,
                 mean: (sum / seconds as f64 * 100.0).round() / 100.0,
@@ -151,92 +151,20 @@ fn daily(points: &Points, first: NaiveDate, last: NaiveDate) -> Vec<Day> {
         .collect()
 }
 
-/// Last good days of one measure. A failed read keeps them, marked stale.
-#[derive(Default, Clone, Serialize, Deserialize)]
-struct Slot {
-    days: Vec<Day>,
-    fetched_at: Option<DateTime<Utc>>,
-    #[serde(skip)]
-    attempted_at: Option<DateTime<Utc>>,
-    #[serde(skip)]
-    failed: bool,
-}
-impl Slot {
-    fn due(&self, now: DateTime<Utc>) -> bool {
-        let (last, ttl) = if self.failed {
-            (self.attempted_at, RETRY)
-        } else {
-            (self.fetched_at, TTL)
-        };
-        last.is_none_or(|at| {
-            // A new day has values of its own, however fresh the last read.
-            now < at || now - at >= Duration::seconds(ttl) || local_date(at) != local_date(now)
-        })
-    }
-    /// Newly read days replace the same dates; old ones are dropped.
-    fn keep(&mut self, new: Vec<Day>, today: NaiveDate) {
-        let mut days: BTreeMap<NaiveDate, Day> = self.days.iter().map(|d| (d.date, *d)).collect();
-        days.extend(new.into_iter().map(|d| (d.date, d)));
-        let oldest = today - Duration::days(KEPT_DAYS);
-        self.days = days.into_values().filter(|d| d.date >= oldest).collect();
-    }
-    fn status(&self) -> &'static str {
-        match (self.fetched_at, self.failed) {
-            (Some(_), false) => "ok",
-            (Some(_), true) => "stale",
-            (None, _) => "unavailable",
-        }
-    }
-}
-
-#[derive(Default, Clone, Serialize, Deserialize)]
-struct Zone {
-    price: Slot,
-    load: Slot,
-}
-
 pub(super) struct Trend {
     fetch: Fetch,
-    /// One lock per zone.
-    zones: Mutex<BTreeMap<String, Arc<Mutex<Zone>>>>,
-    database: Option<SqlitePool>,
+    /// One lock per zone, so that two requests do not read the same.
+    reading: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    store: Store,
 }
 
 impl Trend {
-    pub(super) fn new(fetch: Fetch) -> Self {
+    pub(super) fn new(fetch: Fetch, store: Store) -> Self {
         Self {
             fetch,
-            zones: Mutex::default(),
-            database: None,
+            reading: Mutex::default(),
+            store,
         }
-    }
-
-    pub(super) async fn with_local_cache(self) -> Self {
-        self.with_cache(&cache_path()).await
-    }
-
-    async fn with_cache(mut self, path: &Path) -> Self {
-        if !can_cache_live() {
-            return self;
-        }
-        let Some(pool) = open_cache(path).await else {
-            return self;
-        };
-        match storage::load_series(&pool).await {
-            Ok(rows) => {
-                let zones = self.zones.get_mut();
-                for (entity, name, payload) in rows {
-                    if name == STORED
-                        && let Ok(zone) = serde_json::from_slice::<Zone>(&payload)
-                    {
-                        zones.insert(entity, Arc::new(Mutex::new(zone)));
-                    }
-                }
-            }
-            Err(_) => eprintln!("Cannot read private live cache. Starting fresh."),
-        }
-        self.database = Some(pool);
-        self
     }
 
     /// Every request must answer, or the earlier days are kept as they are.
@@ -246,10 +174,10 @@ impl Trend {
         measure: Measure,
         first: NaiveDate,
         last: NaiveDate,
-    ) -> Option<Vec<Day>> {
+    ) -> Option<Vec<Value>> {
         let mut points = Points::new();
-        let end = midnight(last.succ_opt()?)?;
-        let mut from = midnight(first)?;
+        let end = midnight(last.succ_opt()?);
+        let mut from = midnight(first);
         while from < end {
             let to = (from + Duration::days(CHUNK_DAYS)).min(end);
             let body = (self.fetch)(url(
@@ -267,83 +195,94 @@ impl Trend {
             parse(&body, entity, measure, &mut points)?;
             from = to;
         }
-        Some(daily(&points, first, last))
+        Some(timed(&points))
     }
 
-    /// Reads the measure if it is due. Returns its credit while it is allowed.
-    async fn refresh(&self, entity: &str, measure: Measure, slot: &mut Slot) -> Option<Credit> {
-        let credit = allowed_in(measure.scope, "rebase-entsoe", measure.rights);
-        // After the review period earlier values go too.
-        if credit.is_none() {
-            *slot = Slot::default();
-        }
+    /// The measure's days, read again first if they are due.
+    async fn series(&self, entity: &str, measure: Measure) -> Result<SeriesView, sqlx::Error> {
+        let zone = zone_id(entity).unwrap_or(entity);
+        let mut view = SeriesView {
+            status: "unavailable",
+            days: Vec::new(),
+            source: None,
+        };
+        // After the review period earlier values are not shown either.
+        let Some(credit) = allowed_in(measure.scope, SOURCE, measure.rights) else {
+            return Ok(view);
+        };
+        let job = format!("trend/{}/{zone}", measure.rights);
+        let area = Area::Zone(zone.to_owned());
         let now = Utc::now();
-        if credit.is_some() && slot.due(now) {
-            let today = local_date(now);
+        let today = local_date(now);
+        let mut read = self.store.fetched(&job).await?;
+        // A new day has values of its own, however fresh the last read.
+        let new_day = read.is_some_and(|r| !r.failed && local_date(r.attempted) != today);
+        if new_day || Fetched::due(read, now, TTL, RETRY) {
             // Far back again if the last read is too old to overlap.
-            let back = match slot.fetched_at {
-                Some(at) if now - at < Duration::days(AGAIN_DAYS - 1) => AGAIN_DAYS,
-                _ => KEPT_DAYS,
+            let back = match read.and_then(|r| r.covered) {
+                Some((_, to)) if now - to < Duration::days(AGAIN_DAYS - 1) => AGAIN_DAYS,
+                _ => SHOWN_DAYS,
             };
             let first = today - Duration::days(back);
             let result = self.read(entity, measure, first, today).await;
             // Waiting for the source can take longer than the retry spacing.
-            let now = Utc::now();
-            slot.attempted_at = Some(now);
-            slot.failed = result.is_none();
-            if let Some(days) = result {
-                slot.keep(days, today);
-                slot.fetched_at = Some(now);
+            let read_at = Utc::now();
+            match result {
+                Some(values) => {
+                    let key = Key {
+                        measure: measure.stored,
+                        area: area.clone(),
+                        variant: String::new(),
+                        source: SOURCE,
+                        unit: measure.unit,
+                    };
+                    let answer = Answer {
+                        covers: Some((midnight(first), now)),
+                        ..Answer::new(&job, vec![(key, values)])
+                    };
+                    self.store.save(answer, read_at).await;
+                }
+                None => self.store.save_failure(&job, read_at).await,
             }
+            read = self.store.fetched(&job).await?;
         }
-        credit
+        view.status = Fetched::status(read);
+        // What other views have read of it is there too, but is not a trend.
+        if read.and_then(|r| r.succeeded).is_none() {
+            return Ok(view);
+        }
+        let first = today - Duration::days(SHOWN_DAYS);
+        let (from, to) = (midnight(first), midnight(today + Duration::days(1)));
+        let found = self.store.read(measure.stored, &area, from, to).await?;
+        let own = found.iter().find(|s| s.source == SOURCE);
+        view.days = own.map_or(Vec::new(), |s| daily(&s.values, first, today));
+        if !view.days.is_empty() {
+            view.source = Some(SourceView {
+                attribution: credit.attribution,
+                terms: credit.terms,
+                source: credit.source,
+            });
+        }
+        Ok(view)
     }
 
-    async fn trend(&self, id: String, entity: String) -> Body {
-        let zone = self
-            .zones
+    async fn trend(&self, id: String, entity: String) -> Result<Body, sqlx::Error> {
+        let lock = self
+            .reading
             .lock()
             .await
             .entry(entity.clone())
             .or_default()
             .clone();
-        let mut zone = zone.lock().await;
-        let read_at = (zone.price.fetched_at, zone.load.fetched_at);
-        let price = self.refresh(&entity, PRICE, &mut zone.price).await;
-        let load = self.refresh(&entity, LOAD, &mut zone.load).await;
-        if read_at != (zone.price.fetched_at, zone.load.fetched_at) {
-            self.save(&entity, &zone).await;
-        }
-        let series = |slot: &Slot, credit: &Option<Credit>| SeriesView {
-            status: slot.status(),
-            days: slot.days.clone(),
-            source: credit
-                .as_ref()
-                .filter(|_| !slot.days.is_empty())
-                .map(|credit| SourceView {
-                    attribution: credit.attribution,
-                    terms: credit.terms,
-                    source: credit.source,
-                }),
-        };
-        Body {
+        let _only = lock.lock().await;
+        let (price, load) =
+            tokio::try_join!(self.series(&entity, PRICE), self.series(&entity, LOAD))?;
+        Ok(Body {
             mode: "private-live-trend",
             zone: id,
-            price: series(&zone.price, &price),
-            load: series(&zone.load, &load),
-        }
-    }
-
-    async fn save(&self, entity: &str, zone: &Zone) {
-        if let Some(pool) = &self.database
-            && can_cache_live()
-            && let Ok(payload) = serde_json::to_vec(zone)
-            && storage::save_series(pool, entity, STORED, payload)
-                .await
-                .is_err()
-        {
-            eprintln!("Cannot save private live cache. Keeping values in memory.");
-        }
+            price,
+            load,
+        })
     }
 }
 
@@ -389,8 +328,8 @@ async fn trend(
     };
     // A task of its own: a disconnecting client must not cancel the read.
     match tokio::spawn(async move { service.trend(id, entity).await }).await {
-        Ok(body) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Ok(Ok(body)) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -409,7 +348,7 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, month, day).unwrap()
     }
     fn quarters(day: NaiveDate, count: i64, value: f64) -> Points {
-        let start = midnight(day).unwrap();
+        let start = midnight(day);
         (0..count)
             .map(|i| {
                 let step = Duration::minutes(15);
@@ -421,34 +360,19 @@ mod tests {
     #[test]
     fn a_day_follows_the_clock_changes_and_keeps_negative_and_zero() {
         for (day, whole) in [(date(3, 29), 92), (date(10, 25), 100), (date(1, 15), 96)] {
-            let days = daily(&quarters(day, whole, -5.0), day, day);
+            let days = daily(&timed(&quarters(day, whole, -5.0)), day, day);
             assert_eq!(
                 (days.len(), days[0].partial, days[0].mean),
                 (1, false, -5.0)
             );
-            assert!(daily(&quarters(day, whole - 1, 0.0), day, day)[0].partial);
+            assert!(daily(&timed(&quarters(day, whole - 1, 0.0)), day, day)[0].partial);
         }
         let mut points = quarters(date(1, 15), 2, -10.0);
-        let later = midnight(date(1, 15)).unwrap() + Duration::hours(1);
+        let later = midnight(date(1, 15)) + Duration::hours(1);
         points.insert(later, (Duration::hours(1), 0.0));
-        let day = daily(&points, date(1, 15), date(1, 15))[0];
+        let day = daily(&timed(&points), date(1, 15), date(1, 15))[0];
         // Half an hour at -10 and an hour at 0.
         assert_eq!((day.mean, day.min, day.max), (-3.33, -10.0, 0.0));
-    }
-
-    #[test]
-    fn a_revised_day_replaces_the_earlier_one() {
-        let day = |d, mean| Day {
-            date: date(3, d),
-            mean,
-            min: mean,
-            max: mean,
-            partial: false,
-        };
-        let mut slot = Slot::default();
-        slot.keep(vec![day(1, 1.0), day(2, 2.0)], date(3, 2));
-        slot.keep(vec![day(2, 3.0)], date(3, 3));
-        assert_eq!(slot.days, [day(1, 1.0), day(2, 3.0)]);
     }
 
     fn fake(calls: Arc<AtomicUsize>, down: Arc<AtomicBool>) -> Fetch {
@@ -467,29 +391,42 @@ mod tests {
 
     #[tokio::test]
     async fn a_year_is_read_in_parts_once_and_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.sqlite");
-        let (calls, down) = (Arc::new(AtomicUsize::new(0)), Arc::default());
-        let service = Trend::new(fake(calls.clone(), down))
-            .with_cache(&path)
-            .await;
-        let body = service.trend("SE3".into(), "SE-SE3".into()).await;
+        let store = Store::in_memory().await.unwrap();
+        let (calls, down) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let service = Trend::new(fake(calls.clone(), down.clone()), store.clone());
+        let read = async |service: &Trend| {
+            let body = service.trend("SE3".into(), "SE-SE3".into()).await;
+            body.unwrap()
+        };
+        let body = read(&service).await;
         assert_eq!((body.price.status, body.load.days.len()), ("ok", 1));
         // Five parts of a year for each of the two measures.
         assert_eq!(calls.load(Ordering::SeqCst), 10);
-        let again = Trend::new(fake(calls.clone(), Arc::default()))
-            .with_cache(&path)
-            .await;
-        let body = again.trend("SE3".into(), "SE-SE3".into()).await;
-        assert_eq!(body.price.days.len(), 1);
+        let again = Trend::new(fake(calls.clone(), down.clone()), store.clone());
+        assert_eq!(read(&again).await.price.days.len(), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 10);
+        // Then only the last weeks, in one part each.
+        store.age(Duration::hours(7)).await;
+        assert_eq!(read(&again).await.price.status, "ok");
+        assert_eq!(calls.load(Ordering::SeqCst), 12);
+        // What was read stays when the source does not answer.
+        store.age(Duration::hours(7)).await;
+        down.store(true, Ordering::SeqCst);
+        let body = read(&again).await;
+        assert_eq!((body.price.status, body.price.days.len()), ("stale", 1));
     }
 
     #[tokio::test]
     async fn a_source_that_does_not_answer_is_unavailable() {
         let down = Arc::new(AtomicBool::new(true));
-        let service = Trend::new(fake(Arc::default(), down));
-        let body = service.trend("SE3".into(), "SE-SE3".into()).await;
+        let service = Trend::new(
+            fake(Arc::default(), down),
+            Store::in_memory().await.unwrap(),
+        );
+        let body = service.trend("SE3".into(), "SE-SE3".into()).await.unwrap();
         assert_eq!(body.price.status, "unavailable");
         assert!(body.price.days.is_empty() && body.price.source.is_none());
     }
