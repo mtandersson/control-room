@@ -457,7 +457,11 @@ impl Europe {
                     let Ok((read_at, values, direct, other)) = stored else {
                         continue;
                     };
-                    let age = (wall - read_at).to_std().unwrap_or_default();
+                    let mut age = (wall - read_at).to_std().unwrap_or_default();
+                    // Rows from before history was kept are read at once.
+                    if serde_json::from_slice::<Stored>(&payload).is_err() {
+                        age = spec.group.refresh();
+                    }
                     let entry = Entry {
                         values: Some(values),
                         due: Some(now + spec.group.refresh().saturating_sub(age)),
@@ -654,13 +658,17 @@ impl Europe {
                         if let Some((values, direct)) = result {
                             let now = Utc::now();
                             entry.keep(values, direct, now);
-                            entry.read_at = Some(now);
+                            // A fallback answer may be partial: reach far
+                            // back again until ENTSO-E itself has answered.
+                            if direct || !(this.entsoe && spec.direct.is_some()) {
+                                entry.read_at = Some(now);
+                            }
                             entry.due = Some(Instant::now() + spec.group.refresh());
                         } else {
                             entry.due = Some(Instant::now() + RETRY);
                         }
-                        entry.read_at.filter(|_| succeeded).and_then(|at| {
-                            let stored = (at, &entry.values, entry.direct, entry.other);
+                        succeeded.then_some(()).and_then(|()| {
+                            let stored = (Utc::now(), &entry.values, entry.direct, entry.other);
                             serde_json::to_vec(&stored).ok()
                         })
                     };
@@ -844,6 +852,14 @@ impl Europe {
                         .map(|v| v.start)
                         .filter(|&start| start <= now && now - start < Duration::hours(SHOWN_HOURS))
                         .max()
+                        // An earlier time shows only what covers it.
+                        .filter(|&start| {
+                            !past
+                                || forward
+                                    .iter()
+                                    .chain(&reverse)
+                                    .any(|v| v.start == start && now < v.end)
+                        })
                         .map(|start| {
                             let running = forward
                                 .iter()
@@ -1015,6 +1031,10 @@ impl British {
         british.series = chart.into_iter().map(euro).collect();
         british.source = Some(provider);
         british.used = vec![(provider, "day-ahead-price"), ("ecb", "day-ahead-price")];
+        // The chart shows the auction even when the price is the index.
+        if !values(gb::DAY_AHEAD).is_empty() {
+            british.used.push(("neso", "day-ahead-price"));
+        }
         british
     }
 }
@@ -1079,7 +1099,11 @@ async fn europe(
         return StatusCode::FORBIDDEN.into_response();
     }
     let zone = selection.zone.as_deref();
-    let snapshot = service.snapshot(zone, selection.at).await;
+    // Nothing is kept from before this, and nothing has happened after now.
+    let now = Utc::now();
+    let oldest = now - Duration::days(KEPT_DAYS) - Duration::hours(1);
+    let at = selection.at.map(|at| at.clamp(oldest, now));
+    let snapshot = service.snapshot(zone, at).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
 }
 
