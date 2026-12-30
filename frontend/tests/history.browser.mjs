@@ -224,7 +224,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.history-input optgroup')].map(g=>g.label).sort()`),['NESO Daily Demand Update','NESO Historic Demand (2026 archive)']);
  assert.ok(!await evaluate(`document.querySelector('[data-zone="DK1"],[data-zone="NO2"]')`),'history-only geometry aliases retain source geometry IDs');
  await until(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]')?.dataset.lane==='-0.5'`);
- assert.ok(await evaluate(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]').textContent.includes('Invented Link A')`));
+ assert.ok(await evaluate(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]').textContent.includes('Invented Link A') && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-one"]').dataset.placement==='gap'`));
  async function chooseSeries(id){
    await evaluate(`(()=>{const el=document.querySelector('.history-input select');el.value=${JSON.stringify(id)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
  }
@@ -235,7 +235,7 @@ async function until(expression){for(let i=0;i<100;i++){if(await evaluate(expres
  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13});
  try { await until(`document.querySelector('.inspector h2')?.textContent.includes('Invented Link B') && document.querySelector('.price-table summary')?.textContent.includes('(48)') && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]')?.dataset.lane==='0.5'`);}catch(error){console.error('Invented named fixture marker diagnostics',JSON.stringify(await evaluate(`({heading:document.querySelector('.inspector h2')?.textContent,series:document.querySelector('.history-input select')?.value,points:document.querySelector('.price-table summary')?.textContent,markers:[...document.querySelectorAll('.flow-marker')].map(e=>[e.dataset.border,e.dataset.lane,e.textContent]),zones:[...document.querySelectorAll('.zone-marker')].map(e=>e.dataset.zone)})`)));throw error;}
  assert.equal((await extractRows())['neso-archive2026-fixture-two'],'0');
- assert.ok(await evaluate(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]').tagName==='BUTTON' && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]').getAttribute('aria-pressed')==='true'`));
+ assert.ok(await evaluate(`document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]').tagName==='BUTTON' && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]').getAttribute('aria-pressed')==='true' && document.querySelector('.flow-marker[data-border="neso-archive2026-fixture-two"]').dataset.placement==='gap'`));
  // The selected exact link remains an accessible pointer target; clicking it
  // must not change its product or substitute a neighboring parallel link.
  await evaluate(`window.scrollTo(0,0)`);

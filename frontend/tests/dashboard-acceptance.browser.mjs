@@ -66,19 +66,30 @@ try{
   await evaluate(`[...document.querySelectorAll('.inspector button')].find(b=>b.textContent==='Zone price').click()`);
   await until(`!new URL(location.href).searchParams.has('border')&&document.querySelector('.price-table summary')?.textContent==='Price values · selectable table (192)'`);
   assert.ok(await evaluate(`document.querySelector('.price-table thead').textContent.includes('EUR/MWh')`));
-  // Schematic line hit target, not a marker. Map is still north-up; the
-  // existing bottom-anchored zone labels identify the endpoints without
-  // exposing the map object or adding a production debug hook.
+  // Schematic boundary indicator hit target, not its DOM label. The
+  // label is top-anchored 24 px below the compact geographic indicator.
+  // Decluttering can legitimately hide any particular unselected label;
+  // use the actual visible boundary markers, not zone-center geometry.
   await evaluate(`(()=>{const z=document.querySelector('#zone-select');z.value='SE4';z.dispatchEvent(new Event('change',{bubbles:true}));[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Nordics').click();window.scrollTo(0,0);})()`);
-  await until(`document.querySelector('[data-zone=SE3]')!==null&&document.querySelector('[data-zone=SE4]')!==null`);
-  const linePoints=await evaluate(`(()=>{const anchor=id=>{const r=document.querySelector('[data-zone='+id+']').getBoundingClientRect();return [r.x+r.width/2-(id==='SE4'?17:0),r.bottom];};const a=anchor('SE3'),b=anchor('SE4');return [0.35,0.42,0.58,0.66].map(t=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]).filter(([x,y])=>document.elementFromPoint(x,y)?.tagName==='CANVAS');})()`);
-  assert.ok(linePoints.length>0,'uncovered schematic line point exists');let picked=false;
-  for(const [x,y] of linePoints){
-   await call('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});await delay(200);
-   if(await evaluate(`new URL(location.href).searchParams.get('border')==='SE3-SE4'`)){picked=true;break;}
+  await until(`document.querySelector('.flow-marker[data-placement=boundary]')!==null`);
+  async function pickBoundary(){
+   const targets=await evaluate(`(()=>{const active=new URL(location.href).searchParams.get('border');return [...document.querySelectorAll('.flow-marker[data-placement=boundary]')].filter(e=>e.dataset.border!==active).map(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y-24;return {id:e.dataset.border,points:[[x,y],[x-3,y],[x+3,y],[x,y-3],[x,y+3]].filter(([x,y])=>document.elementFromPoint(x,y)?.tagName==='CANVAS')};}).filter(t=>t.points.length);})()`);
+   assert.ok(targets.length>0,'uncovered boundary indicator point exists');
+   for(const target of targets)for(const [x,y] of target.points){
+    await call('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await call('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});await delay(200);
+    if(await evaluate(`new URL(location.href).searchParams.get('border')===${JSON.stringify(target.id)}`))return target.id;
+   }
+   assert.fail('native pointer on a unique short boundary indicator must select its exact pair');
   }
-  assert.ok(picked,'pointer on uncovered unique path selects exact SE3-SE4, not a zone or crossing');
+  const firstBoundary=await pickBoundary();
   await until(`document.querySelector('.price-table summary')?.textContent==='Signed flow values · selectable table (192)'`);
+  // Zoom and exercise another compact boundary indicator at the new camera.
+  // A selected tag may relocate but the geographic anchor does not.
+  await evaluate(`document.querySelector('.maplibregl-ctrl-zoom-in').click()`);await delay(800);
+  await until(`[...document.querySelectorAll('.flow-marker[data-placement=boundary]')].some(e=>e.dataset.border!==${JSON.stringify(firstBoundary)})`);
+  const secondBoundary=await pickBoundary();assert.notEqual(firstBoundary,secondBoundary);
+  await evaluate(`document.querySelector('#all-flows-title').closest('details').open=true;document.querySelector('#all-flows-title').closest('section').querySelector('[data-flow-choice=SE3-SE4]').click()`);
+  await until(`new URL(location.href).searchParams.get('border')==='SE3-SE4' && document.querySelector('.price-table summary')?.textContent==='Signed flow values · selectable table (192)'`);
   await evaluate(`(()=>{const original=window.fetch;window.__heldFlow=false;window.__releasedFlow=false;window.fetch=async (input,init)=>{const u=new URL(String(input),location.origin);if(u.pathname==='/api/v1/series'&&u.searchParams.get('series_id')==='flow:DK2-SE4'){const response=await original(input,{...init,signal:undefined});window.__heldFlow=true;await new Promise(r=>window.__releaseFlow=r);window.__releasedFlow=true;return response;}return original(input,init);};})()`);
   await evaluate(`document.querySelector('#all-flows-title').closest('details').open=true;document.querySelector('#all-flows-title').closest('section').querySelector('[data-flow-choice=DK2-SE4]').click()`);await until(`window.__heldFlow===true`);
   await evaluate(`document.querySelector('#all-flows-title').closest('section').querySelector('[data-flow-choice=SE3-SE4]').click()`);

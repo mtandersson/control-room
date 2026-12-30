@@ -179,3 +179,60 @@ test('offline context label avoids horizontal/vertical/diagonal physical lines a
 });
 
 import "./named-link.test.mjs";
+
+import { boundaryAnchor, pairAnchors, screenGlyph, GLYPH_LENGTH_PX, GLYPH_LANE_PX } from '../src/dashboard/flow-anchors.ts';
+const rectangle=(x0,y0,x1,y1)=>({type:'Polygon',coordinates:[[[x0,y0],[x1,y0],[x1,y1],[x0,y1],[x0,y0]]]});
+test('schematic placement uses a shared seam or the nearest separated polygon edges, never zone centers',()=>{
+ const a=rectangle(0,0,1,1),b=rectangle(1,0,2,1),gap=rectangle(4,0,5,1);
+ const shared=boundaryAnchor(a,b);assert.equal(shared.kind,'boundary');
+ assert.ok(Math.abs(shared.center[0]-1)<1e-8);assert.ok(shared.towardA[0]<1&&shared.towardB[0]>1);
+ const separated=boundaryAnchor(a,gap);assert.equal(separated.kind,'gap');
+ assert.ok(Math.abs(separated.center[0]-2.5)<1e-8);assert.ok(Math.abs(separated.towardA[0]-1)<1e-8&&Math.abs(separated.towardB[0]-4)<1e-8);
+ assert.equal(boundaryAnchor(a,a),null,'overlapping identical geometry cannot authorize a directional anchor');
+ assert.equal(boundaryAnchor(rectangle(1,1,2,2),rectangle(0,0,3,3)),null,'nested occupied geometry is not a gap');
+ const hole={type:'Polygon',coordinates:[rectangle(0,0,5,5).coordinates[0],rectangle(1,1,4,4).coordinates[0]]};
+ assert.equal(boundaryAnchor(rectangle(2,2,3,3),hole).kind,'gap','holes remain unoccupied geometry');
+ const resolve=pairAnchors(new Map([['A',a],['B',b],['C',gap]]));
+ assert.equal(resolve('A','absent'),null);assert.equal(resolve('A','A'),null);
+ assert.strictEqual(resolve('A','B'),resolve('A','B'),'pair computation is cached');
+ const reversed=resolve('B','A');assert.deepEqual(reversed.center,shared.center);assert.deepEqual(reversed.towardA,shared.towardB);assert.deepEqual(reversed.towardB,shared.towardA);
+});
+test('every catalogued zone pair has a finite deterministic schematic anchor including British subsea pairs',async()=>{
+ const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
+ const ids=new Map(geo.features.map(f=>[({SE_3:'SE3',SE_4:'SE4',DK_2:'DK2'})[f.properties.zone]??f.properties.zone,f.geometry]));
+ const catalog=await readFile(new URL('../../src/demo/catalog.rs',import.meta.url),'utf8');
+ // Test the actual current catalog plus both named-history geometry aliases,
+ // without fixing the catalog size or requiring an extra copy of its entries.
+ const pairs=[...catalog.matchAll(/border!\("([^\"]+)", "([^\"]+)"\)/g)].map(([,a,b])=>[a,b]);
+ // These separately reviewed historical aliases must always be tested even
+ // if a future demo catalog does not include them. Deduplicate the union.
+ pairs.push(['GB','NO_2'],['DK_1','GB']);
+ const unique=[...new Map(pairs.map(p=>[p.join('|'),p])).values()];
+ const resolve=pairAnchors(ids);
+ for(const [a,b] of unique){
+  const anchor=resolve(a,b);assert.ok(anchor,`${a}↔${b} placement`);
+  assert.ok([anchor.center,anchor.towardA,anchor.towardB].flat().every(Number.isFinite),`${a}↔${b} finite`);
+  assert.ok(['boundary','gap'].includes(anchor.kind));
+  assert.deepEqual(resolve(b,a).center,anchor.center);
+  assert.notDeepEqual(anchor.towardA,anchor.towardB);
+ }
+ assert.equal(resolve('SE3','SE4').kind,'boundary');
+ assert.equal(resolve('DE_LU','DK_1').kind,'boundary','simplified outlines may intersect without a common segment');
+ for(const [a,b] of [['DK2','SE4'],['GB','NO_2'],['DK_1','GB']])assert.equal(resolve(a,b).kind,'gap');
+});
+test('short glyph length, sign, zero/missing and parallel lanes are stable at all settled viewport scales',()=>{
+ const anchor=boundaryAnchor(rectangle(0,0,1,1),rectangle(1,0,2,1));
+ const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+ for(const zoom of [2,3.8,5,8]){
+  const scale=2**zoom,project=([x,y])=>[x*scale+200,-y*scale+100];
+  const forward=screenGlyph(anchor,project,625,-0.5),reverse=screenGlyph(anchor,project,-625,-0.5);
+  assert.equal(forward.kind,'arrow');assert.ok(forward.end[0]>forward.start[0]);
+  assert.deepEqual(forward.center,reverse.center);assert.deepEqual(forward.start,reverse.end);assert.deepEqual(forward.end,reverse.start);
+  assert.ok(Math.abs(dist(forward.start,forward.end)-GLYPH_LENGTH_PX)<1e-8);
+  assert.ok(Math.abs(Math.cos((forward.bearing-reverse.bearing)*Math.PI/180)+1)<1e-8);
+  const other=screenGlyph(anchor,project,0,0.5),missing=screenGlyph(anchor,project,null,0.5);
+  assert.equal(other.kind,'zero');assert.equal(missing.kind,'missing');assert.deepEqual(other.center,missing.center);
+  assert.ok(Math.abs(dist(other.center,forward.center)-GLYPH_LANE_PX)<1e-8);
+ }
+ assert.equal(screenGlyph(anchor,()=>[0,0],123),null,'invalid viewport projection must omit glyph');
+});
