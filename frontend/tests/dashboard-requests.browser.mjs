@@ -41,7 +41,11 @@ try {
   await call('Fetch.enable',{patterns:[{urlPattern:'*/api/v1/series?*',requestStage:'Request'}]});
   await evaluate(`document.querySelector('.range-buttons button:last-child').click()`);
   await until(`document.body.textContent.includes('Previous chart') && document.querySelector('.price-table summary')?.textContent.includes('192') && document.querySelector('.chart svg')!==null`);
-  assert.ok(paused.length===1,'new range requests once');
+  // The label shows before the browser reports the held request. Wait for the
+  // report, then long enough for a second request to appear.
+  for(let i=0;i<100&&paused.length===0;i++)await new Promise(r=>setTimeout(r,50));
+  await new Promise(r=>setTimeout(r,250));
+  assert.equal(paused.length,1,'new range requests once');
   await call('Fetch.continueRequest',{requestId:paused.shift()});
   await call('Fetch.disable');
   await until(`!document.body.textContent.includes('Previous chart') && document.querySelector('.price-table summary')?.textContent.includes('576')`);
