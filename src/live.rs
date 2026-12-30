@@ -2,6 +2,7 @@
 //! an overview of Europe, and production and grid frequency. The default demo never constructs these routers
 //! or their client.
 //! See `docs/private-live.md`.
+mod entsoe;
 mod europe;
 mod parse;
 mod power;
@@ -19,6 +20,9 @@ pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
 pub const GRID_KEY: &str = "REBASE_GRID";
 /// Optional Fingrid open data API key. Without it Fingrid is not contacted.
 pub const FINGRID_KEY: &str = "FINGRID";
+/// Optional ENTSO-E Transparency Platform token. Without it the Europe view
+/// reads ENTSO-E data through the Rebase Grid API only.
+pub const ENTSOE_KEY: &str = "ENTSOE";
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
@@ -34,17 +38,21 @@ pub enum ConfigError {
 pub async fn router(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
+    entsoe_key: Option<Confidential<String>>,
 ) -> Result<axum::Router, reqwest::Error> {
     let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
-    // One client for both, so that each key still goes to its own origin only.
-    let (fetch, post) = service::network(grid_key, fingrid_key)?;
+    let entsoe = entsoe_key.is_some();
+    // One shared client; each key still goes to its own origin only.
+    let (fetch, post) = service::network(grid_key, fingrid_key, entsoe_key)?;
     let mut se = Service::new(fetch.clone());
     if fingrid {
         se = se.with_fingrid();
     }
-    let europe = europe::Europe::new(fetch.clone(), keyed)
-        .with_local_cache()
-        .await;
+    let mut europe = europe::Europe::new(fetch.clone(), keyed);
+    if entsoe {
+        europe = europe.with_entsoe();
+    }
+    let europe = europe.with_local_cache().await;
     let power = power::Power::new(fetch, post).with_local_cache().await;
     Ok(service::router(se.with_local_cache().await)
         .merge(europe::router(europe))

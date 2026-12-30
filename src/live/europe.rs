@@ -1,7 +1,9 @@
 //! Europe-wide day-ahead prices, physical flows and transfer capacity from the
-//! Rebase Grid API. One HTTP request per series, paced to the API's limit, so
+//! Rebase Grid API and, with a token, directly from ENTSO-E, which is then
+//! read first. Series are read one at a time, paced to the APIs' limits, so
 //! the cache fills progressively. Each series is kept in the private SQLite
 //! cache, and collection stops when nobody has asked for the view for a while.
+use super::entsoe;
 use super::service::{Fetch, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url};
 use crate::demo::ZONES as PLACES;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
@@ -22,8 +24,13 @@ use tokio::{sync::Mutex, time::Instant};
 /// address, of which the SE1–SE4 view takes eight at once every five minutes.
 const KEYED_SPACING: std::time::Duration = std::time::Duration::from_millis(300);
 const OPEN_SPACING: std::time::Duration = std::time::Duration::from_millis(5500);
+/// A series read from ENTSO-E takes at most two requests, so this stays under
+/// 200 a minute of the 400 that one token allows.
+const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
 /// Collection continues this long after the latest request for the view.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+/// A stored series: when it was read, its values and whether ENTSO-E gave them.
+type Stored = (DateTime<Utc>, Vec<Value>, bool);
 /// Older flows and capacity are no longer shown as the latest ones.
 const SHOWN_HOURS: i64 = 12;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
@@ -41,7 +48,12 @@ struct CatalogZone {
     id: String,
     /// Rebase Grid entity id.
     entity: String,
+    /// ENTSO-E energy identification code.
+    eic: String,
     price: bool,
+    /// The Grid API has no such series; read only with an ENTSO-E token.
+    #[serde(default)]
+    entsoe_only: bool,
 }
 /// Positive flow and `forward` capacity are `a` → `b`.
 #[derive(Deserialize)]
@@ -123,12 +135,27 @@ struct SeriesId {
 struct Spec {
     id: SeriesId,
     group: Group,
+    /// Publisher as the Grid API names it.
     provider: &'static str,
     unit: &'static str,
+    /// How to read it from ENTSO-E itself, where that is possible.
+    direct: Option<Direct>,
+    /// The Grid API does not have it.
+    direct_only: bool,
+}
+/// ENTSO-E area codes of a series.
+#[derive(Clone)]
+enum Direct {
+    Price(String),
+    /// Net of both directions, positive `from` → `to`.
+    Flow(String, String),
+    Ntc(String, String),
 }
 
-fn specs(catalog: &Catalog) -> Vec<Spec> {
-    let spec = |group, entity: &str, name: String, provider, unit| Spec {
+/// `entsoe` adds what only a token can read: zones the Grid API lacks, and
+/// NTC on connections it has no capacity measure for.
+fn specs(catalog: &Catalog, entsoe: bool) -> Vec<Spec> {
+    let spec = |group, entity: &str, name: String, provider, unit, direct| Spec {
         id: SeriesId {
             entity: entity.to_owned(),
             name,
@@ -136,16 +163,30 @@ fn specs(catalog: &Catalog) -> Vec<Spec> {
         group,
         provider,
         unit,
+        direct,
+        direct_only: false,
+    };
+    let eic = |id: &str| {
+        let zone = catalog.zones.iter().find(|z| z.id == id);
+        zone.expect("border ends are zones").eic.clone()
     };
     let mut specs = Vec::new();
-    for zone in catalog.zones.iter().filter(|z| z.price) {
-        specs.push(spec(
-            Group::Price,
-            &zone.entity,
-            PRICE.into(),
-            "entsoe",
-            "EUR/MWh",
-        ));
+    for zone in catalog
+        .zones
+        .iter()
+        .filter(|z| z.price && (entsoe || !z.entsoe_only))
+    {
+        specs.push(Spec {
+            direct_only: zone.entsoe_only,
+            ..spec(
+                Group::Price,
+                &zone.entity,
+                PRICE.into(),
+                "entsoe",
+                "EUR/MWh",
+                Some(Direct::Price(zone.eic.clone())),
+            )
+        });
     }
     for border in &catalog.borders {
         specs.push(spec(
@@ -154,21 +195,35 @@ fn specs(catalog: &Catalog) -> Vec<Spec> {
             FLOW.into(),
             "entsoe",
             "MW",
+            Some(Direct::Flow(eic(&border.a), eic(&border.b))),
         ));
     }
-    for capacity in catalog.borders.iter().filter_map(|b| b.capacity.as_ref()) {
-        for direction in ["forward", "reverse"] {
-            let provider = match capacity.kind {
-                Kind::Ntc => "entsoe",
-                _ => "jao",
+    for border in &catalog.borders {
+        let (entity, kind, direct_only) = match &border.capacity {
+            Some(c) => (&c.entity, c.kind, false),
+            None if entsoe => (&border.entity, Kind::Ntc, true),
+            None => continue,
+        };
+        for (direction, from, to) in [
+            ("forward", &border.a, &border.b),
+            ("reverse", &border.b, &border.a),
+        ] {
+            // JAO's flow-based values are not on the Transparency Platform.
+            let (provider, direct) = match kind {
+                Kind::Ntc => ("entsoe", Some(Direct::Ntc(eic(from), eic(to)))),
+                _ => ("jao", None),
             };
-            specs.push(spec(
-                Group::Capacity,
-                &capacity.entity,
-                capacity_name(capacity.kind, direction),
-                provider,
-                "MW",
-            ));
+            specs.push(Spec {
+                direct_only,
+                ..spec(
+                    Group::Capacity,
+                    entity,
+                    capacity_name(kind, direction),
+                    provider,
+                    "MW",
+                    direct,
+                )
+            });
         }
     }
     specs
@@ -242,6 +297,8 @@ struct Entry {
     /// When to read again; `None` has never been tried.
     due: Option<Instant>,
     failed: bool,
+    /// The values came from ENTSO-E itself, not through the Grid API.
+    direct: bool,
 }
 impl Entry {
     fn status(&self) -> &'static str {
@@ -265,8 +322,11 @@ struct Cache {
 pub struct Europe {
     fetch: Fetch,
     keyed: bool,
+    entsoe: bool,
     catalog: Catalog,
     specs: Vec<Spec>,
+    /// When the Grid API may be asked next.
+    grid_slot: Mutex<Option<Instant>>,
     cache: Mutex<Cache>,
     database: Option<SqlitePool>,
 }
@@ -274,11 +334,11 @@ pub struct Europe {
 fn allowed(provider: &str, series: &str) -> Option<crate::rights::Credit> {
     allowed_in(PRIVATE_LIVE_EUROPE_SCOPE, provider, series)
 }
-fn rights_provider(provider: &str) -> &'static str {
-    if provider == "jao" {
-        "rebase-jao"
-    } else {
-        "rebase-entsoe"
+fn rights_provider(provider: &str, direct: bool) -> &'static str {
+    match (provider, direct) {
+        ("jao", _) => "rebase-jao",
+        (_, true) => "entsoe",
+        (_, false) => "rebase-entsoe",
     }
 }
 
@@ -286,15 +346,25 @@ impl Europe {
     /// `keyed` says that `fetch` authenticates to the Grid API.
     pub fn new(fetch: Fetch, keyed: bool) -> Self {
         let catalog = catalog();
-        let specs = specs(&catalog);
+        let specs = specs(&catalog, false);
         Self {
             fetch,
             keyed,
+            entsoe: false,
             catalog,
             specs,
+            grid_slot: Mutex::default(),
             cache: Mutex::default(),
             database: None,
         }
+    }
+
+    /// Read ENTSO-E's series from ENTSO-E first. `fetch` must then
+    /// authenticate to the Transparency Platform.
+    pub fn with_entsoe(mut self) -> Self {
+        self.entsoe = true;
+        self.specs = specs(&self.catalog, true);
+        self
     }
 
     pub async fn with_local_cache(self) -> Self {
@@ -318,9 +388,12 @@ impl Europe {
                     let Some(spec) = self.specs.iter().find(|s| s.id == id) else {
                         continue;
                     };
-                    let Ok((read_at, values)) =
+                    // Rows written before ENTSO-E was read have two fields.
+                    let stored = serde_json::from_slice::<Stored>(&payload).or_else(|_| {
                         serde_json::from_slice::<(DateTime<Utc>, Vec<Value>)>(&payload)
-                    else {
+                            .map(|(at, values)| (at, values, false))
+                    });
+                    let Ok((read_at, values, direct)) = stored else {
                         continue;
                     };
                     let age = (wall - read_at).to_std().unwrap_or_default();
@@ -328,6 +401,7 @@ impl Europe {
                         values: Some(values),
                         due: Some(now + spec.group.refresh().saturating_sub(age)),
                         failed: false,
+                        direct,
                     };
                     entries.insert(id, entry);
                 }
@@ -353,10 +427,94 @@ impl Europe {
         overdue.map(|(_, spec)| spec)
     }
 
-    async fn read(&self, spec: &Spec) -> Option<Vec<Value>> {
-        allowed(rights_provider(spec.provider), spec.group.rights())?;
+    /// Values and whether they came from ENTSO-E itself. The Grid API is the
+    /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
+    async fn read(&self, spec: &Spec) -> Option<(Vec<Value>, bool)> {
         let now = Utc::now();
         let (back, ahead) = spec.group.window();
+        let (start, end) = (now - Duration::hours(back), now + Duration::hours(ahead));
+        let mut direct = None;
+        if let Some(route) = spec.direct.as_ref().filter(|_| self.entsoe) {
+            direct = self.read_entsoe(spec, route, start, end).await;
+        }
+        let shown = |values: &Vec<Value>| match spec.group {
+            Group::Flow => values
+                .last()
+                .is_some_and(|v| now - v.start < Duration::hours(SHOWN_HOURS)),
+            _ => !values.is_empty(),
+        };
+        if spec.direct_only || direct.as_ref().is_some_and(shown) {
+            return direct.map(|values| (values, true));
+        }
+        let grid = self.read_grid(spec, start, end).await;
+        match (grid, direct) {
+            (Some(grid), _) if !grid.is_empty() => Some((grid, false)),
+            (_, Some(direct)) if !direct.is_empty() => Some((direct, true)),
+            // An answer without values, unless the fallback failed: then the
+            // read is retried and earlier values are kept.
+            (grid, _) => grid.map(|values| (values, false)),
+        }
+    }
+
+    async fn read_entsoe(
+        &self,
+        spec: &Spec,
+        route: &Direct,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Option<Vec<Value>> {
+        use entsoe::Request;
+        allowed("entsoe", spec.group.rights())?;
+        let get = |request| entsoe::read(&self.fetch, request, start, end);
+        let points = match route {
+            Direct::Price(zone) => get(Request::Price { zone }).await?,
+            Direct::Ntc(from, to) => get(Request::Ntc { from, to }).await?,
+            Direct::Flow(from, to) => {
+                let (forward, reverse) = tokio::join!(
+                    get(Request::Flow { from, to }),
+                    get(Request::Flow { from: to, to: from })
+                );
+                entsoe::net(&forward?, &reverse?)
+            }
+        };
+        Some(
+            points
+                .into_iter()
+                .filter(|&(at, (until, _))| until > start && at < end)
+                .map(|(start, (end, value))| Value { start, end, value })
+                .collect(),
+        )
+    }
+
+    fn grid_spacing(&self) -> std::time::Duration {
+        if self.keyed {
+            KEYED_SPACING
+        } else {
+            OPEN_SPACING
+        }
+    }
+
+    /// Waits for the Grid API's turn, whatever pace the collection keeps.
+    async fn grid_turn(&self) {
+        let spacing = self.grid_spacing();
+        let at = {
+            let mut slot = self.grid_slot.lock().await;
+            let now = Instant::now();
+            let at = slot.map_or(now, |next| next.max(now));
+            *slot = Some(at + spacing);
+            at
+        };
+        tokio::time::sleep_until(at).await;
+    }
+
+    async fn read_grid(
+        &self,
+        spec: &Spec,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Option<Vec<Value>> {
+        allowed(rights_provider(spec.provider, false), spec.group.rights())?;
+        self.grid_turn().await;
         let body = (self.fetch)(url(
             &format!(
                 "https://grid.rebase.energy/api/v1/entities/{}/timeseries/{}/values",
@@ -364,8 +522,8 @@ impl Europe {
             ),
             &[
                 ("provider", spec.provider),
-                ("start", &iso(now - Duration::hours(back))),
-                ("end", &iso(now + Duration::hours(ahead))),
+                ("start", &iso(start)),
+                ("end", &iso(end)),
             ],
         ))
         .await?;
@@ -373,12 +531,9 @@ impl Europe {
     }
 
     async fn collect(self: Arc<Self>) {
-        let spacing = if self.keyed {
-            KEYED_SPACING
-        } else {
-            OPEN_SPACING
-        };
+        let grid_spacing = self.grid_spacing();
         loop {
+            let mut spacing = grid_spacing;
             let next = {
                 let mut cache = self.cache.lock().await;
                 let now = Instant::now();
@@ -389,7 +544,13 @@ impl Europe {
                 let next = self.due(&cache, now);
                 // Claimed until the read answers, so it is not picked again.
                 if let Some(spec) = next {
-                    cache.entries.entry(spec.id.clone()).or_default().due = Some(now + RETRY);
+                    // Long enough to cover the wait for a Grid API turn.
+                    cache.entries.entry(spec.id.clone()).or_default().due =
+                        Some(now + spec.group.refresh());
+                }
+                // Series only the Grid API has keep its pace, so none queue.
+                if self.entsoe && next.is_some_and(|spec| spec.direct.is_some()) {
+                    spacing = ENTSOE_SPACING;
                 }
                 next.map(|spec| spec.id.clone())
             };
@@ -401,16 +562,19 @@ impl Europe {
                         return;
                     };
                     let result = this.read(spec).await;
-                    let stored = result
-                        .as_ref()
-                        .and_then(|values| serde_json::to_vec(&(Utc::now(), values)).ok());
+                    let stored = result.as_ref().and_then(|(values, direct)| {
+                        serde_json::to_vec(&(Utc::now(), values, direct)).ok()
+                    });
                     {
                         let mut cache = this.cache.lock().await;
                         let entry = cache.entries.entry(id.clone()).or_default();
                         entry.failed = result.is_none();
-                        if result.is_some() {
-                            entry.values = result;
+                        if let Some((values, direct)) = result {
+                            entry.values = Some(values);
+                            entry.direct = direct;
                             entry.due = Some(Instant::now() + spec.group.refresh());
+                        } else {
+                            entry.due = Some(Instant::now() + RETRY);
                         }
                     }
                     if let (Some(pool), Some(stored)) = (&this.database, stored)
@@ -447,6 +611,7 @@ impl Europe {
                 name,
             })
         };
+        let direct = |e: Option<&Entry>| e.is_some_and(|e| e.direct);
         let values = |e: Option<&Entry>| e.and_then(|e| e.values.clone()).unwrap_or_default();
         let status = |e: Option<&Entry>| e.map_or("pending", Entry::status);
         let at = |values: &[Value], when: DateTime<Utc>| {
@@ -463,10 +628,12 @@ impl Europe {
             .iter()
             .filter_map(|zone| {
                 let place = PLACES.iter().find(|p| p.id == zone.id)?;
-                let price = zone.price.then(|| entry(&zone.entity, PRICE.into()));
+                let price = (zone.price && (self.entsoe || !zone.entsoe_only))
+                    .then(|| entry(&zone.entity, PRICE.into()));
                 let points = values(price.flatten());
                 if !points.is_empty() {
-                    used.push(("rebase-entsoe", "day-ahead-price"));
+                    let provider = rights_provider("entsoe", direct(price.flatten()));
+                    used.push((provider, "day-ahead-price"));
                 }
                 let current = points
                     .iter()
@@ -500,19 +667,28 @@ impl Europe {
                         mw: v.value,
                     });
                 if flow.is_some() {
-                    used.push(("rebase-entsoe", "physical-flow"));
+                    let provider = rights_provider("entsoe", direct(flow_entry));
+                    used.push((provider, "physical-flow"));
                 }
-                let capacity = border.capacity.as_ref().map(|c| {
-                    let read =
-                        |direction| values(entry(&c.entity, capacity_name(c.kind, direction)));
+                // Without a stated measure there is only what ENTSO-E has.
+                let measure = match &border.capacity {
+                    Some(c) => Some((&c.entity, c.kind)),
+                    None => self.entsoe.then_some((&border.entity, Kind::Ntc)),
+                };
+                let capacity = measure.and_then(|(entity, kind)| {
+                    let mut read = |direction| {
+                        let e = entry(entity, capacity_name(kind, direction));
+                        let values = values(e);
+                        if !values.is_empty() {
+                            let publisher = if kind == Kind::Ntc { "entsoe" } else { "jao" };
+                            used.push((rights_provider(publisher, direct(e)), "transfer-capacity"));
+                        }
+                        values
+                    };
                     let (forward, reverse) = (read("forward"), read("reverse"));
-                    if !forward.is_empty() || !reverse.is_empty() {
-                        let provider = if c.kind == Kind::Ntc {
-                            "rebase-entsoe"
-                        } else {
-                            "rebase-jao"
-                        };
-                        used.push((provider, "transfer-capacity"));
+                    // A connection with no stated measure and no NTC has none.
+                    if border.capacity.is_none() && forward.is_empty() && reverse.is_empty() {
+                        return None;
                     }
                     let both = |when| Maximum {
                         at: when,
@@ -534,7 +710,7 @@ impl Europe {
                                 .any(|v| v.start == start && now < v.end);
                             both(if running { now } else { start })
                         });
-                    (c.kind, newest, flow.map(|f| both(f.at)))
+                    Some((kind, newest, flow.map(|f| both(f.at))))
                 });
                 BorderView {
                     a: border.a.clone(),
@@ -724,8 +900,8 @@ mod tests {
             }
         }
         let ids: std::collections::BTreeSet<_> =
-            specs(&catalog).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids.len(), specs(&catalog).len());
+            specs(&catalog, true).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), specs(&catalog, true).len());
     }
 
     #[tokio::test(start_paused = true)]
@@ -799,7 +975,7 @@ mod tests {
             .with_cache(&path)
             .await;
         let spec = &first.specs[0];
-        let values = first.read(spec).await.unwrap();
+        let (values, _) = first.read(spec).await.unwrap();
         storage::save_series(
             first.database.as_ref().unwrap(),
             &spec.id.entity,
@@ -814,6 +990,104 @@ mod tests {
         assert_eq!(cache.entries[&spec.id].values.as_ref(), Some(&values));
         // Fresh enough: the next read is for something else.
         assert_ne!(second.due(&cache, Instant::now()).unwrap().id, spec.id);
+    }
+
+    /// ENTSO-E answers prices and flows for France only; anything else it has
+    /// nothing for. The Grid API answers as `fake` does.
+    fn with_platform(calls: Arc<AtomicUsize>) -> Fetch {
+        use crate::live::entsoe::tests::{MW, document, period, point};
+        let grid = fake(calls);
+        Arc::new(move |url: reqwest::Url| {
+            if url.host_str() != Some(entsoe::HOST) {
+                return grid(url);
+            }
+            let get = |key: &str| {
+                let found = url.query_pairs().find(|(k, _)| k == key);
+                found.map(|(_, v)| v.into_owned()).unwrap_or_default()
+            };
+            let (from, to) = (get("out_Domain"), get("in_Domain"));
+            let stamp = |h: i64| {
+                (Utc::now() + Duration::hours(h))
+                    .format("%Y-%m-%dT%H:00Z")
+                    .to_string()
+            };
+            let france = "10YFR-RTE------C";
+            let one = |unit: &str, element: &str, value| {
+                let p = period(&stamp(-3), &stamp(2), "PT60M", &point(1, element, value));
+                document(&from, &to, unit, &p)
+            };
+            let body = match get("documentType").as_str() {
+                "A44" if from == france => one(
+                    "<contract_MarketAgreement.type>A01</contract_MarketAgreement.type><currency_Unit.name>EUR</currency_Unit.name><price_Measure_Unit.name>MWH</price_Measure_Unit.name>",
+                    "price.amount",
+                    77.0,
+                ),
+                "A11" if from == france => one(MW, "quantity", 500.0),
+                "A11" if to == france => one(MW, "quantity", 100.0),
+                _ => "<Acknowledgement_MarketDocument><Reason><code>999</code></Reason></Acknowledgement_MarketDocument>".into(),
+            };
+            Box::pin(async move { Some(body.into_bytes()) })
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn entsoe_is_read_first_and_the_grid_api_fills_in() {
+        let service = Europe::new(with_platform(Arc::default()), true).with_entsoe();
+        let app = router(service);
+        request(&app, "localhost").await;
+        tokio::time::sleep(std::time::Duration::from_secs(450)).await;
+        let (_, body) = request(&app, "localhost").await;
+        assert_eq!(body["progress"]["read"], body["progress"]["total"]);
+        assert_eq!(body["progress"]["failed"], 0);
+        let find = |list: &str, keys: &[(&str, &str)]| {
+            let list = body[list].as_array().unwrap();
+            list.iter()
+                .find(|x| keys.iter().all(|(k, v)| x[k] == *v))
+                .unwrap()
+                .clone()
+        };
+        // Direct where ENTSO-E has it, the Grid API where it has nothing.
+        assert_eq!(find("zones", &[("id", "FR")])["price"]["value"], 77.0);
+        assert_eq!(find("zones", &[("id", "ES")])["price"]["value"], 30.0);
+        // Only ENTSO-E has Cyprus, and it has nothing here.
+        assert_eq!(find("zones", &[("id", "CY")])["status"], "unavailable");
+        // France is `b`: 100 MW towards it, 500 MW out of it.
+        let flow = find("borders", &[("a", "DE_LU"), ("b", "FR")]);
+        assert_eq!(flow["flow"]["mw"], -400.0);
+        let sources = body["sources"].to_string();
+        assert!(sources.contains("ENTSO-E Transparency Platform. Private"));
+        assert!(sources.contains("via Rebase Grid API"));
+    }
+
+    #[tokio::test]
+    async fn nothing_direct_and_a_failed_fallback_is_retried() {
+        let platform = with_platform(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: reqwest::Url| {
+            if url.host_str() == Some(entsoe::HOST) {
+                platform(url)
+            } else {
+                Box::pin(async { None })
+            }
+        });
+        let service = Europe::new(fetch, true).with_entsoe();
+        let spain = service.specs.iter().find(|s| s.id.entity == "ES").unwrap();
+        assert!(service.read(spain).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn without_a_token_entsoe_is_never_asked() {
+        let service = Europe::new(with_platform(Arc::default()), true);
+        assert!(service.specs.iter().all(|s| !s.direct_only));
+        let price = |zone: &str| {
+            service
+                .specs
+                .iter()
+                .find(|s| s.id.entity == zone && s.group == Group::Price)
+        };
+        assert!(price("CY").is_none());
+        let (values, direct) = service.read(price("FR").unwrap()).await.unwrap();
+        assert!(!direct);
+        assert_eq!(values[0].value, 30.0);
     }
 
     #[tokio::test]

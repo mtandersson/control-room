@@ -37,7 +37,7 @@
   let abroad = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
   let abroadBorders = $derived(abroad && europe ? zoneConnections(europe, mapData, abroad.id) : []);
   // Never chart the previous zone's prices while the next ones are on the way.
-  let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'rebase-entsoe', quality: 'reported' })));
+  let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'entsoe', quality: 'reported' })));
   let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
   let panel = $state(false);
@@ -97,7 +97,7 @@
   let price = $derived(selected && at(selected.price, now));
   const sourceNames: Record<string, string> = {
     svk: 'Svenska kraftnät', fingrid: 'Fingrid', energinet: 'Energinet',
-    'rebase-entsoe': 'ENTSO-E via Rebase', elprisetjustnu: 'Elpriset just nu'
+    entsoe: 'ENTSO-E', 'rebase-entsoe': 'ENTSO-E via Rebase', elprisetjustnu: 'Elpriset just nu'
   };
   const provider = (id: string | null) => id ? sourceNames[id] ?? id : 'Unavailable';
   const readings = (series: LiveSeries, unit: string) =>
@@ -246,7 +246,7 @@
       {:else if abroad}
         {#if abroad.price}
           <div class="chart-head"><div><strong>{formatValue(abroad.price.value)}</strong> €/MWh</div></div>
-          <p class="notice">ENTSO-E via Rebase · {formatInstant(abroad.price.start)}</p>
+          <p class="notice">ENTSO-E · {formatInstant(abroad.price.start)}</p>
         {:else}
           <p class="notice">{abroad.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
         {/if}

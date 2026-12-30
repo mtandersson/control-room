@@ -95,7 +95,8 @@ async fn private_live(mode: &ReadMode) -> Result<Option<axum::Router>, Box<dyn s
     }
     let key = Confidential::from_env(live::GRID_KEY).ok();
     let fingrid = Confidential::from_env(live::FINGRID_KEY).ok();
-    Ok(Some(live::router(key, fingrid).await?))
+    let entsoe = Confidential::from_env(live::ENTSOE_KEY).ok();
+    Ok(Some(live::router(key, fingrid, entsoe).await?))
 }
 
 enum CollectionJob {

@@ -42,7 +42,7 @@ export function orderedBorders(borders: EuropeBorder[], zone: string|null): Euro
 export function zoneConnections(europe: EuropeSnapshot, map: MapSnapshot, zone: string) {
   return orderedBorders(europe.borders, zone).map(b => {
     const se = map.borders.find(m => m.flow.value !== null && (m.a === b.a && m.b === b.b || m.a === b.b && m.b === b.a));
-    if (!se) return { a: b.a, b: b.b, mw: b.flow?.mw ?? null, at: b.flow?.at ?? null, source: 'rebase-entsoe' };
+    if (!se) return { a: b.a, b: b.b, mw: b.flow?.mw ?? null, at: b.flow?.at ?? null, source: 'entsoe' };
     return { a: se.a, b: se.b, mw: se.flow.value, at: se.flow.start, source: se.flow.source };
   });
 }
@@ -51,7 +51,8 @@ export function zoneConnections(europe: EuropeSnapshot, map: MapSnapshot, zone: 
  * Connections without a measured flow are left off, not drawn as zero. */
 export function withEurope(map: MapSnapshot, europe: EuropeSnapshot | null): MapSnapshot {
   if (!europe) return map;
-  const source = 'rebase-entsoe';
+  // Read from ENTSO-E or through Rebase; the source list says which.
+  const source = 'entsoe';
   const prices = new Map(europe.zones.flatMap(z => z.price ? [[z.id, { ...z.price, unit: 'EUR/MWh', source, quality: z.status }]] : []));
   const pair = (a: string, b: string) => [a, b].sort().join('|');
   const measured = new Set(map.borders.filter(b => b.flow.value !== null).map(b => pair(b.a, b.b)));
