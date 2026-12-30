@@ -1,4 +1,5 @@
 //! Strict, pure parsing of the upstream pages the private view reads.
+use crate::store::Value as Point;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
@@ -8,13 +9,6 @@ use std::collections::BTreeMap;
 /// Upstream bodies and values are never put into errors.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invalid;
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Point {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub value: f64,
-}
 
 /// Borders touching SE1–SE4. Flow is signed positive `a` → `b`.
 pub const BORDERS: [(&str, &str); 14] = [
@@ -81,11 +75,7 @@ pub fn grid(bytes: &[u8], entity: &str, name: &str, unit: &str) -> Result<Vec<Po
     let mut points = BTreeMap::new();
     for row in page.points {
         if let Some(value) = row.value {
-            let point = Point {
-                start: row.valid_time,
-                end: row.valid_time + step,
-                value: finite(value)?,
-            };
+            let point = Point::new(row.valid_time, row.valid_time + step, finite(value)?);
             if points.insert(row.valid_time, point).is_some() {
                 return Err(Invalid);
             }
@@ -117,25 +107,25 @@ pub fn elpriset(bytes: &[u8]) -> Result<Vec<Point>, Invalid> {
             if r.time_end <= r.time_start {
                 return Err(Invalid);
             }
-            Ok(Point {
-                start: r.time_start,
-                end: r.time_end,
-                value: finite(r.eur_per_kwh * 1000.0)?,
-            })
+            let value = finite(r.eur_per_kwh * 1000.0)?;
+            Ok(Point::new(r.time_start, r.time_end, value))
         })
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Flow {
     pub at: DateTime<Utc>,
     /// Signed MW, positive `a` → `b`.
     pub mw: f64,
 }
 
-/// Latest reported quarter per border from Svenska kraftnät's datastore page.
+/// Flows per border and start.
+pub type Flows = BTreeMap<(&'static str, &'static str), BTreeMap<DateTime<Utc>, f64>>;
+
+/// Reported quarters per border from Svenska kraftnät's datastore page.
 /// An unreported border stays absent; it is not zero.
-pub fn svk(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>, Invalid> {
+pub fn svk(bytes: &[u8]) -> Result<Flows, Invalid> {
     #[derive(Deserialize)]
     struct Envelope {
         success: bool,
@@ -164,7 +154,7 @@ pub fn svk(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>,
             z.to_owned()
         }
     };
-    let mut latest: BTreeMap<(&str, &str), Flow> = BTreeMap::new();
+    let mut flows = Flows::new();
     for row in envelope.result.records {
         let (from, to) = (zone(&row.from_bidding_zone), zone(&row.to_bidding_zone));
         let Some(&border) = BORDERS
@@ -181,17 +171,16 @@ pub fn svk(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>,
             .map_err(|_| Invalid)?
             .and_utc();
         let mw = finite(if border.0 == from { power } else { -power })?;
-        if latest.get(&border).is_none_or(|old| old.at < at) {
-            latest.insert(border, Flow { at, mw });
-        }
+        // The page is newest first; of two rows for a quarter the first counts.
+        flows.entry(border).or_default().entry(at).or_insert(mw);
     }
-    Ok(latest)
+    Ok(flows)
 }
 
 /// Fingrid's measured 15-minute transmission series: dataset 60 is FI–SE1 and
 /// 61 is FI–SE3. Fingrid signs positive from Finland, the reverse of
-/// [`BORDERS`], so the sign is flipped. Latest value per border.
-pub fn fingrid(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>, Invalid> {
+/// [`BORDERS`], so the sign is flipped.
+pub fn fingrid(bytes: &[u8]) -> Result<Flows, Invalid> {
     #[derive(Deserialize)]
     struct Page {
         data: Vec<Row>,
@@ -205,7 +194,7 @@ pub fn fingrid(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Fl
         value: Option<f64>,
     }
     let page: Page = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
-    let mut latest: BTreeMap<(&str, &str), Flow> = BTreeMap::new();
+    let mut flows = Flows::new();
     for row in page.data {
         let border = match row.dataset {
             60 => ("SE1", "FI"),
@@ -213,21 +202,16 @@ pub fn fingrid(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Fl
             _ => return Err(Invalid),
         };
         let Some(value) = row.value else { continue };
-        let flow = Flow {
-            at: row.start,
-            mw: finite(-value)?,
-        };
-        if latest.get(&border).is_none_or(|old| old.at < flow.at) {
-            latest.insert(border, flow);
-        }
+        let start = flows.entry(border).or_default().entry(row.start);
+        start.or_insert(finite(-value)?);
     }
-    Ok(latest)
+    Ok(flows)
 }
 
 /// Energinet's five-minute exchange with Sweden. Positive is import to Denmark,
 /// which is Sweden → Denmark and so matches [`BORDERS`]. DK2 already includes
-/// Bornholm. Preliminary measurements, latest per border.
-pub fn energinet(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), Flow>, Invalid> {
+/// Bornholm. Preliminary measurements.
+pub fn energinet(bytes: &[u8]) -> Result<Flows, Invalid> {
     #[derive(Deserialize)]
     struct Page {
         dataset: String,
@@ -246,7 +230,7 @@ pub fn energinet(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), 
     if page.dataset != "ElectricityProdex5MinRealtime" {
         return Err(Invalid);
     }
-    let mut latest: BTreeMap<(&str, &str), Flow> = BTreeMap::new();
+    let mut flows = Flows::new();
     for row in page.records {
         let border = match row.area.as_str() {
             "DK1" => ("SE3", "DK1"),
@@ -257,18 +241,13 @@ pub fn energinet(bytes: &[u8]) -> Result<BTreeMap<(&'static str, &'static str), 
         let at = NaiveDateTime::parse_from_str(&row.utc, "%Y-%m-%dT%H:%M:%S")
             .map_err(|_| Invalid)?
             .and_utc();
-        let flow = Flow {
-            at,
-            mw: finite(value)?,
-        };
-        if latest.get(&border).is_none_or(|old| old.at < at) {
-            latest.insert(border, flow);
-        }
+        let start = flows.entry(border).or_default().entry(at);
+        start.or_insert(finite(value)?);
     }
-    Ok(latest)
+    Ok(flows)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Day {
     pub date: NaiveDate,
     pub gwh: f64,
@@ -359,7 +338,7 @@ pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>
 }
 
 /// Statistics Sweden table TAB78, total use (`Användning`) per bidding zone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Monthly {
     /// `YYYYMmm`, oldest first.
     pub months: Vec<String>,
@@ -433,6 +412,9 @@ mod tests {
     }
     use serde_json::json;
 
+    fn last(flows: &Flows, border: (&str, &str)) -> f64 {
+        *flows[&border].last_key_value().unwrap().1
+    }
     fn bytes(v: Value) -> Vec<u8> {
         serde_json::to_vec(&v).unwrap()
     }
@@ -487,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn svk_signs_by_canonical_direction_and_keeps_latest() {
+    fn svk_signs_by_canonical_direction() {
         let row = |from: &str, to: &str, at: &str, power: Value| json!({"from_bidding_zone":from,"to_bidding_zone":to,"start_time_utc":at,"power_unit":"MW","power":power});
         let flows = svk(&bytes(json!({"success":true,"result":{"records":[
             row("SE3","SE4","2025-01-01T00:00:00",json!(10.0)),
@@ -497,14 +479,14 @@ mod tests {
             row("DK1","DK2","2025-01-01T00:15:00",json!(1.0)),
         ]}})))
         .unwrap();
-        assert_eq!(flows[&("SE3", "SE4")].mw, -20.0);
-        assert_eq!(flows[&("SE4", "DE")].mw, -5.0);
+        assert_eq!(last(&flows, ("SE3", "SE4")), -20.0);
+        assert_eq!(last(&flows, ("SE4", "DE")), -5.0);
         assert!(!flows.contains_key(&("SE1", "SE2")));
         assert_eq!(flows.len(), 2);
     }
 
     #[test]
-    fn fingrid_flips_sign_and_keeps_latest() {
+    fn fingrid_flips_sign_and_keeps_gaps() {
         let row =
             |id: u32, at: &str, value: Value| json!({"datasetId":id,"startTime":at,"value":value});
         let flows = fingrid(&bytes(json!({"data":[
@@ -514,8 +496,10 @@ mod tests {
             row(61,"2025-01-01T00:15:00.000Z",Value::Null),
         ]})))
         .unwrap();
-        assert_eq!(flows[&("SE1", "FI")].mw, 20.0);
-        assert_eq!(flows[&("SE3", "FI")].mw, -5.0);
+        assert_eq!(last(&flows, ("SE1", "FI")), 20.0);
+        assert_eq!(last(&flows, ("SE3", "FI")), -5.0);
+        assert_eq!(flows[&("SE1", "FI")].len(), 2);
+        assert_eq!(flows[&("SE3", "FI")].len(), 1);
         assert_eq!(
             fingrid(&bytes(
                 json!({"data":[row(24,"2025-01-01T00:00:00Z",json!(1.0))]})
@@ -534,8 +518,8 @@ mod tests {
             ]}),
         ))
         .unwrap();
-        assert_eq!(flows[&("SE3", "DK1")].mw, -7.0);
-        assert_eq!(flows[&("SE4", "DK2")].mw, 3.0);
+        assert_eq!(last(&flows, ("SE3", "DK1")), -7.0);
+        assert_eq!(last(&flows, ("SE4", "DK2")), 3.0);
     }
 
     #[test]

@@ -78,7 +78,10 @@ async fn private_live(
         );
     }
     let epias = username.zip(password);
-    Ok(Some(live::router(key, fingrid, entsoe, epias).await?))
+    let database = std::env::var_os(live::DATABASE);
+    // As text, because an error returned from main is printed by its fields.
+    let router = live::router(key, fingrid, entsoe, epias, database).await;
+    Ok(Some(router.map_err(|error| error.to_string())?))
 }
 
 async fn shutdown_signal() {

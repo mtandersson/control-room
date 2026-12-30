@@ -96,21 +96,24 @@ pub(super) const ZONES: [National; 3] = [
 ];
 
 /// Reads a series that is neither the Grid API's nor ENTSO-E's; the outer
-/// `None` says that `name` is not one of these.
+/// `None` says that `name` is not one of these. The flag says that some of the
+/// days could not be read. The flag says that some of the
+/// time asked for could not be read.
 pub(super) async fn read(
     fetch: &Fetch,
     epias: Option<&Post>,
     name: &str,
     back: Duration,
     now: DateTime<Utc>,
-) -> Option<Option<Vec<Point>>> {
+) -> Option<Option<(Vec<Point>, bool)>> {
+    let whole = |points: Option<Vec<Point>>| points.map(|p| (p, false));
     Some(match name {
         OPEM_PRICE => opem(fetch, now - back, now).await,
-        NBU_RATE => nbu(fetch, now - back, now).await,
+        NBU_RATE => whole(nbu(fetch, now - back, now).await),
         BNM_RATE => bnm(fetch, now - back, now).await,
-        TRY_RATE => gb::rate(fetch, "TRY", now).await,
+        TRY_RATE => whole(gb::rate(fetch, "TRY", now).await),
         EPIAS_PRICE => match epias {
-            Some(post) => epias::day_ahead(post, now - back, now).await,
+            Some(post) => whole(epias::day_ahead(post, now - back, now).await),
             None => None,
         },
         _ => return None,
@@ -142,7 +145,11 @@ fn days_back(from: DateTime<Utc>, now: DateTime<Utc>) -> impl Iterator<Item = Na
 
 /// Delivery days from `from` to tomorrow, one request each. Only today's is
 /// required: a day that cannot be read must not take the others with it.
-async fn opem(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<Vec<Point>> {
+async fn opem(
+    fetch: &Fetch,
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<(Vec<Point>, bool)> {
     let read = async |day: NaiveDate| {
         let date = day.to_string();
         let body = fetch(url(OPEM, &[("Data", &date), ("lang", "en")])).await?;
@@ -151,11 +158,17 @@ async fn opem(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<
     let mut days = days_back(from, now);
     let today = days.next()?;
     let mut points = read(today).await?;
-    for day in days.chain([today + Days::new(1)]) {
-        points.extend(read(day).await.unwrap_or_default());
+    let mut partial = false;
+    for day in days {
+        match read(day).await {
+            Some(day) => points.extend(day),
+            None => partial = true,
+        }
     }
+    let tomorrow = read(today + Days::new(1)).await;
+    points.extend(tomorrow.unwrap_or_default());
     points.sort_by_key(|p| p.0);
-    Some(points)
+    Some((points, partial))
 }
 
 /// Hourly intervals counted from local midnight, 23 or 25 of them when the
@@ -235,7 +248,7 @@ async fn nbu(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<V
 }
 
 /// One request per day, of which only today's is required.
-async fn bnm(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<Vec<Point>> {
+async fn bnm(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<(Vec<Point>, bool)> {
     let read = async |day: NaiveDate| {
         let date = day.format("%d.%m.%Y").to_string();
         let body = fetch(url(BNM, &[("get_xml", "1"), ("date", &date)])).await?;
@@ -245,17 +258,17 @@ async fn bnm(fetch: &Fetch, from: DateTime<Utc>, now: DateTime<Utc>) -> Option<V
     let mut points = BTreeMap::new();
     let (start, end, value) = read(days.next()?).await?;
     points.insert(start, (end, value));
+    let mut partial = false;
     for day in days {
-        if let Some((start, end, value)) = read(day).await {
-            points.insert(start, (end, value));
+        match read(day).await {
+            Some((start, end, value)) => {
+                points.insert(start, (end, value));
+            }
+            None => partial = true,
         }
     }
-    Some(
-        points
-            .into_iter()
-            .map(|(at, (end, v))| (at, end, v))
-            .collect(),
-    )
+    let points = points.into_iter().map(|(at, (end, v))| (at, end, v));
+    Some((points.collect(), partial))
 }
 
 fn bnm_rate(xml: &str) -> Option<Point> {
@@ -399,12 +412,14 @@ mod tests {
         let (now, back) = (Utc::now(), Duration::days(7));
         for name in [OPEM_PRICE, BNM_RATE] {
             let count = async |fetch: Fetch| {
-                let points = read(&fetch, None, name, back, now).await.unwrap()?;
+                let (points, partial) = read(&fetch, None, name, back, now).await.unwrap()?;
                 assert!(points.is_sorted_by_key(|p| p.0));
-                Some(points.len())
+                Some((points.len(), partial))
             };
-            let all = count(without(100)).await.unwrap();
-            let some = count(without(3)).await.unwrap();
+            let (all, all_partial) = count(without(100)).await.unwrap();
+            assert!(!all_partial);
+            let (some, some_partial) = count(without(3)).await.unwrap();
+            assert!(some_partial);
             assert!(some < all && some >= all * 3 / 4, "{name}: {some} of {all}");
             assert_eq!(count(without(0)).await, None);
         }

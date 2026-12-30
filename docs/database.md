@@ -1,0 +1,66 @@
+# Database
+
+Everything the [private live view](private-live.md) reads is kept in one SQLite
+file, `data/control-room.sqlite` relative to the working directory. Nothing is
+deleted as it gets old. `CONTROL_ROOM_DATABASE` sets another path, and an empty
+value keeps everything in memory only.
+
+Expect roughly 0.3–0.8 GB a year. Much of the history cannot be read from its
+source again, so take copies of the file now and then:
+
+```sh
+sqlite3 data/control-room.sqlite "VACUUM INTO 'control-room-copy.sqlite'"
+```
+
+This is safe while the server runs. Copying the file itself is not.
+
+## Tables
+
+The tables are defined in [`0001_initial.sql`](../src/migrations/0001_initial.sql).
+
+| Table | One row is |
+| --- | --- |
+| `series` | A measure in an area, from one source and in one unit |
+| `observations` | One value of a series for one interval |
+| `fetches` | How the reads of one kind of request have gone, and what range they cover |
+
+- Times are Unix seconds, UTC. Intervals are half-open, `[start_s, end_s)`, and
+  those of one series never overlap; a trigger refuses it. A new value replaces
+  every stored one that it overlaps. Of a revised value only the latest is kept,
+  and `written_s` says when it was stored.
+- A missing value has no row. Zero is a value.
+- Sources are kept apart, and which one to show is decided on reading. `source`
+  is the provider's name in the [rights register](provider-rights.md).
+- Prices are stored in the currency they were set in, with the exchange rates as
+  series of their own.
+- Zones are named as in `src/live/europe_catalog.json`, such as `SE_1`, `SE3` and
+  `DK2`. Countries have Eurostat's codes, so Greece is `EL` and the United Kingdom
+  `UK`.
+- A border is stored in the direction the catalogue has it. Positive flow goes
+  from `area` to `to_area`. Capacity is one series per direction.
+- `variant` is the type of production, or the measure of capacity (`nordic`,
+  `core`, `ntc`, `offered`). Those measures are not comparable.
+- Figures per day and month are stored as published, with the day or month as the
+  interval. What the page shows per day from finer values is worked out on
+  reading. Grid frequency is not stored.
+
+For example, the latest prices in SE3:
+
+```sql
+SELECT datetime(start_s, 'unixepoch'), value, unit, source
+FROM series CROSS JOIN observations ON series_id = id
+WHERE measure = 'day_ahead_price' AND area = 'SE3'
+ORDER BY start_s DESC LIMIT 10;
+```
+
+`CROSS JOIN` makes SQLite begin with the few rows of `series`.
+
+## Changing the tables
+
+Each change is a new numbered file in `src/migrations/`, added to the list in
+`src/store.rs`. A released file is never edited. At start the server runs the
+ones that a file lacks, all or none of them, after saving a copy beside it as
+`control-room.sqlite.v<version>.bak`.
+
+The server does not start with a file it did not make, one written by a newer
+version, or one it cannot open. It leaves the file as it is and says why.

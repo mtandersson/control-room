@@ -1,6 +1,6 @@
 # ADR 0001 – One process, SQLite
 
-Status: proposed.
+Status: accepted. The tables are described in [database](../database.md).
 
 ## Context
 

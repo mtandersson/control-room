@@ -3,16 +3,15 @@
 //! read first. Great Britain's comes from its own sources (`gb`), and Ukraine,
 //! Moldova and Türkiye have prices in their own currency (`national`).
 //! Series are read one at a time, paced to the APIs' limits, so
-//! the cache fills progressively. Collection runs for as long as the server
-//! does, and each series is kept in the private SQLite cache.
+//! the view fills progressively. Collection runs for as long as the server does.
+//! Everything read is kept in the database; the last days of it also in memory.
 use super::entsoe;
 use super::gb;
 use super::national::{self, National};
-use super::service::{
-    Fetch, Post, allowed_in, cache_path, iso, loopback_host, open_cache, storage, url,
-};
+use super::service::{Fetch, Post, allowed_in, iso, loopback_host, url};
 use crate::demo::ZONES as PLACES;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
+use crate::store::{Answer, Area, Key, Measure, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -23,8 +22,10 @@ use axum::{
 use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Brussels;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
+};
 use tokio::{sync::Mutex, time::Instant};
 
 /// Request spacing: the keyed tier allows 240 a minute, the open tier 20 per
@@ -34,19 +35,17 @@ const OPEN_SPACING: std::time::Duration = std::time::Duration::from_millis(5500)
 /// A series read from ENTSO-E takes at most two requests, so this stays under
 /// 200 a minute of the 400 that one token allows.
 const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
-/// A stored series: when it was read, its values and whether ENTSO-E gave them.
-/// The last flag says that the Grid API, or for GB its own sources, gave some.
-type Stored = (DateTime<Utc>, Vec<Value>, bool, bool);
-/// How far back values are kept, and can be asked for.
+/// How far back values are kept in memory and the first read reaches. Earlier
+/// ones are read from the database when asked for.
 const KEPT_DAYS: i64 = 7;
 /// Older flows and capacity are no longer shown as the latest ones.
 const SHOWN_HOURS: i64 = 12;
 /// How far back the selected zone's flows are served, as production is.
 const FLOW_SERIES_HOURS: i64 = 30;
-const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+const RETRY: Duration = Duration::minutes(5);
 /// The coupled auction's prices for tomorrow are usually out just before 13:00
 /// Central European time. A zone without them is asked this often meanwhile.
-const AUCTION: std::time::Duration = std::time::Duration::from_secs(600);
+const AUCTION: Duration = Duration::minutes(10);
 /// Minutes after midnight between which that is done.
 const AUCTION_MINUTES: (i64, i64) = (12 * 60 + 45, 15 * 60);
 pub(super) const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
@@ -119,19 +118,59 @@ enum Kind {
     /// Capacity offered to the day-ahead auction, published on ENTSO-E only.
     Offered,
 }
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Nordic => "nordic",
+            Kind::Core => "core",
+            Kind::Ntc => "ntc",
+            Kind::Offered => "offered",
+        }
+    }
+}
 
 /// Rebase Grid entity of a map zone. Swedish zones are also known by their
 /// market names, which differ from the map's ids for SE1 and SE2.
 pub(super) fn grid_entity(zone: &str) -> Option<String> {
-    catalog()
+    CATALOG
         .zones
-        .into_iter()
+        .iter()
         .find(|z| z.id == zone || z.entity.strip_prefix("SE-") == Some(zone))
-        .map(|z| z.entity)
+        .map(|z| z.entity.clone())
 }
 
-fn catalog() -> Catalog {
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("europe_catalog.json")).expect("static catalog")
+});
+
+/// The id that the database knows a zone by, from any name a source uses.
+pub(super) fn zone_id(name: &str) -> Option<&'static str> {
+    // The virtual zones at the ends of the SouthWest Link are not on the map.
+    let own = match name {
+        "SE3SWL" => return Some("SE3SWL"),
+        "SE4SWL" => return Some("SE4SWL"),
+        "DE" => "DE_LU",
+        name => name,
+    };
+    let mut zones = CATALOG.zones.iter();
+    let named = |z: &&CatalogZone| {
+        let market = z.entity.rsplit_once('-').map(|(_, name)| name);
+        z.id == own || z.entity == own || market == Some(own)
+    };
+    zones.find(named).map(|z| z.id.as_str())
+}
+
+/// The border as stored, and the sign of a flow that is positive `a` → `b`.
+pub(super) fn border(a: &str, b: &str) -> Option<(Area, f64)> {
+    let (a, b) = (zone_id(a)?, zone_id(b)?);
+    CATALOG.borders.iter().find_map(|border| {
+        let area = || Area::Border(border.a.clone(), border.b.clone());
+        if border.a == a && border.b == b {
+            Some((area(), 1.0))
+        } else {
+            (border.a == b && border.b == a).then(|| (area(), -1.0))
+        }
+    })
 }
 
 /// Order is collection priority.
@@ -149,12 +188,12 @@ impl Group {
             Group::Capacity => "transfer-capacity",
         }
     }
-    fn refresh(self) -> std::time::Duration {
-        std::time::Duration::from_secs(match self {
-            Group::Price => 3600,
-            Group::Flow => 1800,
-            Group::Capacity => 6 * 3600,
-        })
+    fn refresh(self) -> Duration {
+        match self {
+            Group::Price => Duration::hours(1),
+            Group::Flow => Duration::minutes(30),
+            Group::Capacity => Duration::hours(6),
+        }
     }
     /// Hours before and after now.
     fn window(self) -> (i64, i64) {
@@ -181,6 +220,25 @@ struct Spec {
     direct: Option<Direct>,
     /// The Grid API does not have it.
     direct_only: bool,
+    /// What it is in the database.
+    measure: Measure,
+    area: Area,
+    variant: &'static str,
+}
+impl Spec {
+    /// Names its reads in the database.
+    fn job(&self) -> String {
+        format!("europe/{}/{}", self.id.entity, self.id.name)
+    }
+    fn key(&self, direct: bool) -> Key {
+        Key {
+            measure: self.measure,
+            area: self.area.clone(),
+            variant: self.variant.to_owned(),
+            source: rights_provider(self.provider, direct),
+            unit: self.unit,
+        }
+    }
 }
 /// ENTSO-E area codes of a series.
 #[derive(Clone)]
@@ -196,7 +254,7 @@ enum Direct {
 /// `entsoe` adds what only a token can read: zones the Grid API lacks, and
 /// NTC on connections it has no capacity measure for. `epias` adds Türkiye.
 fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
-    let spec = |group, entity: &str, name: String, provider, unit, direct| Spec {
+    let spec = |group, entity: &str, name: String, provider, unit, direct, measure, area| Spec {
         id: SeriesId {
             entity: entity.to_owned(),
             name,
@@ -206,6 +264,9 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
         unit,
         direct,
         direct_only: false,
+        measure,
+        area,
+        variant: "",
     };
     let eic = |id: &str| {
         let zone = catalog.zones.iter().find(|z| z.id == id);
@@ -226,15 +287,47 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
                 "entsoe",
                 "EUR/MWh",
                 Some(Direct::Price(zone.eic.clone(), "EUR")),
+                Measure::DayAheadPrice,
+                Area::Zone(zone.id.clone()),
             )
         });
     }
-    for (name, provider, unit) in [
-        (gb::DAY_AHEAD, "neso", "GBP/MWh"),
-        (gb::INDEX, "elexon", "GBP/MWh"),
-        (gb::RATE, "ecb", "EUR/GBP"),
+    let zone = |id: &str| Area::Zone(id.to_owned());
+    let currency = |code: &str| Area::Currency(code.to_owned());
+    for (name, provider, unit, measure, area) in [
+        (
+            gb::DAY_AHEAD,
+            "neso",
+            "GBP/MWh",
+            Measure::DayAheadPrice,
+            zone("GB"),
+        ),
+        (
+            gb::INDEX,
+            "elexon",
+            "GBP/MWh",
+            Measure::MarketIndexPrice,
+            zone("GB"),
+        ),
+        (
+            gb::RATE,
+            "ecb",
+            "EUR/GBP",
+            Measure::ExchangeRate,
+            currency("GBP"),
+        ),
     ] {
-        specs.push(spec(Group::Price, "GB", name.into(), provider, unit, None));
+        let name = name.into();
+        specs.push(spec(
+            Group::Price,
+            "GB",
+            name,
+            provider,
+            unit,
+            None,
+            measure,
+            area,
+        ));
     }
     for own in national::ZONES.iter().filter(|n| n.readable(entsoe, epias)) {
         let direct = own
@@ -250,6 +343,8 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
                 publisher,
                 own.price_unit,
                 direct,
+                Measure::DayAheadPrice,
+                zone(own.zone),
             )
         });
         specs.push(spec(
@@ -259,9 +354,12 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
             bank,
             own.rate_unit,
             None,
+            Measure::ExchangeRate,
+            currency(own.currency),
         ));
     }
     for border in &catalog.borders {
+        let area = Area::Border(border.a.clone(), border.b.clone());
         if border.a == "GB" || border.b == "GB" {
             specs.push(spec(
                 Group::Flow,
@@ -270,6 +368,8 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
                 "elexon",
                 "MW",
                 None,
+                Measure::PhysicalFlow,
+                area.clone(),
             ));
         }
         specs.push(spec(
@@ -282,6 +382,8 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
                 eic(&border.a),
                 border.flow_eic_b.clone().unwrap_or_else(|| eic(&border.b)),
             )),
+            Measure::PhysicalFlow,
+            area,
         ));
     }
     for border in &catalog.borders {
@@ -295,6 +397,7 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
             ("forward", &border.a, &border.b),
             ("reverse", &border.b, &border.a),
         ] {
+            let area = Area::Border(from.clone(), to.clone());
             // The others' values are not on the Transparency Platform.
             let direct = (provider == "entsoe").then(|| {
                 let (from, to) = (eic(from), eic(to));
@@ -305,6 +408,7 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
             });
             specs.push(Spec {
                 direct_only,
+                variant: kind.name(),
                 ..spec(
                     Group::Capacity,
                     entity,
@@ -312,6 +416,8 @@ fn specs(catalog: &Catalog, entsoe: bool, epias: bool) -> Vec<Spec> {
                     provider,
                     "MW",
                     direct,
+                    Measure::TransferCapacity,
+                    area,
                 )
             });
         }
@@ -330,7 +436,7 @@ fn capacity_name(kind: Kind, direction: &str) -> String {
 }
 
 /// How long after a successful read at `now` the series is read again.
-fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> std::time::Duration {
+fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> Duration {
     let usual = spec.group.refresh();
     if spec.id.name != PRICE {
         return usual;
@@ -356,14 +462,7 @@ fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> std::time::Du
     if now >= opens {
         return AUCTION;
     }
-    usual.min((opens - now).to_std().unwrap_or(usual))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Value {
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    value: f64,
+    usual.min(opens - now)
 }
 
 fn parse(body: &[u8], spec: &Spec) -> Option<Vec<Value>> {
@@ -398,11 +497,8 @@ fn parse(body: &[u8], spec: &Spec) -> Option<Vec<Value>> {
     let mut values = BTreeMap::new();
     for row in page.points {
         if let Some(value) = row.value {
-            let value = Value {
-                start: row.valid_time,
-                end: row.valid_time + step,
-                value: value.is_finite().then_some(value)?,
-            };
+            let value = value.is_finite().then_some(value)?;
+            let value = Value::new(row.valid_time, row.valid_time + step, value);
             if values.insert(row.valid_time, value).is_some() {
                 return None;
             }
@@ -426,42 +522,24 @@ struct Entry {
     /// `None` until a read succeeds; a failed read keeps the earlier values.
     values: Option<Vec<Value>>,
     /// When to read again; `None` has never been tried.
-    due: Option<Instant>,
+    due: Option<DateTime<Utc>>,
     failed: bool,
     /// Some values came from ENTSO-E itself.
     direct: bool,
     /// Some values came from elsewhere: the Grid API, or GB's own sources.
     other: bool,
-    /// The latest successful read by this process.
-    read_at: Option<DateTime<Utc>>,
+    /// Everything there was until then has been read.
+    covered: Option<DateTime<Utc>>,
 }
 impl Entry {
-    /// How far back the next read reaches: all that is kept on the first one,
-    /// which also fills what was missed while the server was stopped, and
-    /// after a pause longer than the usual window.
+    /// How far back the next read reaches: over what was missed, such as while
+    /// the server was stopped, and as far as is kept on the first one.
     fn lookback(&self, group: Group, now: DateTime<Utc>) -> Duration {
-        let usual = Duration::hours(group.window().0);
-        match self.read_at {
-            Some(at) if now - at < usual => usual,
-            _ => Duration::days(KEPT_DAYS),
-        }
-    }
-    /// Newer values replace what they overlap; the rest is kept for a while.
-    fn keep(&mut self, new: Vec<Value>, direct: bool, now: DateTime<Utc>) {
-        let oldest = now - Duration::days(KEPT_DAYS) - Duration::hours(1);
-        let mut values = self.values.take().unwrap_or_default();
-        values.retain(|old| {
-            let before = new.partition_point(|v| v.start < old.end);
-            old.end > oldest && (before == 0 || new[before - 1].end <= old.start)
-        });
-        if values.is_empty() {
-            (self.direct, self.other) = (false, false);
-        }
-        self.direct |= direct && !new.is_empty();
-        self.other |= !direct && !new.is_empty();
-        values.extend(new);
-        values.sort_by_key(|v| v.start);
-        self.values = Some(values);
+        let kept = Duration::days(KEPT_DAYS);
+        self.covered.map_or(kept, |until| {
+            let missed = (now - until).max(Duration::zero());
+            (missed + Duration::hours(group.window().0)).min(kept)
+        })
     }
     fn status(&self) -> &'static str {
         match (&self.values, self.failed) {
@@ -482,15 +560,17 @@ struct Cache {
 pub struct Europe {
     fetch: Fetch,
     keyed: bool,
+    /// Between two requests to the Grid API.
+    spacing: std::time::Duration,
     entsoe: bool,
     /// Asks EPİAŞ, logged in; Türkiye has no price without it.
     epias: Option<Post>,
-    catalog: Catalog,
+    catalog: &'static Catalog,
     specs: Vec<Spec>,
     /// When the Grid API may be asked next.
     grid_slot: Mutex<Option<Instant>>,
     cache: Mutex<Cache>,
-    database: Option<SqlitePool>,
+    store: Store,
 }
 
 fn allowed(provider: &str, series: &str) -> Option<crate::rights::Credit> {
@@ -512,21 +592,45 @@ fn rights_provider(provider: &str, direct: bool) -> &'static str {
     }
 }
 
+/// What a source answered.
+struct Reply {
+    values: Vec<Value>,
+    /// ENTSO-E itself gave them.
+    direct: bool,
+    /// Some of the time asked for may be missing.
+    partial: bool,
+}
+
+/// The Grid API's values where ENTSO-E itself has given none, in order of time,
+/// and whether there are any of each.
+fn merge(direct: Vec<Value>, other: Vec<Value>) -> (Vec<Value>, bool, bool) {
+    let mut values = other;
+    values.retain(|v| {
+        let before = direct.partition_point(|d| d.start < v.end);
+        before == 0 || direct[before - 1].end <= v.start
+    });
+    let used = (!direct.is_empty(), !values.is_empty());
+    values.extend(direct);
+    values.sort_by_key(|v| v.start);
+    (values, used.0, used.1)
+}
+
 impl Europe {
     /// `keyed` says that `fetch` authenticates to the Grid API.
-    pub fn new(fetch: Fetch, keyed: bool) -> Self {
-        let catalog = catalog();
-        let specs = specs(&catalog, false, false);
+    pub fn new(fetch: Fetch, keyed: bool, store: Store) -> Self {
+        let catalog = &*CATALOG;
+        let specs = specs(catalog, false, false);
         Self {
             fetch,
             keyed,
+            spacing: if keyed { KEYED_SPACING } else { OPEN_SPACING },
             entsoe: false,
             epias: None,
             catalog,
             specs,
             grid_slot: Mutex::default(),
             cache: Mutex::default(),
-            database: None,
+            store,
         }
     }
 
@@ -534,109 +638,152 @@ impl Europe {
     /// authenticate to the Transparency Platform.
     pub fn with_entsoe(mut self) -> Self {
         self.entsoe = true;
-        self.specs = specs(&self.catalog, true, self.epias.is_some());
+        self.specs = specs(self.catalog, true, self.epias.is_some());
         self
     }
 
     /// Read Türkiye's price. `post` must log in to EPİAŞ.
     pub fn with_epias(mut self, post: Post) -> Self {
         self.epias = Some(post);
-        self.specs = specs(&self.catalog, self.entsoe, true);
+        self.specs = specs(self.catalog, self.entsoe, true);
         self
-    }
-
-    pub async fn with_local_cache(self) -> Self {
-        self.with_cache(&cache_path()).await
     }
 
     /// Restores stored series; each is read again when its own age says so.
-    async fn with_cache(mut self, path: &Path) -> Self {
-        if allowed("rebase-entsoe", "physical-flow").is_none() {
-            return self;
-        }
-        let Some(pool) = open_cache(path).await else {
-            return self;
-        };
-        match storage::load_series(&pool).await {
-            Ok(rows) => {
-                let (now, wall) = (Instant::now(), Utc::now());
-                let entries = &mut self.cache.get_mut().entries;
-                for (entity, name, payload) in rows {
-                    let id = SeriesId { entity, name };
-                    let Some(spec) = self.specs.iter().find(|s| s.id == id) else {
-                        continue;
-                    };
-                    // Older rows have two or three fields.
-                    let stored = serde_json::from_slice::<Stored>(&payload)
-                        .or_else(|_| {
-                            serde_json::from_slice::<(DateTime<Utc>, Vec<Value>, bool)>(&payload)
-                                .map(|(at, values, direct)| (at, values, direct, !direct))
-                        })
-                        .or_else(|_| {
-                            serde_json::from_slice::<(DateTime<Utc>, Vec<Value>)>(&payload)
-                                .map(|(at, values)| (at, values, false, true))
-                        });
-                    let Ok((read_at, values, direct, other)) = stored else {
-                        continue;
-                    };
-                    let age = (wall - read_at).to_std().unwrap_or_default();
-                    // Rows from before history was kept are read at once.
-                    let wait = match serde_json::from_slice::<Stored>(&payload) {
-                        Ok(_) => next_read(spec, &values, read_at).saturating_sub(age),
-                        Err(_) => std::time::Duration::ZERO,
-                    };
-                    let entry = Entry {
-                        values: Some(values),
-                        due: Some(now + wait),
-                        failed: false,
-                        direct,
-                        other,
-                        read_at: None,
-                    };
-                    entries.insert(id, entry);
+    pub async fn restored(mut self) -> Self {
+        let now = Utc::now();
+        for spec in &self.specs {
+            match self.stored(spec, now).await {
+                Ok(entry) => {
+                    let entries = &mut self.cache.get_mut().entries;
+                    entries.insert(spec.id.clone(), entry);
+                }
+                Err(error) => {
+                    eprintln!("Cannot read from the database: {error}");
+                    break;
                 }
             }
-            Err(_) => eprintln!("Cannot read private live cache. Starting fresh."),
         }
-        self.database = Some(pool);
         self
     }
 
+    /// What the database has of the series in the days that are kept in memory.
+    async fn stored(&self, spec: &Spec, now: DateTime<Utc>) -> Result<Entry, sqlx::Error> {
+        let Some(read) = self.store.fetched(&spec.job()).await? else {
+            return Ok(Entry::default());
+        };
+        let from = now - Duration::days(KEPT_DAYS) - Duration::hours(1);
+        let to = now + Duration::days(KEPT_DAYS);
+        let mut entry = self.within(spec, from, to).await?;
+        let values = entry.values.as_deref().unwrap_or_default();
+        entry.due = Some(match read.succeeded {
+            Some(at) if !read.failed => at + next_read(spec, values, at),
+            _ => read.attempted + RETRY,
+        });
+        if read.succeeded.is_none() {
+            entry.values = None;
+        }
+        entry.failed = read.failed;
+        entry.covered = read.covered.map(|(_, until)| until);
+        Ok(entry)
+    }
+
+    /// The stored values that touch the range.
+    async fn within(
+        &self,
+        spec: &Spec,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Entry, sqlx::Error> {
+        let mut found = self.store.read(spec.measure, &spec.area, from, to).await?;
+        let mut of = |direct| {
+            let key = spec.key(direct);
+            let mut found = found.iter_mut();
+            let own = found.find(|s| {
+                (s.source.as_str(), s.unit.as_str()) == (key.source, key.unit)
+                    && s.variant == key.variant
+            });
+            own.map(|s| std::mem::take(&mut s.values))
+                .unwrap_or_default()
+        };
+        // Taken first, so what only one source has is never taken twice.
+        let other = of(false);
+        let (values, direct, other) = merge(of(true), other);
+        Ok(Entry {
+            values: Some(values),
+            direct,
+            other,
+            ..Entry::default()
+        })
+    }
+
+    /// Everything around an earlier time than is kept in memory.
+    async fn past(&self, at: DateTime<Utc>) -> Result<Cache, sqlx::Error> {
+        let mut cache = Cache::default();
+        for spec in &self.specs {
+            let days = match spec.measure {
+                Measure::ExchangeRate => gb::RATE_DAYS,
+                _ => 2,
+            };
+            let (from, to) = (at - Duration::days(days), at + Duration::days(2));
+            let entry = self.within(spec, from, to).await?;
+            cache.entries.insert(spec.id.clone(), entry);
+        }
+        Ok(cache)
+    }
+
     /// The next series to read: untried ones in priority order, then the one
-    /// that has been due longest.
-    fn due(&self, cache: &Cache, now: Instant) -> Option<&Spec> {
-        let mut overdue: Option<(Instant, &Spec)> = None;
+    /// that has been due longest. The clock on the wall decides, because it goes
+    /// on while a computer sleeps.
+    fn due(&self, cache: &Cache, now: DateTime<Utc>) -> Option<&Spec> {
+        let mut overdue: Option<(DateTime<Utc>, &Spec)> = None;
         for spec in &self.specs {
             let Some(due) = cache.entries.get(&spec.id).and_then(|e| e.due) else {
                 return Some(spec);
             };
-            if due <= now && overdue.is_none_or(|(oldest, _)| due < oldest) {
+            // Further ahead than any wait: the clock has been set back.
+            let passed = due <= now || due > now + spec.group.refresh();
+            if passed && overdue.is_none_or(|(oldest, _)| due < oldest) {
                 overdue = Some((due, spec));
             }
         }
         overdue.map(|(_, spec)| spec)
     }
 
-    /// Values and whether they came from ENTSO-E itself. The Grid API is the
+    /// Reads the series `back` from now. The Grid API is the
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
-    async fn read(&self, spec: &Spec, back: Duration) -> Option<(Vec<Value>, bool)> {
+    async fn read(&self, spec: &Spec, back: Duration) -> Option<Reply> {
         let now = Utc::now();
         if !matches!(spec.provider, "entsoe" | "jao" | "litgrid") {
             allowed(rights_provider(spec.provider, false), spec.group.rights())?;
         }
+        let whole = |points: Option<Vec<gb::Point>>| points.map(|p| (p, false));
         let own = match spec.id.name.as_str() {
-            gb::DAY_AHEAD => Some(gb::day_ahead(&self.fetch).await),
-            gb::INDEX => Some(gb::market_index(&self.fetch, now).await),
-            gb::RATE => Some(gb::rate(&self.fetch, "GBP", now).await),
-            gb::FLOW => Some(gb::flow(&self.fetch, &spec.id.entity, now).await),
+            gb::DAY_AHEAD => Some(whole(gb::day_ahead(&self.fetch).await)),
+            gb::INDEX => Some(whole(gb::market_index(&self.fetch, back, now).await)),
+            gb::RATE => Some(whole(gb::rate(&self.fetch, "GBP", now).await)),
+            gb::FLOW => Some(whole(
+                gb::flow(&self.fetch, &spec.id.entity, back, now).await,
+            )),
             name => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
         };
         if let Some(points) = own {
-            let value = |(start, end, value)| Value { start, end, value };
-            return points.map(|p| (p.into_iter().map(value).collect(), false));
+            let value = |(start, end, value)| Value::new(start, end, value);
+            return points.map(|(points, partial)| Reply {
+                values: points.into_iter().map(value).collect(),
+                direct: false,
+                partial,
+            });
         }
         let ahead = spec.group.window().1;
         let (start, end) = (now - back, now + Duration::hours(ahead));
+        // The Grid API may lack some of what ENTSO-E itself would have given.
+        let fallback = self.entsoe && spec.direct.is_some();
+        let from = |values, direct| Reply {
+            values,
+            direct,
+            partial: fallback && !direct,
+        };
         let mut direct = None;
         if let Some(route) = spec.direct.as_ref().filter(|_| self.entsoe) {
             direct = self.read_entsoe(spec, route, start, end).await;
@@ -648,15 +795,15 @@ impl Europe {
             _ => !values.is_empty(),
         };
         if spec.direct_only || direct.as_ref().is_some_and(shown) {
-            return direct.map(|values| (values, true));
+            return direct.map(|values| from(values, true));
         }
         let grid = self.read_grid(spec, start, end).await;
         match (grid, direct) {
-            (Some(grid), _) if !grid.is_empty() => Some((grid, false)),
-            (_, Some(direct)) if !direct.is_empty() => Some((direct, true)),
+            (Some(grid), _) if !grid.is_empty() => Some(from(grid, false)),
+            (_, Some(direct)) if !direct.is_empty() => Some(from(direct, true)),
             // An answer without values, unless the fallback failed: then the
             // read is retried and earlier values are kept.
-            (grid, _) => grid.map(|values| (values, false)),
+            (grid, _) => grid.map(|values| from(values, false)),
         }
     }
 
@@ -686,27 +833,18 @@ impl Europe {
             points
                 .into_iter()
                 .filter(|&(at, (until, _))| until > start && at < end)
-                .map(|(start, (end, value))| Value { start, end, value })
+                .map(|(start, (end, value))| Value::new(start, end, value))
                 .collect(),
         )
     }
 
-    fn grid_spacing(&self) -> std::time::Duration {
-        if self.keyed {
-            KEYED_SPACING
-        } else {
-            OPEN_SPACING
-        }
-    }
-
     /// Waits for the Grid API's turn, whatever pace the collection keeps.
     async fn grid_turn(&self) {
-        let spacing = self.grid_spacing();
         let at = {
             let mut slot = self.grid_slot.lock().await;
             let now = Instant::now();
             let at = slot.map_or(now, |next| next.max(now));
-            *slot = Some(at + spacing);
+            *slot = Some(at + self.spacing);
             at
         };
         tokio::time::sleep_until(at).await;
@@ -735,14 +873,52 @@ impl Europe {
         parse(&body, spec)
     }
 
+    /// Reads the series and stores what it answers.
+    async fn refresh(&self, spec: &Spec) {
+        let asked = Utc::now();
+        let back = {
+            let cache = self.cache.lock().await;
+            let entry = cache.entries.get(&spec.id);
+            entry.map_or(Duration::days(KEPT_DAYS), |e| e.lookback(spec.group, asked))
+        };
+        let result = self.read(spec, back).await;
+        let (now, job) = (Utc::now(), spec.job());
+        match result {
+            Some(reply) => {
+                // Up to the last value, because what came late is still to be
+                // read. A partial answer is read again from the start, and the
+                // ECB gives only the latest rate.
+                let whole = !reply.partial && spec.provider != "ecb";
+                let until = reply.values.last().map(|v| v.end.min(asked));
+                let until = until.filter(|&until| whole && until > asked - back);
+                let answer = Answer {
+                    covers: until.map(|until| (asked - back, until)),
+                    ..Answer::new(&job, vec![(spec.key(reply.direct), reply.values)])
+                };
+                self.store.save(answer, now).await;
+            }
+            None => self.store.save_failure(&job, now).await,
+        }
+        let stored = self.stored(spec, now).await;
+        let mut cache = self.cache.lock().await;
+        let entry = cache.entries.entry(spec.id.clone()).or_default();
+        match stored {
+            Ok(stored) => *entry = stored,
+            Err(error) => {
+                eprintln!("Cannot read from the database: {error}");
+                entry.failed = true;
+                entry.due = Some(now + RETRY);
+            }
+        }
+    }
+
     /// Reads each series when it is due, for as long as the server runs.
     pub async fn collect(self: Arc<Self>) {
-        let grid_spacing = self.grid_spacing();
         loop {
-            let mut spacing = grid_spacing;
+            let mut spacing = self.spacing;
             let next = {
                 let mut cache = self.cache.lock().await;
-                let now = Instant::now();
+                let now = Utc::now();
                 let next = self.due(&cache, now);
                 // Claimed until the read answers, so it is not picked again.
                 if let Some(spec) = next {
@@ -760,47 +936,8 @@ impl Europe {
                 let this = self.clone();
                 // Concurrent reads, spaced starts: a slow series holds up nobody.
                 tokio::spawn(async move {
-                    let Some(spec) = this.specs.iter().find(|s| s.id == id) else {
-                        return;
-                    };
-                    let back = {
-                        let cache = this.cache.lock().await;
-                        let entry = cache.entries.get(&id);
-                        entry.map_or(Duration::days(KEPT_DAYS), |e| {
-                            e.lookback(spec.group, Utc::now())
-                        })
-                    };
-                    let result = this.read(spec, back).await;
-                    let stored = {
-                        let mut cache = this.cache.lock().await;
-                        let entry = cache.entries.entry(id.clone()).or_default();
-                        entry.failed = result.is_none();
-                        let succeeded = result.is_some();
-                        if let Some((values, direct)) = result {
-                            let now = Utc::now();
-                            entry.keep(values, direct, now);
-                            // A fallback answer may be partial: reach far
-                            // back again until ENTSO-E itself has answered.
-                            if direct || !(this.entsoe && spec.direct.is_some()) {
-                                entry.read_at = Some(now);
-                            }
-                            let wait =
-                                next_read(spec, entry.values.as_deref().unwrap_or_default(), now);
-                            entry.due = Some(Instant::now() + wait);
-                        } else {
-                            entry.due = Some(Instant::now() + RETRY);
-                        }
-                        succeeded.then_some(()).and_then(|()| {
-                            let stored = (Utc::now(), &entry.values, entry.direct, entry.other);
-                            serde_json::to_vec(&stored).ok()
-                        })
-                    };
-                    if let (Some(pool), Some(stored)) = (&this.database, stored)
-                        && storage::save_series(pool, &id.entity, &id.name, stored)
-                            .await
-                            .is_err()
-                    {
-                        eprintln!("Cannot save private live cache. Keeping values in memory.");
+                    if let Some(spec) = this.specs.iter().find(|s| s.id == id) {
+                        this.refresh(spec).await;
                     }
                 });
             }
@@ -814,7 +951,35 @@ impl Europe {
         if allowed("rebase-entsoe", "physical-flow").is_none() {
             cache.entries.clear();
         }
-        self.view(&cache, zone, Utc::now(), at)
+        let now = Utc::now();
+        let kept = now - Duration::days(KEPT_DAYS - 2);
+        let Some(at) = at.filter(|&at| at < kept) else {
+            return self.view(&cache, zone, now, at);
+        };
+        let progress = self.progress(&cache);
+        drop(cache);
+        // Without the grant, nothing stored is shown either.
+        let past = match allowed("rebase-entsoe", "physical-flow") {
+            Some(_) => self.past(at).await.unwrap_or_else(|error| {
+                eprintln!("Cannot read from the database: {error}");
+                Cache::default()
+            }),
+            None => Cache::default(),
+        };
+        Snapshot {
+            progress,
+            ..self.view(&past, zone, now, Some(at))
+        }
+    }
+
+    fn progress(&self, cache: &Cache) -> Progress {
+        let answered = |e: &&Entry| e.values.is_some() || e.failed;
+        Progress {
+            keyed: self.keyed,
+            read: cache.entries.values().filter(answered).count(),
+            failed: cache.entries.values().filter(|e| e.failed).count(),
+            total: self.specs.len(),
+        }
     }
 
     /// The values now, or those that applied `at` an earlier time. An earlier
@@ -1031,17 +1196,11 @@ impl Europe {
             })
             .collect();
         sources.dedup_by_key(|s| s.attribution);
-        let answered = |e: &&Entry| e.values.is_some() || e.failed;
         Snapshot {
             mode: "private-live-europe",
             generated_at,
             at: at_time,
-            progress: Progress {
-                keyed: self.keyed,
-                read: cache.entries.values().filter(answered).count(),
-                failed: cache.entries.values().filter(|e| e.failed).count(),
-                total: self.specs.len(),
-            },
+            progress: self.progress(cache),
             zones,
             borders,
             series_zone: selected.map(str::to_owned),
@@ -1313,10 +1472,10 @@ async fn europe(
         return StatusCode::FORBIDDEN.into_response();
     }
     let zone = selection.zone.as_deref();
-    // Nothing is kept from before this, and nothing has happened after now.
-    let now = Utc::now();
-    let oldest = now - Duration::days(KEPT_DAYS) - Duration::hours(1);
-    let at = selection.at.map(|at| at.clamp(oldest, now));
+    // Nothing has happened after now.
+    let at = selection
+        .at
+        .map(|at| at.clamp(DateTime::UNIX_EPOCH, Utc::now()));
     let snapshot = service.snapshot(zone, at).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
 }
@@ -1335,11 +1494,18 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tower::ServiceExt;
 
-    /// The routes with collection running, as the server has them.
-    fn router(service: Europe) -> Router {
-        let service = Arc::new(service);
-        tokio::spawn(service.clone().collect());
-        super::router(service)
+    async fn service(fetch: Fetch) -> Europe {
+        let mut service = Europe::new(fetch, true, Store::in_memory().await.unwrap());
+        service.spacing = std::time::Duration::ZERO;
+        service
+    }
+
+    /// The routes once everything has been read.
+    async fn router(service: Europe) -> Router {
+        for spec in &service.specs {
+            service.refresh(spec).await;
+        }
+        super::router(Arc::new(service))
     }
 
     /// Invented values only: 10 forward, 20 reverse, 30 for anything else.
@@ -1393,7 +1559,7 @@ mod tests {
 
     #[test]
     fn catalog_matches_the_map_and_has_no_duplicates() {
-        let catalog = catalog();
+        let catalog = &*CATALOG;
         for zone in &catalog.zones {
             assert!(PLACES.iter().any(|p| p.id == zone.id), "{}", zone.id);
         }
@@ -1402,32 +1568,42 @@ mod tests {
                 assert!(catalog.zones.iter().any(|z| &z.id == end), "{end}");
             }
         }
-        let ids: std::collections::BTreeSet<_> = specs(&catalog, true, true)
+        let ids: std::collections::BTreeSet<_> = specs(&CATALOG, true, true)
             .into_iter()
             .map(|s| s.id)
             .collect();
-        assert_eq!(ids.len(), specs(&catalog, true, true).len());
+        assert_eq!(ids.len(), specs(&CATALOG, true, true).len());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn fills_at_the_open_tier_pace_and_goes_on_when_nobody_looks() {
+    #[tokio::test]
+    async fn collection_keeps_its_pace_and_goes_on_when_nobody_looks() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(Europe::new(fake(calls.clone()), false));
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        let started = calls.load(Ordering::SeqCst);
-        assert!((1..=12).contains(&started), "{started}");
-        let hours = std::time::Duration::from_secs(12 * 3600);
-        tokio::time::sleep(hours).await;
-        let later = calls.load(Ordering::SeqCst);
-        tokio::time::sleep(hours).await;
-        assert!(calls.load(Ordering::SeqCst) > later);
-        let (_, body) = request(&app, "localhost").await;
-        assert_eq!(body["progress"]["read"], body["progress"]["total"]);
+        let mut service = service(fake(calls.clone())).await;
+        service.spacing = std::time::Duration::from_millis(20);
+        let service = Arc::new(service);
+        let started = Instant::now();
+        let task = tokio::spawn(service.clone().collect());
+        while calls.load(Ordering::SeqCst) < 10 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        task.abort();
+        assert!(started.elapsed() >= service.spacing * 9);
+
+        for spec in &service.specs {
+            service.refresh(spec).await;
+        }
+        let cache = service.cache.lock().await;
+        assert!(service.due(&cache, Utc::now()).is_none());
+        let later = Utc::now() + Duration::hours(1);
+        assert!(service.due(&cache, later).is_some());
+        // The clock has been set back by a day.
+        let earlier = Utc::now() - Duration::days(1);
+        assert!(service.due(&cache, earlier).is_some());
     }
 
     #[test]
     fn tomorrows_prices_are_asked_for_more_often_until_they_are_out() {
-        let specs = specs(&catalog(), true, true);
+        let specs = specs(&CATALOG, true, true);
         let find = |group, name| {
             let mut specs = specs.iter();
             specs
@@ -1436,14 +1612,8 @@ mod tests {
         };
         let price = find(Group::Price, PRICE);
         let at = |time: &str| -> DateTime<Utc> { time.parse().unwrap() };
-        let until = |end: &str| {
-            [Value {
-                start: at(end) - Duration::hours(1),
-                end: at(end),
-                value: 1.0,
-            }]
-        };
-        let minutes = |spec, end, now| next_read(spec, &until(end), at(now)).as_secs() / 60;
+        let until = |end: &str| [Value::new(at(end) - Duration::hours(1), at(end), 1.0)];
+        let minutes = |spec, end, now| next_read(spec, &until(end), at(now)).num_minutes();
         // Winter: 12:45 is 11:45 UTC. The day ends at 23:00 UTC.
         let (today, tomorrow) = ("2026-01-14T23:00:00Z", "2026-01-15T23:00:00Z");
         assert_eq!(minutes(price, today, "2026-01-14T08:00:00Z"), 60);
@@ -1462,11 +1632,9 @@ mod tests {
         assert_eq!(minutes(rate, today, "2026-07-14T10:50:00Z"), 60);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn values_keep_their_direction_and_measure() {
-        let app = router(Europe::new(fake(Arc::default()), true));
-        request(&app, "localhost").await;
-        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        let app = router(service(fake(Arc::default())).await).await;
         let (_, body) = request(&app, "localhost").await;
         assert_eq!(body["progress"]["read"], body["progress"]["total"]);
         assert_eq!(body["progress"]["failed"], 0);
@@ -1485,11 +1653,9 @@ mod tests {
         assert!(!body["series"].as_array().unwrap().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn britain_comes_from_its_own_sources_in_euro() {
-        let app = router(Europe::new(fake(Arc::default()), true));
-        request(&app, "localhost").await;
-        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        let app = router(service(fake(Arc::default())).await).await;
         let (_, body) = request(&app, "localhost").await;
         let gb = body["zones"]
             .as_array()
@@ -1516,11 +1682,9 @@ mod tests {
         assert_eq!(border("GB", "NL")["flow"]["source"], "elexon");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn moldova_is_converted_with_its_own_central_bank_rate() {
-        let app = router(Europe::new(fake(Arc::default()), true));
-        request(&app, "localhost").await;
-        tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+        let app = router(service(fake(Arc::default())).await).await;
         let (_, body) = request(&app, "localhost").await;
         let zones = body["zones"].as_array().unwrap();
         let zone = |id: &str| zones.iter().find(|z| z["id"] == id).unwrap();
@@ -1536,22 +1700,20 @@ mod tests {
         assert!(!sources.contains("National Bank of Ukraine"));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn turkiye_has_a_price_only_with_an_account() {
         let read = async |europe: Europe| {
-            let app = router(europe);
-            request(&app, "localhost").await;
-            tokio::time::sleep(std::time::Duration::from_secs(200)).await;
+            let app = router(europe).await;
             let (_, body) = request(&app, "localhost").await;
             let zones = body["zones"].as_array().unwrap();
             let zone = zones.iter().find(|z| z["id"] == "TR").unwrap().clone();
             (zone, body["sources"].to_string())
         };
-        let europe = || Europe::new(fake(Arc::default()), true);
-        let (zone, sources) = read(europe()).await;
+        let europe = || service(fake(Arc::default()));
+        let (zone, sources) = read(europe().await).await;
         assert_eq!(zone["status"], "none");
         assert!(!sources.contains("EPİAŞ"));
-        let (zone, sources) = read(europe().with_epias(super::super::epias::fake())).await;
+        let (zone, sources) = read(europe().await.with_epias(super::super::epias::fake())).await;
         // 2500 TRY at 50 per euro.
         assert_eq!(zone["price"]["value"], 50.0);
         assert_eq!(zone["source"], "epias");
@@ -1565,11 +1727,7 @@ mod tests {
         let now = Utc::now();
         let zone = &national::ZONES[1];
         let entry = |start: DateTime<Utc>, value| Entry {
-            values: Some(vec![Value {
-                start,
-                end: start + Duration::hours(1),
-                value,
-            }]),
+            values: Some(vec![Value::new(start, start + Duration::hours(1), value)]),
             ..Entry::default()
         };
         let id = |name: &str| SeriesId {
@@ -1593,7 +1751,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_old_flow_is_not_shown_as_the_latest() {
-        let europe = Europe::new(fake(Arc::default()), true);
+        let europe = service(fake(Arc::default())).await;
         let now = Utc::now();
         let mut cache = Cache::default();
         let start = now - Duration::days(2);
@@ -1603,11 +1761,7 @@ mod tests {
                 name: FLOW.into(),
             },
             Entry {
-                values: Some(vec![Value {
-                    start,
-                    end: start + Duration::hours(1),
-                    value: 1.0,
-                }]),
+                values: Some(vec![Value::new(start, start + Duration::hours(1), 1.0)]),
                 ..Entry::default()
             },
         );
@@ -1620,68 +1774,136 @@ mod tests {
         assert!(view.flow_series.iter().all(|f| f.points.is_empty()));
     }
 
-    #[test]
-    fn earlier_values_are_kept_and_shown_only_for_their_own_time() {
-        let now = Utc::now();
-        let hour = |back: i64, value| Value {
-            start: now - Duration::hours(back),
-            end: now - Duration::hours(back - 1),
-            value,
+    #[tokio::test]
+    async fn earlier_values_are_kept_and_shown_only_for_their_own_time() {
+        // To the second, as they are stored.
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let hour = |back: i64, value| {
+            let start = now - Duration::hours(back);
+            Value::new(start, start + Duration::hours(1), value)
         };
-        let mut entry = Entry::default();
-        assert_eq!(entry.lookback(Group::Flow, now), Duration::days(KEPT_DAYS));
-        let old = vec![hour(300, 1.0), hour(30, 2.0), hour(3, 3.0)];
-        entry.keep(old, false, now);
-        entry.keep(vec![hour(3, 4.0), hour(2, 5.0)], true, now);
+        let europe = service(fake(Arc::default())).await.with_entsoe();
+        let mut specs = europe.specs.iter();
+        let id = "border:DE-LU~FR";
+        let spec = specs
+            .find(|s| s.id.entity == id && s.id.name == FLOW)
+            .unwrap();
+        let save = async |values, direct| {
+            let job = spec.job();
+            let answer = Answer {
+                covers: Some((now - Duration::hours(36), now)),
+                ..Answer::new(&job, vec![(spec.key(direct), values)])
+            };
+            europe.store.save(answer, now).await;
+        };
+        save(vec![hour(300, 1.0), hour(30, 2.0), hour(3, 3.0)], false).await;
+        save(vec![hour(3, 4.0), hour(2, 5.0)], true).await;
+        let entry = europe.stored(spec, now).await.unwrap();
         let kept: Vec<f64> = entry.values.iter().flatten().map(|v| v.value).collect();
-        // Older than what is kept is dropped, the revised hour replaced.
+        // ENTSO-E's own come before the Grid API's for the same hour.
         assert_eq!(kept, [2.0, 4.0, 5.0]);
         assert!(entry.direct && entry.other);
-        entry.read_at = Some(now);
         assert_eq!(entry.lookback(Group::Flow, now), Duration::hours(36));
+        let later = now + Duration::hours(10);
+        assert_eq!(entry.lookback(Group::Flow, later), Duration::hours(46));
+        let first = Entry::default().lookback(Group::Flow, now);
+        assert_eq!(first, Duration::days(KEPT_DAYS));
 
-        let europe = Europe::new(fake(Arc::default()), true);
-        let mut cache = Cache::default();
-        let id = SeriesId {
-            entity: "border:DE-LU~FR".into(),
-            name: FLOW.into(),
-        };
-        cache.entries.insert(id, entry);
-        let flow = |at| {
-            let view = europe.view(&cache, None, now, Some(at));
+        let mut cache = europe.cache.lock().await;
+        cache.entries.insert(spec.id.clone(), entry);
+        drop(cache);
+        let flow = async |at| {
+            let view = europe.snapshot(None, Some(at)).await;
             view.borders.iter().find_map(|b| b.flow.map(|f| f.mw))
         };
-        assert_eq!(flow(now - Duration::minutes(150)), Some(4.0));
-        assert_eq!(flow(now - Duration::minutes(29 * 60 + 30)), Some(2.0));
+        assert_eq!(flow(now - Duration::minutes(150)).await, Some(4.0));
+        let at = now - Duration::minutes(29 * 60 + 30);
+        assert_eq!(flow(at).await, Some(2.0));
         // Nothing covers this hour, so nothing is shown.
-        assert_eq!(flow(now - Duration::hours(10)), None);
+        assert_eq!(flow(now - Duration::hours(10)).await, None);
+        // Longer ago than what is in memory.
+        let at = now - Duration::minutes(299 * 60 + 30);
+        assert_eq!(flow(at).await, Some(1.0));
+        assert_eq!(flow(now - Duration::hours(298)).await, None);
     }
 
     #[tokio::test]
     async fn stored_series_survive_a_restart_and_are_not_read_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.sqlite");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let first = Europe::new(fake(calls.clone()), true)
-            .with_cache(&path)
-            .await;
+        let first = service(fake(Arc::default())).await;
         let spec = &first.specs[0];
-        let back = Duration::days(1);
-        let (values, _) = first.read(spec, back).await.unwrap();
-        storage::save_series(
-            first.database.as_ref().unwrap(),
-            &spec.id.entity,
-            &spec.id.name,
-            serde_json::to_vec(&(Utc::now(), &values)).unwrap(),
-        )
-        .await
-        .unwrap();
+        first.refresh(spec).await;
+        let before = first.cache.lock().await.entries[&spec.id].values.clone();
+        assert!(before.as_ref().is_some_and(|v| !v.is_empty()));
 
-        let second = Europe::new(fake(calls), true).with_cache(&path).await;
+        let start = || Europe::new(fake(Arc::default()), true, first.store.clone()).restored();
+        let second = start().await;
         let cache = second.cache.lock().await;
-        assert_eq!(cache.entries[&spec.id].values.as_ref(), Some(&values));
+        assert_eq!(cache.entries[&spec.id].values, before);
         // Fresh enough: the next read is for something else.
-        assert_ne!(second.due(&cache, Instant::now()).unwrap().id, spec.id);
+        assert_ne!(second.due(&cache, Utc::now()).unwrap().id, spec.id);
+        // Not after a while, and then from where the last one ended.
+        first.store.age(Duration::days(2)).await;
+        let entry = &start().await.cache.into_inner().entries[&spec.id];
+        assert!(entry.due.unwrap() < Utc::now());
+        assert_eq!(entry.lookback(Group::Price, Utc::now()).num_hours(), 72);
+    }
+
+    #[tokio::test]
+    async fn what_was_not_read_is_asked_for_again() {
+        // Moldova's exchange fails for all days but today, and flows are empty.
+        let other = fake(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: reqwest::Url| {
+            let today = Utc::now().with_timezone(&chrono_tz::Europe::Chisinau);
+            let today = format!("Data={}", today.date_naive());
+            let old = url.host_str() == Some("opem.md") && !url.as_str().contains(&today);
+            let flow = url.path().contains(FLOW);
+            let answer = other(url);
+            Box::pin(async move {
+                let mut body: Vec<u8> = answer.await.filter(|_| !old)?;
+                if flow {
+                    let mut page: Json_ = serde_json::from_slice(&body).ok()?;
+                    page["points"] = json!([]);
+                    body = serde_json::to_vec(&page).ok()?;
+                }
+                Some(body)
+            })
+        });
+        let service = service(fetch).await;
+        let find = |test: &dyn Fn(&Spec) -> bool| service.specs.iter().find(|s| test(s)).unwrap();
+        let moldova = find(&|s| s.provider == "opem");
+        let flow = find(&|s| s.id.name == FLOW);
+        let france = find(&|s| s.id.entity == "FR" && s.id.name == PRICE);
+        for (spec, days) in [(moldova, KEPT_DAYS), (flow, KEPT_DAYS), (france, 1)] {
+            service.refresh(spec).await;
+            let entry = &service.cache.lock().await.entries[&spec.id];
+            assert!(!entry.failed);
+            let back = entry.lookback(spec.group, Utc::now()).num_hours();
+            assert_eq!(back, 24 * days, "{}", spec.id.entity);
+        }
+    }
+
+    #[test]
+    fn a_zone_is_known_by_the_names_that_sources_use() {
+        for (name, id) in [
+            ("SE1", "SE_1"),
+            ("SE-SE1", "SE_1"),
+            ("SE_1", "SE_1"),
+            ("SE3", "SE3"),
+            ("DK1", "DK_1"),
+            ("DK2", "DK2"),
+            ("NO4", "NO_4"),
+            ("DE", "DE_LU"),
+            ("SEM", "IE_SEM"),
+            ("SE3SWL", "SE3SWL"),
+        ] {
+            assert_eq!(zone_id(name), Some(id));
+        }
+        assert_eq!(zone_id("XX"), None);
+        // Stored the way the map has it, whichever way the source counts.
+        let stored = Area::Border("FI".into(), "SE_1".into());
+        assert_eq!(border("SE1", "FI"), Some((stored.clone(), -1.0)));
+        assert_eq!(border("FI", "SE1"), Some((stored, 1.0)));
+        assert_eq!(border("SE1", "DE"), None);
     }
 
     /// ENTSO-E answers prices and flows for France only; anything else it has
@@ -1732,12 +1954,10 @@ mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn entsoe_is_read_first_and_the_grid_api_fills_in() {
-        let service = Europe::new(with_platform(Arc::default()), true).with_entsoe();
-        let app = router(service);
-        request(&app, "localhost").await;
-        tokio::time::sleep(std::time::Duration::from_secs(450)).await;
+        let service = service(with_platform(Arc::default())).await.with_entsoe();
+        let app = router(service).await;
         let (_, body) = request(&app, "localhost").await;
         assert_eq!(body["progress"]["read"], body["progress"]["total"]);
         assert_eq!(body["progress"]["failed"], 0);
@@ -1788,14 +2008,14 @@ mod tests {
                 Box::pin(async { None })
             }
         });
-        let service = Europe::new(fetch, true).with_entsoe();
+        let service = service(fetch).await.with_entsoe();
         let spain = service.specs.iter().find(|s| s.id.entity == "ES").unwrap();
         assert!(service.read(spain, Duration::days(1)).await.is_none());
     }
 
     #[tokio::test]
     async fn without_a_token_entsoe_is_never_asked() {
-        let service = Europe::new(with_platform(Arc::default()), true);
+        let service = service(with_platform(Arc::default())).await;
         assert!(service.specs.iter().all(|s| !s.direct_only));
         let price = |zone: &str| {
             service
@@ -1804,18 +2024,18 @@ mod tests {
                 .find(|s| s.id.entity == zone && s.group == Group::Price)
         };
         assert!(price("CY").is_none());
-        let (values, direct) = service
+        let reply = service
             .read(price("FR").unwrap(), Duration::days(1))
             .await
             .unwrap();
-        assert!(!direct);
-        assert_eq!(values[0].value, 30.0);
+        assert!(!reply.direct);
+        assert_eq!(reply.values[0].value, 30.0);
     }
 
     #[tokio::test]
     async fn foreign_host_is_refused_without_upstream_calls() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = super::router(Arc::new(Europe::new(fake(calls.clone()), false)));
+        let app = super::router(Arc::new(service(fake(calls.clone())).await));
         let (status, _) = request(&app, "attacker.example").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(calls.load(Ordering::SeqCst), 0);

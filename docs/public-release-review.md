@@ -122,10 +122,10 @@ anyone. Before a public release:
 1. Give the public version its own registry with `Public` grants for the Yes rows
    only. Do not widen the private grants. A series without a grant should never
    be fetched, stored or named in a public answer.
-2. Run it as a separate process with its own cache file, so that private values
-   cannot be served from a shared cache.
-3. Fetch on a schedule. Today, opening the page or a zone starts the reads from
-   the sources. They are spaced and shared between visitors, but a public page
+2. Run it as a separate process with its own database file, so that private values
+   cannot be served from a shared one.
+3. Fetch everything on a schedule. The map already is, but opening a zone or
+   History starts reads from the sources. They are spaced and shared between visitors, but a public page
    should not let visitors decide when they happen.
 4. Limit requests per address in the reverse proxy in front of the server.
 

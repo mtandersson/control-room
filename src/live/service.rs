@@ -1,8 +1,11 @@
-//! Fetching, caching and the single read route of the private view.
-use super::parse::{self, BORDERS, Day, Flow, Monthly, Point};
+//! Fetching, storing and the single read route of the private view.
+use super::europe::{border, zone_id};
+use super::mix::month;
+use super::parse::{self, BORDERS, Day, Flow, Flows, Monthly};
 use crate::rights::{
     Confidential, Credit, Operation, PRIVATE_LIVE_SCOPE, RightsKey, Viewer, private_live_registry,
 };
+use crate::store::{Answer, Area, Fetched, Key, Measure, Store, Value as Point};
 use axum::{
     Json, Router,
     extract::State,
@@ -14,9 +17,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, SecondsFormat, TimeZone, 
 use chrono_tz::Europe::Stockholm;
 use futures_util::future::{BoxFuture, join_all};
 use reqwest::{Client, Url, redirect::Policy};
-pub(super) mod storage;
-use crate::rights::private_live::can_cache_live;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
@@ -111,7 +112,6 @@ pub(super) fn network(
 }
 
 /// Last good value of one source. A failed refresh keeps it, marked stale.
-#[derive(Clone, Serialize, Deserialize)]
 struct Slot<T> {
     data: Option<T>,
     fetched_at: Option<DateTime<Utc>>,
@@ -127,19 +127,14 @@ impl<T> Default for Slot<T> {
     }
 }
 impl<T> Slot<T> {
-    fn put(&mut self, result: Option<T>, now: DateTime<Utc>) {
-        self.failed = result.is_none();
-        if let Some(data) = result {
-            self.data = Some(data);
-            self.fetched_at = Some(now);
+    /// `data` counts from the first successful read on.
+    fn new(read: Option<Fetched>, data: impl FnOnce() -> Option<T>) -> Self {
+        let fetched_at = read.and_then(|r| r.succeeded);
+        Self {
+            data: fetched_at.and_then(|_| data()),
+            fetched_at,
+            failed: read.is_some_and(|r| r.failed),
         }
-    }
-    fn due(&self, interval: Duration) -> bool {
-        self.failed
-            || self.fetched_at.is_none_or(|at| {
-                let age = Utc::now() - at;
-                age < Duration::zero() || age >= interval
-            })
     }
 
     fn status(&self) -> &'static str {
@@ -152,22 +147,20 @@ impl<T> Slot<T> {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
 struct Price {
     provider: PriceSource,
-    #[serde(default)]
     fallback_starts: Vec<DateTime<Utc>>,
     points: Vec<Point>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy)]
 enum PriceSource {
     Rebase,
     Elpriset,
 }
 
 impl Price {
-    fn merge(mut points: Vec<Point>, fallback: Vec<Point>, now: DateTime<Utc>) -> Option<Self> {
+    fn merge(mut points: Vec<Point>, fallback: Vec<Point>) -> Option<Self> {
         let provider = if points.is_empty() {
             PriceSource::Elpriset
         } else {
@@ -186,23 +179,19 @@ impl Price {
             }
         }
         points.sort_by_key(|p| p.start);
-        points
-            .iter()
-            .any(|p| p.start <= now && now < p.end)
-            .then_some(Self {
-                provider,
-                points,
-                fallback_starts,
-            })
+        (!points.is_empty()).then_some(Self {
+            provider,
+            points,
+            fallback_starts,
+        })
     }
 }
 
-type Flows = BTreeMap<(&'static str, &'static str), Flow>;
 type Capacity = BTreeMap<DateTime<Utc>, BTreeMap<String, f64>>;
 
-#[derive(Default, Clone, Serialize, Deserialize)]
+/// What the view shows, as read from the database.
+#[derive(Default)]
 struct Cache {
-    refreshed: Option<DateTime<Utc>>,
     price: [Slot<Price>; 4],
     load: [Slot<Vec<Point>>; 4],
     flow: Slot<[Option<Flow>; BORDERS.len()]>,
@@ -213,22 +202,47 @@ struct Cache {
     monthly: Slot<Monthly>,
 }
 
-impl Cache {
-    fn fresh(&self) -> bool {
-        self.refreshed
-            .is_some_and(|at| (Utc::now() - at).to_std().is_ok_and(|age| age < TTL))
+/// Names of the reads in the database, some with a source or zone added.
+const REFRESH: &str = "se/refresh";
+const PRICES: &str = "se/price";
+const LOADS: &str = "se/load";
+const FLOWS: &str = "se/flow";
+/// Older flows are not shown as the latest. Svenska kraftnät's come hours late.
+const FLOW_HOURS: i64 = 24;
+const CAPACITY: &str = "se/capacity";
+/// The same month last year too.
+const MONTHS: usize = 13;
+const SETTLEMENT: &str = "se/settlement";
+const MONTHLY: &str = "se/monthly";
+const CATCH_UP_DAYS: i64 = 7;
+/// Settled days shown, and reached on the first read.
+const SETTLED_DAYS: i64 = 90;
+/// Later reads reach this far, for days settled since and revisions.
+const SETTLED_AGAIN_DAYS: i64 = 10;
+
+fn zone(name: &str) -> Area {
+    Area::Zone(zone_id(name).expect("Swedish zones are on the map").into())
+}
+fn key(measure: Measure, area: Area, source: &'static str, unit: &'static str) -> Key {
+    Key {
+        measure,
+        area,
+        variant: String::new(),
+        source,
+        unit,
     }
 }
 
 pub struct Service {
     fetch: Fetch,
     fingrid: bool,
-    cache: Mutex<Cache>,
+    store: Store,
     refreshing: Arc<Mutex<()>>,
+    /// How long the first answer may wait.
+    first_wait: std::time::Duration,
     /// Set when every source on the map has answered or failed once, or the
     /// first request has waited long enough for them.
     map_read: watch::Sender<bool>,
-    database: Option<sqlx::SqlitePool>,
 }
 
 fn allowed(provider: &str, series: &str) -> Option<Credit> {
@@ -250,10 +264,6 @@ pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Cr
         .ok()
 }
 
-fn zone_name(eic: &str) -> Option<&'static str> {
-    ZONE_EIC.iter().position(|&e| e == eic).map(|i| ZONES[i])
-}
-
 pub(super) fn url(base: &str, query: &[(&str, &str)]) -> Url {
     let mut url = Url::parse(base).expect("static public URL");
     if !query.is_empty() {
@@ -265,7 +275,8 @@ pub(super) fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn midnight(date: NaiveDate) -> DateTime<Utc> {
+/// The start of a Swedish market day.
+pub(super) fn midnight(date: NaiveDate) -> DateTime<Utc> {
     Stockholm
         .from_local_datetime(&date.and_time(NaiveTime::MIN))
         .earliest()
@@ -284,65 +295,17 @@ fn window(now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
     )
 }
 
-/// Shared by both views. An empty setting means memory only.
-pub(super) fn cache_path() -> std::path::PathBuf {
-    std::env::var_os("CONTROL_ROOM_LIVE_CACHE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "data/private-live.sqlite".into())
-}
-
-pub(super) async fn open_cache(path: &std::path::Path) -> Option<sqlx::SqlitePool> {
-    if path.as_os_str().is_empty() {
-        return None;
-    }
-    if let Some(dir) = path.parent()
-        && std::fs::create_dir_all(dir).is_err()
-    {
-        eprintln!("Cannot create private live cache directory. Using memory only.");
-        return None;
-    }
-    let pool = storage::open(path).await.ok();
-    if pool.is_none() {
-        eprintln!("Cannot open private live cache. Using memory only.");
-    }
-    pool
-}
-
 impl Service {
-    pub fn new(fetch: Fetch) -> Self {
+    pub(crate) fn new(fetch: Fetch, store: Store) -> Self {
         Self {
             fetch,
             fingrid: false,
-            cache: Mutex::default(),
+            store,
             refreshing: Arc::default(),
+            first_wait: FIRST_WAIT,
             map_read: watch::Sender::new(false),
-            database: None,
         }
     }
-    pub async fn with_local_cache(self) -> Self {
-        self.with_cache(&cache_path()).await
-    }
-
-    async fn with_cache(mut self, path: &std::path::Path) -> Self {
-        if !can_cache_live() {
-            return self;
-        }
-        let Some(pool) = open_cache(path).await else {
-            return self;
-        };
-        match storage::load(&pool).await {
-            Ok(mut cache) => {
-                if !self.fingrid {
-                    cache.fingrid = Slot::default();
-                }
-                *self.cache.get_mut() = cache;
-            }
-            Err(_) => eprintln!("Cannot read private live cache. Starting fresh."),
-        }
-        self.database = Some(pool);
-        self
-    }
-
     /// Also read Fingrid. `fetch` must then authenticate to data.fingrid.fi.
     pub fn with_fingrid(mut self) -> Self {
         self.fingrid = true;
@@ -351,7 +314,14 @@ impl Service {
 
     async fn grid(&self, series: &str, zone: &str, name: &str, unit: &str) -> Option<Vec<Point>> {
         allowed("rebase-entsoe", series)?;
-        let (from, to) = window(Utc::now());
+        let now = Utc::now();
+        let (from, to) = window(now);
+        let kind = if series == "total-load" {
+            LOADS.to_owned()
+        } else {
+            format!("{PRICES}/rebase-entsoe")
+        };
+        let from = self.since(&format!("{kind}/{zone}"), now - from).await;
         let entity = format!("SE-{zone}");
         let body = (self.fetch)(url(
             &format!(
@@ -368,11 +338,15 @@ impl Service {
         (!points.is_empty()).then_some(points)
     }
 
-    async fn elpriset(&self, zone: &str, primary: &[Point]) -> Option<Vec<Point>> {
-        allowed("elprisetjustnu", "day-ahead-price")?;
+    /// The days that `primary` does not cover; the outer `None` says that it
+    /// covers them all.
+    async fn elpriset(&self, zone: &str, primary: &[Point]) -> Option<Option<Vec<Point>>> {
+        if allowed("elprisetjustnu", "day-ahead-price").is_none() {
+            return Some(None);
+        }
         let now = Utc::now();
         let today = now.with_timezone(&Stockholm).date_naive();
-        let mut points = Vec::new();
+        let (mut points, mut needed) = (Vec::new(), false);
         // Tomorrow is published around 13:00; its absence is normal.
         let published = now.with_timezone(&Stockholm).time() >= PUBLISHED;
         for date in [today - Duration::days(1), today, today + Duration::days(1)] {
@@ -391,6 +365,7 @@ impl Service {
             if covered >= end {
                 continue;
             }
+            needed = true;
             let path = format!(
                 "https://www.elprisetjustnu.se/api/v1/prices/{}_{zone}.json",
                 date.format("%Y/%m-%d")
@@ -401,26 +376,66 @@ impl Service {
                 points.extend(day);
             }
         }
-        (!points.is_empty()).then_some(points)
+        needed.then(|| (!points.is_empty()).then_some(points))
     }
 
-    async fn price(&self, zone: &str) -> Option<Price> {
-        let now = Utc::now();
-        let primary = self
-            .grid("day-ahead-price", zone, PRICE, "EUR/MWh")
-            .await
-            .unwrap_or_default();
-        let fallback = self.elpriset(zone, &primary).await.unwrap_or_default();
-        Price::merge(primary, fallback, now)
+    /// Both sources of a zone's price, the second for what the first lacks.
+    async fn price(&self, zone: &str) {
+        let read = |answer: Option<Vec<Point>>, source| async move {
+            let series = answer.map(|points| {
+                let area = self::zone(zone);
+                let key = key(Measure::DayAheadPrice, area, source, "EUR/MWh");
+                vec![(key, points)]
+            });
+            self.keep(&format!("{PRICES}/{source}/{zone}"), series)
+                .await;
+        };
+        let primary = self.grid("day-ahead-price", zone, PRICE, "EUR/MWh").await;
+        let points = primary.clone().unwrap_or_default();
+        read(primary, "rebase-entsoe").await;
+        if let Some(fallback) = self.elpriset(zone, &points).await {
+            read(fallback, "elprisetjustnu").await;
+        }
+    }
+
+    async fn load(&self, zone: &str) {
+        let points = self.grid("total-load", zone, LOAD, "MW").await;
+        let series = points.map(|points| {
+            let key = key(Measure::Load, self::zone(zone), "rebase-entsoe", "MW");
+            vec![(key, points)]
+        });
+        self.keep(&format!("{LOADS}/{zone}"), series).await;
+    }
+
+    async fn measured(&self, source: &'static str, minutes: i64, flows: Option<Flows>) {
+        let series = flows.map(|flows| {
+            let of = |((a, b), points): (_, BTreeMap<DateTime<Utc>, f64>)| {
+                let (area, sign) = border(a, b).expect("Swedish borders are on the map");
+                let step = Duration::minutes(minutes);
+                let points = points.into_iter();
+                (
+                    key(Measure::PhysicalFlow, area, source, "MW"),
+                    points
+                        .map(|(at, mw)| Point::new(at, at + step, sign * mw))
+                        .collect(),
+                )
+            };
+            flows.into_iter().map(of).collect()
+        });
+        self.keep(&format!("{FLOWS}/{source}"), series).await;
     }
 
     async fn flows(&self) -> Option<Flows> {
         allowed("svk", "physical-flow")?;
+        // Newest first, about 1300 a day, so the fewer reach 18 hours back.
+        let since = self.since(&format!("{FLOWS}/svk"), Duration::zero()).await;
+        let behind = Utc::now() - since > Duration::hours(16);
+        let limit = if behind { "10000" } else { "1000" };
         let body = (self.fetch)(url(
             "https://data.svk.se/api/3/action/datastore_search",
             &[
                 ("resource_id", SVK_RESOURCE),
-                ("limit", "1000"),
+                ("limit", limit),
                 ("sort", "start_time_utc desc"),
             ],
         ))
@@ -436,14 +451,17 @@ impl Service {
         }
         allowed("fingrid", "physical-flow")?;
         let now = Utc::now();
+        let since = self
+            .since(&format!("{FLOWS}/fingrid"), Duration::hours(12))
+            .await;
         let body = (self.fetch)(url(
             "https://data.fingrid.fi/api/data",
             &[
                 ("datasets", "60,61"),
-                ("startTime", &iso(now - Duration::hours(12))),
+                ("startTime", &iso(since)),
                 ("endTime", &iso(now)),
                 ("format", "json"),
-                ("pageSize", "200"),
+                ("pageSize", "2000"),
             ],
         ))
         .await?;
@@ -453,9 +471,10 @@ impl Service {
     /// Fresher preliminary flows on the Danish borders.
     async fn energinet_flows(&self) -> Option<Flows> {
         allowed("energinet", "physical-flow")?;
-        let start = (Utc::now() - Duration::hours(6))
-            .format("%Y-%m-%dT%H:%M")
-            .to_string();
+        let since = self
+            .since(&format!("{FLOWS}/energinet"), Duration::hours(6))
+            .await;
+        let start = since.format("%Y-%m-%dT%H:%M").to_string();
         let body = (self.fetch)(url(
             "https://api.energidataservice.dk/dataset/ElectricityProdex5MinRealtime",
             &[
@@ -463,7 +482,7 @@ impl Service {
                 ("timezone", "UTC"),
                 ("columns", "Minutes5UTC,PriceArea,ExchangeSweden"),
                 ("sort", "Minutes5UTC desc"),
-                ("limit", "200"),
+                ("limit", "5000"),
             ],
         ))
         .await?;
@@ -471,29 +490,80 @@ impl Service {
     }
 
     /// Daily settled consumption. Settlement trails delivery by some days.
-    async fn settlement(&self, zone: &str) -> Option<Vec<Day>> {
-        allowed("esett", "settlement-consumption")?;
-        let today = midnight(Utc::now().with_timezone(&Stockholm).date_naive());
-        let body = (self.fetch)(url(
-            "https://api.opendata.esett.com/EXP15/Consumption",
-            &[
-                (
-                    "start",
-                    &(today - Duration::days(10))
-                        .format("%Y-%m-%dT%H:%M:%S.000Z")
-                        .to_string(),
-                ),
-                ("end", &today.format("%Y-%m-%dT%H:%M:%S.000Z").to_string()),
-                ("mba", zone),
-            ],
-        ))
-        .await?;
-        parse::esett(&body, zone_name(zone)?)
-            .ok()
-            .filter(|d| !d.is_empty())
+    async fn settlement(&self, zone: &str) {
+        let job = format!("{SETTLEMENT}/{zone}");
+        let read = self.read_of(&job).await;
+        if !Fetched::due(read, Utc::now(), Duration::hours(1), Duration::zero()) {
+            return;
+        }
+        let today = Utc::now().with_timezone(&Stockholm).date_naive();
+        let from = match read.and_then(|r| r.covered) {
+            // Also the days that the server was stopped.
+            Some((_, until)) => {
+                let until = until.with_timezone(&Stockholm).date_naive();
+                until.min(today) - Duration::days(SETTLED_AGAIN_DAYS)
+            }
+            None => today - Duration::days(SETTLED_DAYS),
+        };
+        let from = midnight(from.max(today - Duration::days(SETTLED_DAYS)));
+        let days = self.settled(zone, from, midnight(today)).await;
+        let series = days.map(|days| {
+            let next = |day: &Day| midnight(day.date + Duration::days(1));
+            let days = days.iter();
+            let points = days.map(|d| Point::new(midnight(d.date), next(d), d.gwh));
+            let area = self::zone(zone);
+            let key = key(Measure::DailyConsumption, area, "esett", "GWh");
+            vec![(key, points.collect())]
+        });
+        let covers = Some((from, midnight(today)));
+        self.keep_all(&job, series, covers).await;
     }
 
-    async fn capacity(&self) -> Option<Capacity> {
+    async fn settled(
+        &self,
+        zone: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Option<Vec<Day>> {
+        allowed("esett", "settlement-consumption")?;
+        let code = ZONES.iter().position(|z| *z == zone).map(|i| ZONE_EIC[i])?;
+        let stamp = |at: DateTime<Utc>| at.format("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+        let body = (self.fetch)(url(
+            "https://api.opendata.esett.com/EXP15/Consumption",
+            &[("start", &stamp(from)), ("end", &stamp(to)), ("mba", code)],
+        ))
+        .await?;
+        parse::esett(&body, zone).ok().filter(|d| !d.is_empty())
+    }
+
+    async fn capacity(&self) {
+        let rows = self.maxima().await;
+        let series = rows.map(|rows| {
+            let mut borders: BTreeMap<Area, Vec<Point>> = BTreeMap::new();
+            for (at, columns) in rows {
+                for (pair, mw) in columns {
+                    let ends = pair.split_once('_');
+                    let ids = ends.and_then(|(a, b)| zone_id(a).zip(zone_id(b)));
+                    if let Some((a, b)) = ids {
+                        let point = Point::new(at, at + Duration::minutes(15), mw);
+                        let border = Area::Border(a.to_owned(), b.to_owned());
+                        borders.entry(border).or_default().push(point);
+                    }
+                }
+            }
+            let series = borders.into_iter().map(|(area, points)| {
+                let key = Key {
+                    variant: "nordic".to_owned(),
+                    ..key(Measure::TransferCapacity, area, "jao", "MW")
+                };
+                (key, points)
+            });
+            series.collect()
+        });
+        self.keep(CAPACITY, series).await;
+    }
+
+    async fn maxima(&self) -> Option<Capacity> {
         allowed("jao", "nordic-max-exchange")?;
         // The publication tool accepts at most two days. Reach back far enough
         // to match the delayed flow observations.
@@ -509,7 +579,28 @@ impl Service {
         parse::jao(&body).ok().filter(|c| !c.is_empty())
     }
 
-    async fn monthly(&self) -> Option<Monthly> {
+    async fn monthly(&self) {
+        let read = self.read_of(MONTHLY).await;
+        if !Fetched::due(read, Utc::now(), Duration::days(1), Duration::zero()) {
+            return;
+        }
+        let series = self.published().await.map(|monthly| {
+            let of = |(name, gwh): (&&str, &Vec<Option<f64>>)| {
+                let points = monthly.months.iter().zip(gwh).filter_map(|(label, gwh)| {
+                    let first = format!("{}-01", label.replace('M', "-"));
+                    let (start, end) = month(first.parse().ok()?)?;
+                    Some(Point::new(start, end, (*gwh)?))
+                });
+                let area = self::zone(name);
+                let key = key(Measure::MonthlyConsumption, area, "scb", "GWh");
+                (key, points.collect())
+            };
+            ZONES.iter().zip(&monthly.gwh).map(of).collect()
+        });
+        self.keep(MONTHLY, series).await;
+    }
+
+    async fn published(&self) -> Option<Monthly> {
         allowed("scb", "monthly-use")?;
         let body = (self.fetch)(url(
             "https://statistikdatabasen.scb.se/api/v2/tables/TAB78/data",
@@ -519,87 +610,213 @@ impl Service {
                 ("valueCodes[ProdAnv]", "Användning"),
                 ("valueCodes[Elomrade]", "*"),
                 ("valueCodes[ContentsCode]", "00000023"),
-                ("valueCodes[Tid]", "top(13)"),
+                ("valueCodes[Tid]", &format!("top({MONTHS})")),
             ],
         ))
         .await?;
         parse::scb(&body).ok()
     }
 
-    /// Each source's values are kept as soon as it answers, so that a slow one
+    /// Each source's values are stored as soon as it answers, so that a slow one
     /// holds up nothing else.
-    async fn keep<T>(
+    async fn keep(&self, job: &str, series: Option<Vec<(Key, Vec<Point>)>>) {
+        // Up to the last value, because what came late is still to be read.
+        let values = series.iter().flatten().flat_map(|(_, values)| values);
+        let start = values.clone().map(|v| v.start).min();
+        let covers = start.zip(values.map(|v| v.end).max());
+        self.keep_all(job, series, covers).await;
+    }
+
+    async fn keep_all(
         &self,
-        read: impl Future<Output = Option<T>>,
-        slot: impl FnOnce(&mut Cache) -> &mut Slot<T>,
+        job: &str,
+        series: Option<Vec<(Key, Vec<Point>)>>,
+        covers: Option<(DateTime<Utc>, DateTime<Utc>)>,
     ) {
-        let result = read.await;
-        slot(&mut *self.cache.lock().await).put(result, Utc::now());
+        let now = Utc::now();
+        match series {
+            Some(series) => {
+                let answer = Answer {
+                    covers,
+                    ..Answer::new(job, series)
+                };
+                self.store.save(answer, now).await;
+            }
+            None => self.store.save_failure(job, now).await,
+        }
+    }
+
+    /// Where to read from: over what was missed since the last read, a week at
+    /// most and the first time, and at least the `usual` time back.
+    async fn since(&self, job: &str, usual: Duration) -> DateTime<Utc> {
+        let now = Utc::now();
+        let most = Duration::days(CATCH_UP_DAYS);
+        let missed = match self.read_of(job).await.and_then(|r| r.covered) {
+            Some((_, until)) => now - until + Duration::hours(1),
+            None => most,
+        };
+        now - missed.max(usual).min(most)
+    }
+
+    async fn read_of(&self, job: &str) -> Option<Fetched> {
+        self.store.fetched(job).await.unwrap_or_else(|error| {
+            eprintln!("Cannot read from the database: {error}");
+            // As a failure just now, so that the sources are not asked at once.
+            Some(Fetched {
+                attempted: Utc::now(),
+                succeeded: None,
+                failed: true,
+                covered: None,
+            })
+        })
     }
 
     async fn refresh_map(&self) {
-        let by_border =
-            |flows: Option<Flows>| flows.map(|f| BORDERS.map(|key| f.get(&key).copied()));
         tokio::join!(
-            join_all(ZONES.iter().enumerate().map(|(i, zone)| {
-                self.keep(self.price(zone), move |cache| &mut cache.price[i])
-            })),
-            join_all(ZONES.iter().enumerate().map(|(i, zone)| {
-                let load = self.grid("total-load", zone, LOAD, "MW");
-                self.keep(load, move |cache| &mut cache.load[i])
-            })),
-            self.keep(async { by_border(self.flows().await) }, |c| &mut c.flow),
-            self.keep(async { by_border(self.fingrid_flows().await) }, |c| {
-                &mut c.fingrid
-            }),
-            self.keep(async { by_border(self.energinet_flows().await) }, |c| {
-                &mut c.energinet
-            }),
-            self.keep(self.capacity(), |c| &mut c.capacity),
+            join_all(ZONES.map(|zone| self.price(zone))),
+            join_all(ZONES.map(|zone| self.load(zone))),
+            async { self.measured("svk", 15, self.flows().await).await },
+            async {
+                if self.fingrid {
+                    self.measured("fingrid", 15, self.fingrid_flows().await)
+                        .await;
+                }
+            },
+            async {
+                self.measured("energinet", 5, self.energinet_flows().await)
+                    .await;
+            },
+            self.capacity(),
         );
         self.map_read.send_replace(true);
     }
 
     async fn refresh_history(&self) {
-        let zones = ZONE_EIC.iter().enumerate().map(|(i, zone)| async move {
-            if !self.cache.lock().await.settlement[i].due(Duration::hours(1)) {
-                return;
-            }
-            let mut days = self.settlement(zone).await;
-            let slot = &mut self.cache.lock().await.settlement[i];
-            if let Some(new) = &mut days {
-                // Keep complete days outside the upstream window. New revisions win.
-                let cutoff = Utc::now().with_timezone(&Stockholm).date_naive() - Duration::days(90);
-                let mut by_date = BTreeMap::new();
-                for day in slot.data.iter().flatten().chain(new.iter()) {
-                    if day.date >= cutoff {
-                        by_date.insert(day.date, *day);
-                    }
-                }
-                *new = by_date.into_values().collect();
-            }
-            slot.put(days, Utc::now());
-        });
-        tokio::join!(join_all(zones), async {
-            let due = self.cache.lock().await.monthly.due(Duration::days(1));
-            if due {
-                self.keep(self.monthly(), |cache| &mut cache.monthly).await;
-            }
-        });
+        let zones = join_all(ZONES.map(|zone| self.settlement(zone)));
+        tokio::join!(zones, self.monthly());
     }
 
     /// `_only` keeps a second refresh from starting until this one is saved.
     async fn refresh(&self, _only: OwnedMutexGuard<()>) {
         tokio::join!(self.refresh_map(), self.refresh_history());
-        let mut done = self.cache.lock().await.clone();
-        done.refreshed = Some(Utc::now());
-        if let Some(pool) = &self.database
-            && can_cache_live()
-            && storage::save(pool, &done).await.is_err()
-        {
-            eprintln!("Cannot save private live cache. Keeping observations in memory.");
+        self.keep(REFRESH, Some(Vec::new())).await;
+    }
+
+    /// When the latest refresh was done.
+    async fn refreshed(&self) -> Option<DateTime<Utc>> {
+        self.read_of(REFRESH).await.map(|r| r.attempted)
+    }
+
+    async fn fresh(&self) -> bool {
+        let age = self.refreshed().await.map(|at| (Utc::now() - at).to_std());
+        age.is_some_and(|age| age.is_ok_and(|age| age < TTL))
+    }
+
+    /// The values that the view shows. Intervals keep the time they are for, so
+    /// what is missing or late stays so.
+    async fn stored(&self, now: DateTime<Utc>) -> Result<Cache, sqlx::Error> {
+        let store = &self.store;
+        let (from, to) = window(now);
+        let mut cache = Cache::default();
+        for (i, name) in ZONES.into_iter().enumerate() {
+            let area = zone(name);
+            let mut prices = store.read(Measure::DayAheadPrice, &area, from, to).await?;
+            let mut of = |source: &str| {
+                let own = prices.iter_mut().find(|s| s.source == source);
+                own.map(|s| std::mem::take(&mut s.values))
+                    .unwrap_or_default()
+            };
+            let price = Price::merge(of("rebase-entsoe"), of("elprisetjustnu"));
+            let job = |source| format!("{PRICES}/{source}/{name}");
+            let first = store.fetched(&job("rebase-entsoe")).await?;
+            let second = store.fetched(&job("elprisetjustnu")).await?;
+            cache.price[i] = price_slot(price, first, second, now);
+
+            let read = store.fetched(&format!("{LOADS}/{name}")).await?;
+            let load = store.read(Measure::Load, &area, from, to).await?;
+            let own = load.into_iter().find(|s| s.source == "rebase-entsoe");
+            cache.load[i] = Slot::new(read, || own.map(|s| s.values));
+
+            let read = store.fetched(&format!("{SETTLEMENT}/{name}")).await?;
+            let since = now - Duration::days(SETTLED_DAYS);
+            let days = store
+                .read(Measure::DailyConsumption, &area, since, now)
+                .await?;
+            let own = days.into_iter().find(|s| s.source == "esett");
+            let day = |v: &Point| Day {
+                date: v.start.with_timezone(&Stockholm).date_naive(),
+                gwh: v.value,
+            };
+            cache.settlement[i] =
+                Slot::new(read, || own.map(|s| s.values.iter().map(day).collect()));
         }
-        self.cache.lock().await.refreshed = done.refreshed;
+
+        let mut latest: BTreeMap<String, [Option<Flow>; BORDERS.len()]> = BTreeMap::new();
+        for (i, (a, b)) in BORDERS.into_iter().enumerate() {
+            let (area, sign) = border(a, b).expect("Swedish borders are on the map");
+            let since = now - Duration::hours(FLOW_HOURS);
+            for series in store.read(Measure::PhysicalFlow, &area, since, now).await? {
+                let flow = series.values.last().map(|v| Flow {
+                    at: v.start,
+                    mw: sign * v.value,
+                });
+                latest.entry(series.source).or_default()[i] = flow;
+            }
+        }
+        let mut flows = async |source: &str| {
+            let read = store.fetched(&format!("{FLOWS}/{source}")).await?;
+            Ok::<_, sqlx::Error>(Slot::new(read, || latest.remove(source)))
+        };
+        cache.flow = flows("svk").await?;
+        if self.fingrid {
+            cache.fingrid = flows("fingrid").await?;
+        }
+        cache.energinet = flows("energinet").await?;
+
+        let mut capacity = Capacity::new();
+        let ends = BORDERS.into_iter().chain([("SE3SWL", "SE4")]);
+        for (a, b) in ends.flat_map(|(a, b)| [(a, b), (b, a)]) {
+            let ids = zone_id(a).zip(zone_id(b));
+            let (from_id, to_id) = ids.expect("Swedish borders are on the map");
+            let area = Area::Border(from_id.to_owned(), to_id.to_owned());
+            // Far enough back for the delayed flows.
+            let since = now - Duration::days(1);
+            let found = store
+                .read(Measure::TransferCapacity, &area, since, now)
+                .await?;
+            let own = found.into_iter().find(|s| s.source == "jao");
+            for v in own.into_iter().flat_map(|s| s.values) {
+                let columns = capacity.entry(v.start).or_default();
+                columns.insert(format!("{a}_{b}"), v.value);
+            }
+        }
+        let read = store.fetched(CAPACITY).await?;
+        cache.capacity = Slot::new(read, || Some(capacity));
+
+        let mut months: BTreeMap<String, [Option<f64>; 4]> = BTreeMap::new();
+        for (i, name) in ZONES.into_iter().enumerate() {
+            let since = now - Duration::days(500);
+            let found = store
+                .read(Measure::MonthlyConsumption, &zone(name), since, now)
+                .await?;
+            for v in found.iter().flat_map(|s| &s.values) {
+                let label = v.start.with_timezone(&Stockholm).format("%YM%m");
+                months.entry(label.to_string()).or_default()[i] = Some(v.value);
+            }
+        }
+        let read = store.fetched(MONTHLY).await?;
+        cache.monthly = Slot::new(read, || {
+            let mut monthly = Monthly::default();
+            let skipped = months.len().saturating_sub(MONTHS);
+            for (label, gwh) in months.into_iter().skip(skipped) {
+                monthly.months.push(label);
+                for (all, value) in monthly.gwh.iter_mut().zip(gwh) {
+                    all.push(value);
+                }
+            }
+            (!monthly.months.is_empty()).then_some(monthly)
+        });
+        Ok(cache)
     }
 
     /// Keeps the values fresh for as long as the server runs, whether anyone
@@ -610,12 +827,12 @@ impl Service {
             // Waits for a refresh that a request has started.
             let only = self.refreshing.clone().lock_owned().await;
             let reviewed = allowed("svk", "physical-flow").is_some();
-            if reviewed && !self.cache.lock().await.fresh() {
+            if reviewed && !self.fresh().await {
                 self.refresh(only).await;
             } else {
                 drop(only);
             }
-            let refreshed = self.cache.lock().await.refreshed;
+            let refreshed = self.refreshed().await;
             let age = refreshed.and_then(|at| (Utc::now() - at).to_std().ok());
             // Without a time to go by, a full interval.
             let left = TTL.saturating_sub(age.unwrap_or_default());
@@ -623,22 +840,33 @@ impl Service {
         }
     }
 
+    /// The view of what is stored; nothing once the review has ended.
+    async fn shown(&self, refreshing: bool) -> Snapshot {
+        let now = Utc::now();
+        if allowed("svk", "physical-flow").is_none() {
+            return view(&Cache::default(), self.fingrid, false, now);
+        }
+        let cache = self.stored(now).await.unwrap_or_else(|error| {
+            eprintln!("Cannot read from the database: {error}");
+            Cache::default()
+        });
+        view(&cache, self.fingrid, refreshing, now)
+    }
+
     async fn snapshot(self: Arc<Self>) -> Snapshot {
         if allowed("svk", "physical-flow").is_none() {
-            let mut cache = self.cache.lock().await;
-            *cache = Cache::default();
-            return view(&cache, self.fingrid, false, Utc::now());
+            return self.shown(false).await;
         }
         if let Ok(only) = self.refreshing.clone().try_lock_owned()
-            && !self.cache.lock().await.fresh()
+            && !self.fresh().await
         {
             // In the background: what is there already is served meanwhile.
             let service = self.clone();
             tokio::spawn(async move { service.refresh(only).await });
         }
-        if self.cache.lock().await.refreshed.is_none() {
+        if self.refreshed().await.is_none() {
             let mut read = self.map_read.subscribe();
-            let late = tokio::time::timeout(FIRST_WAIT, read.wait_for(|&read| read))
+            let late = tokio::time::timeout(self.first_wait, read.wait_for(|&read| read))
                 .await
                 .is_err();
             if late {
@@ -646,13 +874,28 @@ impl Service {
                 self.map_read.send_replace(true);
             }
         }
-        let mut cache = self.cache.lock().await;
-        // The review may have ended during the wait.
-        if allowed("svk", "physical-flow").is_none() {
-            *cache = Cache::default();
-            return view(&cache, self.fingrid, false, Utc::now());
-        }
-        view(&cache, self.fingrid, !cache.fresh(), Utc::now())
+        let refreshing = !self.fresh().await;
+        self.shown(refreshing).await
+    }
+}
+
+/// The price of a zone has two sources, so it fails only when neither gives one
+/// for now.
+fn price_slot(
+    price: Option<Price>,
+    first: Option<Fetched>,
+    second: Option<Fetched>,
+    now: DateTime<Utc>,
+) -> Slot<Price> {
+    let tried: Vec<Fetched> = first.into_iter().chain(second).collect();
+    let current = price.as_ref().is_some_and(|price| {
+        let mut points = price.points.iter();
+        points.any(|p| p.start <= now && now < p.end)
+    });
+    Slot {
+        failed: !tried.is_empty() && (!current || tried.iter().all(|r| r.failed)),
+        fetched_at: tried.iter().filter_map(|r| r.succeeded).max(),
+        data: price,
     }
 }
 
@@ -935,6 +1178,10 @@ mod tests {
         super::router(Arc::new(service))
     }
 
+    async fn service(fetch: Fetch) -> Service {
+        Service::new(fetch, Store::in_memory().await.unwrap())
+    }
+
     /// Invented values only. Rebase price fails, so the fallback is used.
     fn fake(calls: Arc<AtomicUsize>) -> Fetch {
         Arc::new(move |url: Url| {
@@ -976,7 +1223,7 @@ mod tests {
     #[tokio::test]
     async fn sources_fail_independently_and_are_cached() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(Service::new(fake(calls.clone())));
+        let app = router(service(fake(calls.clone())).await);
         let (status, body) = get(&app, "127.0.0.1:8080").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["mode"], "private-live");
@@ -991,50 +1238,39 @@ mod tests {
 
     #[tokio::test]
     async fn restart_reuses_fresh_data_then_refreshes_once_without_blocking() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.sqlite");
         let calls = Arc::new(AtomicUsize::new(0));
-        let first = router(Service::new(fake(calls.clone())).with_cache(&path).await);
-        let (_, before) = get(&first, "localhost").await;
-        drop(first);
+        let first = service(fake(calls.clone())).await;
+        let store = first.store.clone();
+        let (_, before) = get(&router(first), "localhost").await;
         let count = calls.load(Ordering::SeqCst);
-        let second = router(Service::new(fake(calls.clone())).with_cache(&path).await);
+        let second = router(Service::new(fake(calls.clone()), store.clone()));
         let (_, after) = get(&second, "localhost").await;
         assert_eq!(before["zones"], after["zones"]);
         assert_eq!(calls.load(Ordering::SeqCst), count);
-        drop(second);
 
-        let pool = storage::open(&path).await.unwrap();
-        let mut old = storage::load(&pool).await.unwrap();
-        old.refreshed = Some(Utc::now() - Duration::minutes(10));
-        old.settlement[0].put(
-            Some(vec![Day {
-                date: Utc::now().date_naive(),
-                gwh: 42.0,
-            }]),
-            Utc::now(),
-        );
-        storage::save(&pool, &old).await.unwrap();
-        pool.close().await;
+        store.age(Duration::minutes(10)).await;
+        let day = midnight(Utc::now().with_timezone(&Stockholm).date_naive());
+        let settled = Point::new(day - Duration::days(3), day - Duration::days(2), 42.0);
+        let of = key(Measure::DailyConsumption, zone("SE1"), "esett", "GWh");
+        let job = format!("{SETTLEMENT}/SE1");
+        let answer = Answer::new(&job, vec![(of, vec![settled])]);
+        store.save(answer, Utc::now()).await;
 
         let blocked = Arc::new(Semaphore::new(0));
         let gate = blocked.clone();
         let requests = Arc::new(AtomicUsize::new(0));
         let counter = requests.clone();
-        let service = Arc::new(
-            Service::new(Arc::new(move |url| {
-                if url.path().contains("SE-SE1/timeseries/consumption") {
-                    counter.fetch_add(1, Ordering::SeqCst);
-                }
-                let gate = gate.clone();
-                Box::pin(async move {
-                    gate.acquire().await.unwrap().forget();
-                    None
-                })
-            }))
-            .with_cache(&path)
-            .await,
-        );
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            if url.path().contains("SE-SE1/timeseries/consumption") {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            let gate = gate.clone();
+            Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                None
+            })
+        });
+        let service = Arc::new(Service::new(fetch, store));
         for _ in 0..2 {
             let pending = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -1052,87 +1288,65 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert_eq!(done.zones[0].price.status, "stale");
         assert_eq!(done.settlement[0].status, "ok");
-        let persisted = storage::load(service.database.as_ref().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(persisted.price[0].status(), "stale");
-        assert_eq!(persisted.price[0].fetched_at, old.price[0].fetched_at);
+        assert_eq!(done.settlement[0].days[0].gwh, 42.0);
+        // Still when it was last read, not when it was last tried.
+        let read = done.zones[0].price.fetched_at.unwrap();
+        assert!(Utc::now() - read >= Duration::minutes(10));
     }
 
     #[tokio::test]
     async fn values_are_read_without_a_request_and_fresh_ones_not_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.sqlite");
-        let start = async || {
+        let store = Store::in_memory().await.unwrap();
+        let start = || {
             let calls = Arc::new(AtomicUsize::new(0));
-            let service = Service::new(fake(calls.clone())).with_cache(&path).await;
-            let service = Arc::new(service);
+            let service = Arc::new(Service::new(fake(calls.clone()), store.clone()));
             (calls, service.clone(), tokio::spawn(service.collect()))
         };
-        let saved = async |service: &Service| {
-            storage::load(service.database.as_ref().unwrap())
-                .await
-                .unwrap()
-        };
-        let (calls, service, task) = start().await;
-        while saved(&service).await.refreshed.is_none() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let wait = std::time::Duration::from_millis(5);
+        let (calls, service, task) = start();
+        while !service.fresh().await {
+            tokio::time::sleep(wait).await;
         }
         task.abort();
         assert!(calls.load(Ordering::SeqCst) > 0);
 
-        let (calls, service, task) = start().await;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let (calls, _, task) = start();
+        tokio::time::sleep(wait * 20).await;
         task.abort();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         // Older than the interval: read again, still without a request.
-        let mut old = saved(&service).await;
-        old.refreshed = Some(Utc::now() - Duration::minutes(6));
-        storage::save(service.database.as_ref().unwrap(), &old)
-            .await
-            .unwrap();
-        let (calls, service, task) = start().await;
-        while saved(&service).await.refreshed == old.refreshed {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        store.age(Duration::minutes(6)).await;
+        let (calls, service, task) = start();
+        while !service.fresh().await {
+            tokio::time::sleep(wait).await;
         }
         task.abort();
         assert!(calls.load(Ordering::SeqCst) > 0);
     }
 
     #[tokio::test]
-    async fn damaged_snapshot_is_replaced_and_disabled_fingrid_is_hidden() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("live.sqlite");
-        let pool = storage::open(&path).await.unwrap();
-        sqlx::query("INSERT INTO private_live_v1 VALUES (1, X'FF')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let service = Service::new(fake(calls.clone())).with_cache(&path).await;
-        get(&router(service), "localhost").await;
-        let mut saved = storage::load(&pool).await.unwrap();
-        assert_eq!(saved.price[0].status(), "ok");
-        let mut flows = [None; BORDERS.len()];
-        flows[0] = Some(Flow {
-            at: Utc::now(),
-            mw: 123.0,
-        });
-        saved.fingrid.put(Some(flows), Utc::now());
-        storage::save(&pool, &saved).await.unwrap();
-        let service = Service::new(fake(calls)).with_cache(&path).await;
-        let snapshot = Arc::new(service).snapshot().await;
-        assert!(snapshot.borders[0].flow.is_none());
+    async fn stored_fingrid_values_are_hidden_without_a_key() {
+        let service = service(fake(Arc::default())).await;
+        let at = Utc::now() - Duration::hours(1);
+        let flows: Flows = [(("SE1", "FI"), [(at, 123.0)].into())].into();
+        service.measured("fingrid", 15, Some(flows)).await;
+        let store = service.store.clone();
+        let read = async |service: Service| Arc::new(service).snapshot().await;
+        let snapshot = read(service).await;
+        assert!(snapshot.borders[3].flow.is_none());
         assert!(snapshot.fingrid_status.is_none());
+        let keyed = Service::new(fake(Arc::default()), store).with_fingrid();
+        let shown = keyed.stored(Utc::now()).await.unwrap().fingrid;
+        assert_eq!(shown.data.unwrap()[3].unwrap().mw, 123.0);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_slow_source_does_not_hold_up_the_first_map() {
-        async fn first(slow: &'static str) -> (Value, std::time::Duration, Router, Arc<Semaphore>) {
+        async fn first(slow: &'static str, wait: u64) -> (Value, Router, Arc<Semaphore>) {
             let gate = Arc::new(Semaphore::new(0));
             let (other, held) = (fake(Arc::default()), gate.clone());
-            let app = router(Service::new(Arc::new(move |url: Url| {
+            let mut service = service(Arc::new(move |url: Url| {
                 if url.host_str() != Some(slow) {
                     return other(url);
                 }
@@ -1141,26 +1355,29 @@ mod tests {
                     held.acquire().await.unwrap().forget();
                     None
                 })
-            })));
+            }))
+            .await;
+            service.first_wait = std::time::Duration::from_millis(wait);
+            let app = router(service);
             let started = tokio::time::Instant::now();
             let (_, body) = get_now(&app, "localhost").await;
             assert_eq!(body["refreshing"], true);
-            assert_eq!(body["zones"][3]["price"]["points"][0]["value"], 42.0);
-            (body, started.elapsed(), app, gate)
+            assert_eq!(started.elapsed().as_millis() >= wait.into(), wait == 1000);
+            (body, app, gate)
         }
         // Not on the map: not waited for at all.
-        let (body, waited, ..) = first("statistikdatabasen.scb.se").await;
+        let (body, ..) = first("statistikdatabasen.scb.se", 60_000).await;
+        assert_eq!(body["zones"][3]["price"]["points"][0]["value"], 42.0);
         assert_eq!(body["monthly_status"], "pending");
-        assert!(waited < FIRST_WAIT);
 
         // On the map: waited for, but not longer than the limit.
-        let (body, waited, app, gate) = first("publicationtool.jao.eu").await;
+        let (body, app, gate) = first("publicationtool.jao.eu", 1000).await;
+        assert_eq!(body["zones"][3]["price"]["points"][0]["value"], 42.0);
         assert_eq!(body["capacity_status"], "pending");
-        assert!(waited >= FIRST_WAIT);
         let again = tokio::time::Instant::now();
         let (_, body) = get_now(&app, "localhost").await;
         assert_eq!(body["capacity_status"], "pending");
-        assert!(again.elapsed() < FIRST_WAIT);
+        assert!(again.elapsed().as_millis() < 1000);
         gate.add_permits(1);
         let (_, done) = get(&app, "localhost").await;
         assert_eq!(done["capacity_status"], "unavailable");
@@ -1169,7 +1386,7 @@ mod tests {
     #[tokio::test]
     async fn foreign_host_is_refused_without_upstream_calls() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(Service::new(fake(calls.clone())));
+        let app = router(service(fake(calls.clone())).await);
         for host in ["attacker.example", "127.0.0.1.attacker.example:8080"] {
             assert_eq!(get(&app, host).await.0, StatusCode::FORBIDDEN);
         }
@@ -1177,16 +1394,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn more_is_read_only_after_a_stop() {
+        let limits: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let asked = limits.clone();
+        let service = service(Arc::new(move |url: Url| {
+            let limit = url.query_pairs().find(|(k, _)| k == "limit").unwrap().1;
+            asked.lock().unwrap().push(limit.into_owned());
+            let at = (Utc::now() - Duration::hours(5)).format("%Y-%m-%dT%H:%M:%S");
+            let body = json!({"success":true,"result":{"records":[
+                {"from_bidding_zone":"SE1","to_bidding_zone":"FI","start_time_utc":at.to_string(),
+                 "power_unit":"MW","power":1.0}]}});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        }))
+        .await;
+        for stopped in [0, 0, 24] {
+            service.store.age(Duration::hours(stopped)).await;
+            service.measured("svk", 15, service.flows().await).await;
+        }
+        assert_eq!(*limits.lock().unwrap(), ["10000", "1000", "10000"]);
+    }
+
+    #[tokio::test]
     async fn a_disconnected_client_does_not_restart_the_refresh() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
-        let app = router(Service::new(Arc::new(move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                None
-            })
-        })));
+        let app = router(
+            service(Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    None
+                })
+            }))
+            .await,
+        );
         let abandoned = std::time::Duration::from_millis(20);
         assert!(
             tokio::time::timeout(abandoned, get(&app, "localhost"))
@@ -1200,10 +1441,13 @@ mod tests {
         // The second request reused the first refresh instead of repeating it.
         let fresh = Arc::new(AtomicUsize::new(0));
         let counted = fresh.clone();
-        let once = router(Service::new(Arc::new(move |_| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { None })
-        })));
+        let once = router(
+            service(Arc::new(move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { None })
+            }))
+            .await,
+        );
         get(&once, "localhost").await;
         assert_eq!(after_two, fresh.load(Ordering::SeqCst));
     }
@@ -1211,24 +1455,29 @@ mod tests {
     #[tokio::test]
     async fn fingrid_is_only_read_with_a_key_and_the_newer_flow_wins() {
         let fetch: Fetch = Arc::new(|url: Url| {
+            let at = |minutes: i64| {
+                let at = Utc::now() - Duration::minutes(120 - minutes);
+                at.format("%Y-%m-%dT%H:%M:%S").to_string()
+            };
             let body = match url.host_str() {
                 Some("data.svk.se") => Some(json!({"success":true,"result":{"records":[
-                    {"from_bidding_zone":"SE1","to_bidding_zone":"FI","start_time_utc":"2025-01-01T00:00:00","power_unit":"MW","power":1.0},
-                    {"from_bidding_zone":"SE3","to_bidding_zone":"FI","start_time_utc":"2025-01-01T01:00:00","power_unit":"MW","power":2.0},
+                    {"from_bidding_zone":"SE1","to_bidding_zone":"FI","start_time_utc":at(0),"power_unit":"MW","power":1.0},
+                    {"from_bidding_zone":"SE4","to_bidding_zone":"LT","start_time_utc":at(-24 * 60),"power_unit":"MW","power":9.0},
+                    {"from_bidding_zone":"SE3","to_bidding_zone":"FI","start_time_utc":at(60),"power_unit":"MW","power":2.0},
                 ]}})),
                 Some("data.fingrid.fi") => Some(json!({"data":[
-                    {"datasetId":60,"startTime":"2025-01-01T00:30:00.000Z","value":-30.0},
-                    {"datasetId":61,"startTime":"2025-01-01T00:30:00.000Z","value":-40.0},
+                    {"datasetId":60,"startTime":format!("{}Z", at(30)),"value":-30.0},
+                    {"datasetId":61,"startTime":format!("{}Z", at(30)),"value":-40.0},
                 ]})),
                 _ => None,
             };
             Box::pin(async move { body.map(|b| serde_json::to_vec(&b).unwrap()) })
         });
-        let without = router(Service::new(fetch.clone()));
+        let without = router(service(fetch.clone()).await);
         let (_, body) = get(&without, "localhost").await;
         assert!(body["fingrid_status"].is_null());
 
-        let with = router(Service::new(fetch).with_fingrid());
+        let with = router(service(fetch).await.with_fingrid());
         let (_, body) = get(&with, "localhost").await;
         assert_eq!(body["fingrid_status"], "ok");
         let border = |b: &str| {
@@ -1240,6 +1489,9 @@ mod tests {
                 .unwrap()
                 .clone()
         };
+        // Too old to be the latest.
+        let mut borders = body["borders"].as_array().unwrap().iter();
+        assert!(borders.find(|x| x["b"] == "LT").unwrap()["flow"].is_null());
         assert_eq!(border("SE1")["flow_source"], "fingrid");
         assert_eq!(border("SE1")["flow"]["mw"], 30.0);
         assert_eq!(border("SE3")["flow_source"], "svk");
@@ -1249,16 +1501,19 @@ mod tests {
     #[tokio::test]
     async fn outdated_rebase_prices_do_not_hide_the_fallback() {
         let other = fake(Arc::new(AtomicUsize::new(0)));
-        let app = router(Service::new(Arc::new(move |url: Url| {
-            if url.host_str() != Some("grid.rebase.energy") || !url.path().contains(PRICE) {
-                return other(url);
-            }
-            let entity = url.path().split('/').nth(4).unwrap().to_owned();
-            let body = json!({"entity":entity,"name":PRICE,"provider":"entsoe",
+        let app = router(
+            service(Arc::new(move |url: Url| {
+                if url.host_str() != Some("grid.rebase.energy") || !url.path().contains(PRICE) {
+                    return other(url);
+                }
+                let entity = url.path().split('/').nth(4).unwrap().to_owned();
+                let body = json!({"entity":entity,"name":PRICE,"provider":"entsoe",
                 "unit":"EUR/MWh","resolution":"PT15M",
                 "points":[{"valid_time":iso(Utc::now() - Duration::days(1)),"value":1.0}]});
-            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
-        })));
+                Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+            }))
+            .await,
+        );
         let (_, body) = get(&app, "localhost").await;
         let price = &body["zones"][0]["price"];
         assert_eq!(price["points"][0]["value"], 1.0);
@@ -1270,15 +1525,13 @@ mod tests {
     #[test]
     fn merged_prices_keep_primary_intervals_and_fill_only_uncovered_gaps() {
         let start = Utc::now();
-        let point = |minute, length, value| Point {
-            start: start + Duration::minutes(minute),
-            end: start + Duration::minutes(minute + length),
-            value,
+        let point = |minute, length, value| {
+            let start = start + Duration::minutes(minute);
+            Point::new(start, start + Duration::minutes(length), value)
         };
         let merged = Price::merge(
             vec![point(0, 15, -1.0), point(30, 15, 3.0)],
             vec![point(0, 60, 99.0), point(15, 15, 0.0), point(30, 15, 99.0)],
-            start + Duration::minutes(15),
         )
         .unwrap();
         assert_eq!(

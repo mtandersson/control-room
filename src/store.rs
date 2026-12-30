@@ -1,0 +1,992 @@
+//! The one database: every value the private view has read, kept for good.
+//! The tables are described in `src/migrations/` and
+//! `docs/database.md`.
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use sqlx::{
+    Connection, SqliteConnection, SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// Marks a file as this application's: "CtlR".
+const APPLICATION_ID: i64 = 0x4374_6c52;
+/// In order. A released one is never edited; a change is a new file.
+const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_initial.sql")];
+
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("the database file cannot be created or opened: {0}")]
+    File(#[from] std::io::Error),
+    #[error("the database file is not a Control Room database; it was left as it is")]
+    Foreign,
+    #[error("the database was written by a newer version (schema {0}); it was left as it is")]
+    Newer(i64),
+    #[error("the database cannot be opened: {0}")]
+    Sql(#[from] sqlx::Error),
+}
+
+/// What a value measures, and over what kind of period. Each has one unit per
+/// source, except prices, which keep the currency they were set in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Measure {
+    DayAheadPrice,
+    /// Elexon's within-day index, not an auction price.
+    MarketIndexPrice,
+    ExchangeRate,
+    PhysicalFlow,
+    TransferCapacity,
+    Load,
+    /// What storage takes in, per type, which `Load` leaves out.
+    StorageLoad,
+    Generation,
+    SettledGeneration,
+    DailyConsumption,
+    MonthlyConsumption,
+    MonthlyProduction,
+}
+impl Measure {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::DayAheadPrice => "day_ahead_price",
+            Self::MarketIndexPrice => "market_index_price",
+            Self::ExchangeRate => "exchange_rate",
+            Self::PhysicalFlow => "physical_flow",
+            Self::TransferCapacity => "transfer_capacity",
+            Self::Load => "load",
+            Self::StorageLoad => "storage_load",
+            Self::Generation => "generation",
+            Self::SettledGeneration => "settled_generation",
+            Self::DailyConsumption => "daily_consumption",
+            Self::MonthlyConsumption => "monthly_consumption",
+            Self::MonthlyProduction => "monthly_production",
+        }
+    }
+}
+
+/// Zones and borders are named as in `europe_catalog.json`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Area {
+    Zone(String),
+    Country(String),
+    /// Positive values go from the first to the second.
+    Border(String, String),
+    Currency(String),
+}
+impl Area {
+    fn columns(&self) -> (&'static str, &str, &str) {
+        match self {
+            Self::Zone(id) => ("zone", id, ""),
+            Self::Country(id) => ("country", id, ""),
+            Self::Border(from, to) => ("border", from, to),
+            Self::Currency(id) => ("currency", id, ""),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key {
+    pub measure: Measure,
+    pub area: Area,
+    /// Type of production or measure of capacity, else empty.
+    pub variant: String,
+    /// The provider's name in the rights register.
+    pub source: &'static str,
+    pub unit: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Value {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub value: f64,
+    #[serde(skip)]
+    pub estimated: bool,
+}
+
+/// A stored series, as found by [`Store::read`].
+#[derive(Clone, Debug)]
+pub struct Series {
+    pub variant: String,
+    pub source: String,
+    pub unit: String,
+    pub values: Vec<Value>,
+}
+
+impl Value {
+    pub fn new(start: DateTime<Utc>, end: DateTime<Utc>, value: f64) -> Self {
+        Self {
+            start,
+            end,
+            value,
+            estimated: false,
+        }
+    }
+}
+
+/// How the reads of a source have gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fetched {
+    pub attempted: DateTime<Utc>,
+    /// The latest answer, also an empty or a partial one.
+    pub succeeded: Option<DateTime<Utc>>,
+    /// The latest attempt failed, wholly or in part.
+    pub failed: bool,
+    /// One unbroken range that has been read.
+    pub covered: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+impl Fetched {
+    /// Whether to read again: `ttl` after an answer, `retry` after a failure.
+    /// A time ahead of the clock says nothing, so then too.
+    pub fn due(this: Option<Self>, now: DateTime<Utc>, ttl: Duration, retry: Duration) -> bool {
+        this.is_none_or(|f| {
+            let wait = if f.failed { retry } else { ttl };
+            now < f.attempted || now - f.attempted >= wait
+        })
+    }
+    pub fn status(this: Option<Self>) -> &'static str {
+        match this {
+            Some(f) if f.succeeded.is_none() => "unavailable",
+            Some(f) if f.failed => "stale",
+            Some(_) => "ok",
+            None => "unavailable",
+        }
+    }
+}
+
+/// One answer from a source, stored as a whole or not at all.
+pub struct Answer<'a> {
+    /// Names the source and what it was asked for.
+    pub job: &'a str,
+    pub series: Vec<(Key, Vec<Value>)>,
+    /// Something in it could not be read.
+    pub partial: bool,
+    pub covers: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// For the time it spans, the answer holds everything there is for its
+    /// areas, measures and sources: a value or a whole type that it lacks has
+    /// been withdrawn.
+    pub complete: bool,
+}
+impl<'a> Answer<'a> {
+    pub fn new(job: &'a str, series: Vec<(Key, Vec<Value>)>) -> Self {
+        Self {
+            job,
+            series,
+            partial: false,
+            covers: None,
+            complete: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Store {
+    /// SQLite has one writer at a time.
+    writer: SqlitePool,
+    readers: SqlitePool,
+    /// Reads that could not be noted in the file, such as on a full disk. They
+    /// count as failed, so that a source is not asked again at once.
+    unsaved: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
+}
+
+fn time(seconds: i64) -> Result<DateTime<Utc>, sqlx::Error> {
+    DateTime::from_timestamp(seconds, 0)
+        .ok_or_else(|| sqlx::Error::Decode("time out of range".into()))
+}
+
+fn pool(connections: u32) -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(connections)
+        // They are in this process and cannot be lost on the way.
+        .test_before_acquire(false)
+}
+
+/// Ordered, one per start, and each ending no later than the next begins.
+fn tidy(mut values: Vec<Value>) -> Vec<Value> {
+    // Stable, so the last one given for a start is the one that stays.
+    values.sort_by_key(|v| v.start);
+    let mut tidy: Vec<Value> = Vec::with_capacity(values.len());
+    for value in values {
+        if tidy.last().is_some_and(|last| last.start == value.start) {
+            tidy.pop();
+        }
+        if let Some(last) = tidy.last_mut() {
+            last.end = last.end.min(value.start);
+        }
+        tidy.push(value);
+    }
+    tidy
+}
+
+impl Store {
+    /// Opens the file, creating it or bringing its tables up to date.
+    pub async fn open(path: &Path) -> Result<Self, OpenError> {
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut file = std::fs::OpenOptions::new();
+        file.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+        file.open(path)?;
+        // The journal mode is left alone until the file is known to be ours.
+        let plain = SqliteConnectOptions::new()
+            .filename(path)
+            .foreign_keys(false);
+        let mut connection = SqliteConnection::connect_with(&plain).await?;
+        let prepared = prepare(&mut connection, path, MIGRATIONS).await;
+        connection.close().await?;
+        prepared?;
+
+        let options = plain
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal);
+        Ok(Self {
+            writer: pool(1).connect_with(options.clone()).await?,
+            readers: pool(4)
+                .connect_with(options.pragma("query_only", "ON"))
+                .await?,
+            unsaved: Arc::default(),
+        })
+    }
+
+    /// The same tables, gone when the process ends.
+    pub async fn in_memory() -> Result<Self, OpenError> {
+        // Every connection has a memory of its own, so there is only ever one.
+        let only = pool(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(SqliteConnectOptions::new().in_memory(true))
+            .await?;
+        prepare(&mut *only.acquire().await?, Path::new(""), MIGRATIONS).await?;
+        Ok(Self {
+            writer: only.clone(),
+            readers: only,
+            unsaved: Arc::default(),
+        })
+    }
+
+    /// Stores an answer read at `now`. Values that it repeats are not written
+    /// again; one that has changed replaces every stored value it overlaps.
+    pub async fn save(&self, answer: Answer<'_>, now: DateTime<Utc>) {
+        let job = answer.job;
+        self.noted(job, now, self.try_save(&answer, now).await);
+    }
+
+    /// Notes that a source did not answer. What it gave earlier stays.
+    pub async fn save_failure(&self, job: &str, now: DateTime<Utc>) {
+        let result = sqlx::query(
+            "INSERT INTO fetches(job,attempted_s,failed) VALUES(?,?,1)
+             ON CONFLICT(job) DO UPDATE SET attempted_s=excluded.attempted_s, failed=1",
+        )
+        .bind(job)
+        .bind(now.timestamp())
+        .execute(&self.writer)
+        .await;
+        self.noted(job, now, result.map(|_| ()));
+    }
+
+    fn noted(&self, job: &str, now: DateTime<Utc>, result: Result<(), sqlx::Error>) {
+        let mut unsaved = self.unsaved.lock().expect("never held across a panic");
+        match result {
+            Ok(()) => {
+                unsaved.remove(job);
+            }
+            Err(error) => {
+                eprintln!("Cannot write to the database: {error}");
+                unsaved.insert(job.to_owned(), now);
+            }
+        }
+    }
+
+    async fn try_save(&self, answer: &Answer<'_>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+        let mut tx = self.writer.begin_with("BEGIN IMMEDIATE").await?;
+        let mut series = Vec::with_capacity(answer.series.len());
+        for (key, values) in &answer.series {
+            let id = series_id(&mut tx, key).await?;
+            series.push((id, tidy(values.clone())));
+        }
+        let all = || series.iter().flat_map(|(_, values)| values);
+        let span = all().map(|v| v.start).min().zip(all().map(|v| v.end).max());
+        let span = span.filter(|_| answer.complete);
+        if span.is_some() {
+            // A type that is gone altogether is withdrawn too.
+            for (key, _) in &answer.series {
+                for id in siblings(&mut tx, key).await? {
+                    if series.iter().all(|(known, _)| *known != id) {
+                        series.push((id, Vec::new()));
+                    }
+                }
+            }
+        }
+        for (id, values) in series {
+            write(&mut tx, id, values, span, now).await?;
+        }
+        let before = fetched(&mut tx, answer.job).await?;
+        let covered = match (before.and_then(|b| b.covered), answer.covers) {
+            // Only a range that meets the earlier one extends it.
+            (Some((from, to)), Some((start, end))) if start <= to && from <= end => {
+                Some((from.min(start), to.max(end)))
+            }
+            (earlier, new) => new.or(earlier),
+        };
+        sqlx::query(
+            "INSERT INTO fetches(job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s)
+             VALUES(?1,?2,?2,?3,?4,?5) ON CONFLICT(job) DO UPDATE SET
+             attempted_s=excluded.attempted_s, succeeded_s=excluded.succeeded_s, failed=excluded.failed,
+             covered_from_s=excluded.covered_from_s, covered_to_s=excluded.covered_to_s",
+        )
+        .bind(answer.job)
+        .bind(now.timestamp())
+        .bind(answer.partial)
+        .bind(covered.map(|c| c.0.timestamp()))
+        .bind(covered.map(|c| c.1.timestamp()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    }
+
+    pub async fn fetched(&self, job: &str) -> Result<Option<Fetched>, sqlx::Error> {
+        let stored = fetched(&mut *self.readers.acquire().await?, job).await?;
+        let unsaved = self.unsaved.lock().expect("never held across a panic");
+        Ok(match unsaved.get(job) {
+            Some(&attempted) => Some(Fetched {
+                attempted,
+                failed: true,
+                succeeded: stored.and_then(|f| f.succeeded),
+                covered: stored.and_then(|f| f.covered),
+            }),
+            None => stored,
+        })
+    }
+
+    /// Every series of the measure in the area, with the values that touch the
+    /// time from `from` until `to`, oldest first.
+    pub async fn read(
+        &self,
+        measure: Measure,
+        area: &Area,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<Series>, sqlx::Error> {
+        let mut connection = self.readers.acquire().await?;
+        let mut found = Vec::new();
+        for (id, series) in named(&mut connection, measure, area).await? {
+            let values = values(&mut connection, id, from, to).await?;
+            if !values.is_empty() {
+                found.push(Series { values, ..series });
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The series of the measure in the area, still without values.
+async fn named(
+    connection: &mut SqliteConnection,
+    measure: Measure,
+    area: &Area,
+) -> Result<Vec<(i64, Series)>, sqlx::Error> {
+    let (kind, name, to_area) = area.columns();
+    let rows = sqlx::query_as::<_, (i64, String, String, String)>(
+        "SELECT id,variant,source,unit FROM series
+         WHERE measure=? AND area_kind=? AND area=? AND to_area=? ORDER BY variant,source,unit",
+    )
+    .bind(measure.name())
+    .bind(kind)
+    .bind(name)
+    .bind(to_area)
+    .fetch_all(connection)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, variant, source, unit)| {
+            let values = Vec::new();
+            let series = Series {
+                variant,
+                source,
+                unit,
+                values,
+            };
+            (id, series)
+        })
+        .collect())
+}
+
+/// Every type that the source has of the key's measure in its area.
+async fn siblings(connection: &mut SqliteConnection, key: &Key) -> Result<Vec<i64>, sqlx::Error> {
+    let all = named(connection, key.measure, &key.area).await?;
+    let own = all.into_iter().filter(|(_, s)| s.source == key.source);
+    Ok(own.map(|(id, _)| id).collect())
+}
+
+#[cfg(test)]
+impl Store {
+    /// As if every read had been made this much earlier.
+    pub async fn age(&self, by: Duration) {
+        sqlx::query(
+            "UPDATE fetches SET attempted_s=attempted_s-?1, succeeded_s=succeeded_s-?1,
+             covered_from_s=covered_from_s-?1, covered_to_s=covered_to_s-?1",
+        )
+        .bind(by.num_seconds())
+        .execute(&self.writer)
+        .await
+        .unwrap();
+    }
+}
+
+async fn prepare(
+    connection: &mut SqliteConnection,
+    path: &Path,
+    migrations: &[&str],
+) -> Result<(), OpenError> {
+    let newest = migrations.len() as i64;
+    let not_ours = |error: sqlx::Error| match error {
+        // SQLITE_NOTADB
+        sqlx::Error::Database(e) if e.code().as_deref() == Some("26") => OpenError::Foreign,
+        error => error.into(),
+    };
+    let id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(not_ours)?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    let objects: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(not_ours)?;
+    let empty = id == 0 && version == 0 && objects == 0;
+    if !empty && id != APPLICATION_ID {
+        return Err(OpenError::Foreign);
+    }
+    if version > newest {
+        return Err(OpenError::Newer(version));
+    }
+    if version == newest {
+        return Ok(());
+    }
+    if !empty {
+        back_up(connection, path, version).await?;
+    }
+    // Foreign keys are off on this connection, so that a migration can rebuild
+    // a table that others refer to. They are checked before it is kept.
+    let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
+    for sql in &migrations[version as usize..] {
+        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+    }
+    if sqlx::query("PRAGMA foreign_key_check")
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some()
+    {
+        return Err(sqlx::Error::Protocol("a migration broke a reference".into()).into());
+    }
+    sqlx::raw_sql(&format!(
+        "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={newest};"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A copy from before an upgrade, beside the file. Much of the history cannot
+/// be read from its source again.
+async fn back_up(
+    connection: &mut SqliteConnection,
+    path: &Path,
+    version: i64,
+) -> Result<(), OpenError> {
+    let beside = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".v{version}{suffix}"));
+        PathBuf::from(name)
+    };
+    let (unfinished, done) = (beside(".tmp"), beside(".bak"));
+    // SQLite only fills an empty file, and keeps the mode it already has.
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(&unfinished)?;
+    let target = unfinished
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("the path is not valid Unicode"))?;
+    sqlx::query("VACUUM INTO ?")
+        .bind(target)
+        .execute(connection)
+        .await?;
+    std::fs::rename(&unfinished, &done)?;
+    eprintln!("Saved a copy of the database before upgrading it.");
+    Ok(())
+}
+
+async fn series_id(connection: &mut SqliteConnection, key: &Key) -> Result<i64, sqlx::Error> {
+    let (kind, area, to) = key.area.columns();
+    let find = "SELECT id FROM series WHERE measure=? AND area_kind=? AND area=? AND to_area=?
+        AND variant=? AND source=? AND unit=?";
+    let add = "INSERT INTO series(measure,area_kind,area,to_area,variant,source,unit)
+        VALUES(?,?,?,?,?,?,?) RETURNING id";
+    for sql in [find, add] {
+        let id = sqlx::query_scalar(sql)
+            .bind(key.measure.name())
+            .bind(kind)
+            .bind(area)
+            .bind(to)
+            .bind(&key.variant)
+            .bind(key.source)
+            .bind(key.unit)
+            .fetch_optional(&mut *connection)
+            .await?;
+        if let Some(id) = id {
+            return Ok(id);
+        }
+    }
+    Err(sqlx::Error::RowNotFound)
+}
+
+/// They never overlap, so of those that begin before the range only the nearest
+/// can reach into it.
+const VALUES: &str = "SELECT start_s,end_s,value,estimated FROM observations WHERE series_id=?1
+     AND start_s>=coalesce((SELECT max(start_s) FROM observations
+                            WHERE series_id=?1 AND start_s<=?2),?2)
+     AND start_s<?3 AND end_s>?2 ORDER BY start_s";
+
+/// The stored values that touch the range.
+async fn values(
+    connection: &mut SqliteConnection,
+    series: i64,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_as::<_, (i64, i64, f64, bool)>(VALUES)
+        .bind(series)
+        .bind(from.timestamp())
+        .bind(to.timestamp())
+        .fetch_all(connection)
+        .await?
+        .into_iter()
+        .map(|(start, end, value, estimated)| {
+            Ok(Value {
+                start: time(start)?,
+                end: time(end)?,
+                value,
+                estimated,
+            })
+        })
+        .collect()
+}
+
+/// `new` is tidy. Stored values within `complete` that it lacks are removed.
+async fn write(
+    connection: &mut SqliteConnection,
+    series: i64,
+    new: Vec<Value>,
+    complete: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let own = new.first().zip(new.last()).map(|(a, b)| (a.start, b.end));
+    let Some((from, to)) = complete.or(own) else {
+        return Ok(());
+    };
+    let mut new: BTreeMap<DateTime<Utc>, Value> = new.into_iter().map(|v| (v.start, v)).collect();
+    for old in values(connection, series, from, to).await? {
+        // The same value, or a shorter one with nothing after it: an answer
+        // that ends early may not tell how long its last interval is.
+        let repeated = new.get(&old.start).is_some_and(|v| {
+            (v.value, v.estimated) == (old.value, old.estimated)
+                && v.end <= old.end
+                && new
+                    .range(v.end..)
+                    .next()
+                    .is_none_or(|(&next, _)| next >= old.end)
+        });
+        if repeated {
+            new.remove(&old.start);
+            continue;
+        }
+        let replaced = new
+            .range(..old.end)
+            .next_back()
+            .is_some_and(|(_, v)| v.end > old.start);
+        if replaced || complete.is_some_and(|(from, to)| from <= old.start && old.end <= to) {
+            sqlx::query("DELETE FROM observations WHERE series_id=? AND start_s=?")
+                .bind(series)
+                .bind(old.start.timestamp())
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    for value in new.into_values() {
+        sqlx::query(
+            "INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s)
+             VALUES(?,?,?,?,?,?)",
+        )
+        .bind(series)
+        .bind(value.start.timestamp())
+        .bind(value.end.timestamp())
+        .bind(value.value)
+        .bind(value.estimated)
+        .bind(now.timestamp())
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn fetched(
+    connection: &mut SqliteConnection,
+    job: &str,
+) -> Result<Option<Fetched>, sqlx::Error> {
+    type Columns = (i64, Option<i64>, bool, Option<i64>, Option<i64>);
+    let row: Option<Columns> = sqlx::query_as(
+        "SELECT attempted_s,succeeded_s,failed,covered_from_s,covered_to_s FROM fetches WHERE job=?",
+    )
+    .bind(job)
+    .fetch_optional(connection)
+    .await?;
+    row.map(|(attempted, succeeded, failed, from, to)| {
+        Ok(Fetched {
+            attempted: time(attempted)?,
+            succeeded: succeeded.map(time).transpose()?,
+            failed,
+            covered: from
+                .zip(to)
+                .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
+                .transpose()?,
+        })
+    })
+    .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn at(minutes: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).unwrap() + Duration::minutes(minutes)
+    }
+    fn value(start: i64, end: i64, value: f64) -> Value {
+        Value::new(at(start), at(end), value)
+    }
+    fn key(source: &'static str, variant: &str) -> Key {
+        Key {
+            measure: Measure::Generation,
+            area: Area::Zone("SE3".into()),
+            variant: variant.into(),
+            source,
+            unit: "MW",
+        }
+    }
+    fn answer(series: Vec<(Key, Vec<Value>)>) -> Answer<'static> {
+        Answer::new("test", series)
+    }
+    async fn all(store: &Store) -> Vec<(String, String, Vec<Value>)> {
+        store
+            .read(
+                Measure::Generation,
+                &Area::Zone("SE3".into()),
+                at(-100_000),
+                at(100_000),
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.source, s.variant, s.values))
+            .collect()
+    }
+    async fn fresh() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("new/db.sqlite"))
+            .await
+            .unwrap();
+        (dir, store)
+    }
+
+    #[tokio::test]
+    async fn new_values_replace_what_they_overlap_and_sources_stay_apart() {
+        let (_dir, store) = fresh().await;
+        let hours = vec![
+            value(0, 60, 1.0),
+            value(60, 120, 2.0),
+            value(120, 180, -3.0),
+        ];
+        let first = answer(vec![(key("svk", ""), hours.clone())]);
+        store.save(first, at(0)).await;
+        // The middle hour comes again as quarters, one of them missing.
+        let quarters = vec![value(60, 75, 4.0), value(75, 90, 0.0), value(105, 120, 5.0)];
+        let second = answer(vec![
+            (key("svk", ""), quarters.clone()),
+            (key("esett", ""), vec![value(0, 60, 9.0)]),
+        ]);
+        store.save(second, at(1)).await;
+        let mut expected = vec![hours[0]];
+        expected.extend(quarters);
+        expected.push(hours[2]);
+        assert_eq!(
+            all(&store).await,
+            [
+                ("esett".into(), String::new(), vec![value(0, 60, 9.0)]),
+                ("svk".into(), String::new(), expected)
+            ]
+        );
+        // Only what touches the range, also what began before it.
+        let area = Area::Zone("SE3".into());
+        let read = store.read(Measure::Generation, &area, at(130), at(140));
+        assert_eq!(read.await.unwrap()[0].values, [hours[2]]);
+        // A half-open interval does not hold its end.
+        let read = store.read(Measure::Generation, &area, at(180), at(200));
+        assert!(read.await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_values_are_not_written_again() {
+        let (_dir, store) = fresh().await;
+        let values = || vec![value(0, 60, 1.0), value(60, 120, 2.0)];
+        store
+            .save(answer(vec![(key("svk", ""), values())]), at(0))
+            .await;
+        let mut revised = values();
+        revised[1].value = 2.5;
+        store
+            .save(answer(vec![(key("svk", ""), revised)]), at(9))
+            .await;
+        let written: Vec<i64> =
+            sqlx::query_scalar("SELECT written_s FROM observations ORDER BY start_s")
+                .fetch_all(&store.readers)
+                .await
+                .unwrap();
+        assert_eq!(written, [at(0).timestamp(), at(9).timestamp()]);
+    }
+
+    #[tokio::test]
+    async fn overlaps_within_an_answer_are_cut_and_the_table_refuses_the_rest() {
+        let (_dir, store) = fresh().await;
+        let messy = vec![
+            value(45, 105, 2.0),
+            value(0, 60, 1.0),
+            value(200, 260, 7.0),
+            value(200, 215, 8.0),
+        ];
+        store
+            .save(answer(vec![(key("svk", ""), messy)]), at(0))
+            .await;
+        assert_eq!(
+            all(&store).await[0].2,
+            [value(0, 45, 1.0), value(45, 105, 2.0), value(200, 215, 8.0)]
+        );
+        for (start, end) in [(10, 20), (-10, 10), (100, 110), (-10, 300)] {
+            let row = sqlx::query("INSERT INTO observations VALUES(1,?,?,0,0,0)")
+                .bind(at(start).timestamp())
+                .bind(at(end).timestamp());
+            assert!(row.execute(&store.writer).await.is_err(), "{start}");
+        }
+        let row = sqlx::query("INSERT INTO observations VALUES(1,?,?,0,0,0)")
+            .bind(at(105).timestamp())
+            .bind(at(200).timestamp());
+        row.execute(&store.writer).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_complete_answer_withdraws_what_it_lacks() {
+        let (_dir, store) = fresh().await;
+        let complete = |series| Answer {
+            complete: true,
+            ..answer(series)
+        };
+        let hydro = |v| (key("esett", "hydro"), vec![value(0, 60, v)]);
+        let rest = (
+            key("esett", "unspecified"),
+            vec![value(0, 60, 20.0), value(60, 120, 1.0)],
+        );
+        let other = (key("svk", "hydro"), vec![value(0, 60, 5.0)]);
+        store.save(answer(vec![other]), at(0)).await;
+        store.save(complete(vec![hydro(80.0), rest]), at(0)).await;
+        store.save(complete(vec![hydro(100.0)]), at(1)).await;
+        assert_eq!(
+            all(&store).await,
+            [
+                ("esett".into(), "hydro".into(), vec![value(0, 60, 100.0)]),
+                ("svk".into(), "hydro".into(), vec![value(0, 60, 5.0)]),
+                // The answer said nothing of the hour after.
+                (
+                    "esett".into(),
+                    "unspecified".into(),
+                    vec![value(60, 120, 1.0)]
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_guessed_length_does_not_shorten_an_interval() {
+        let store = Store::in_memory().await.unwrap();
+        let save = async |values| {
+            let series = vec![(key("svk", ""), values)];
+            store.save(answer(series), at(0)).await;
+            all(&store).await[0].2.clone()
+        };
+        let hour = vec![value(0, 60, 1.0)];
+        assert_eq!(save(hour.clone()).await, hour);
+        assert_eq!(save(vec![value(0, 15, 1.0)]).await, hour);
+        // Quarters after it, or another value, say that it was one.
+        let quarters = vec![value(0, 15, 1.0), value(15, 30, 1.0)];
+        assert_eq!(save(quarters.clone()).await, quarters);
+        assert_eq!(save(hour.clone()).await, hour);
+        let other = vec![value(0, 15, 2.0)];
+        assert_eq!(save(other.clone()).await, other);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_cannot_be_written_counts_as_failed() {
+        let (_dir, store) = fresh().await;
+        store.save(answer(Vec::new()), at(0)).await;
+        sqlx::query("PRAGMA query_only=ON")
+            .execute(&store.writer)
+            .await
+            .unwrap();
+        store.save(answer(Vec::new()), at(10)).await;
+        let read = store.fetched("test").await.unwrap();
+        assert_eq!(Fetched::status(read), "stale");
+        assert_eq!(read.unwrap().succeeded, Some(at(0)));
+        let due = |minutes| {
+            let (ttl, retry) = (Duration::minutes(30), Duration::minutes(5));
+            Fetched::due(read, at(minutes), ttl, retry)
+        };
+        assert!(!due(14) && due(15) && due(9));
+    }
+
+    #[tokio::test]
+    async fn a_read_is_remembered_with_the_unbroken_range_it_covers() {
+        let (_dir, store) = fresh().await;
+        let covers = |from, to| Answer {
+            covers: Some((at(from), at(to))),
+            ..answer(Vec::new())
+        };
+        assert_eq!(store.fetched("test").await.unwrap(), None);
+        store.save_failure("test", at(0)).await;
+        let failed = store.fetched("test").await.unwrap().unwrap();
+        assert_eq!((failed.succeeded, failed.failed), (None, true));
+
+        for (range, expected) in [
+            ((0, 100), (0, 100)),
+            ((90, 150), (0, 150)),
+            // A gap: only the newer range counts.
+            ((200, 250), (200, 250)),
+        ] {
+            store.save(covers(range.0, range.1), at(300)).await;
+            let now = store.fetched("test").await.unwrap().unwrap();
+            assert_eq!(now.covered, Some((at(expected.0), at(expected.1))));
+            assert_eq!((now.succeeded, now.failed), (Some(at(300)), false));
+        }
+        // The clock may have been set back.
+        store.save_failure("test", at(-50)).await;
+        let failed = store.fetched("test").await.unwrap().unwrap();
+        assert_eq!((failed.succeeded, failed.failed), (Some(at(300)), true));
+    }
+
+    /// A range must be found by its key, not by going through the whole series.
+    #[tokio::test]
+    async fn ranges_are_read_by_key() {
+        let store = Store::in_memory().await.unwrap();
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {VALUES}"))
+                .bind(1)
+                .bind(2)
+                .bind(3)
+                .fetch_all(&store.readers)
+                .await
+                .unwrap();
+        let steps = plan.iter().map(|row| row.3.as_str());
+        let tables: Vec<&str> = steps.filter(|s| s.contains("observations")).collect();
+        assert_eq!(tables.len(), 2, "{tables:?}");
+        let by_key = "USING PRIMARY KEY (series_id=? AND start_s";
+        assert!(tables.iter().all(|s| s.contains(by_key)), "{tables:?}");
+    }
+
+    #[tokio::test]
+    async fn an_older_file_is_copied_and_upgraded_with_its_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let store = Store::open(&path).await.unwrap();
+        let hour = vec![value(0, 60, 1.0)];
+        store
+            .save(answer(vec![(key("svk", ""), hour)]), at(0))
+            .await;
+        store.writer.close().await;
+        store.readers.close().await;
+
+        let connect = async || {
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+                .await
+                .unwrap()
+        };
+        let mut connection = connect().await;
+        let broken = [
+            MIGRATIONS[0],
+            "ALTER TABLE series ADD COLUMN x TEXT; nonsense;",
+        ];
+        assert!(prepare(&mut connection, &path, &broken).await.is_err());
+        let good = [MIGRATIONS[0], "ALTER TABLE series ADD COLUMN x TEXT;"];
+        prepare(&mut connection, &path, &good).await.unwrap();
+        // Prepared again: nothing left to do.
+        prepare(&mut connection, &path, &good).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM observations JOIN series ON id=series_id WHERE x IS NULL",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        connection.close().await.unwrap();
+
+        // This version knows one migration, so the file is now too new for it.
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(2))));
+        let copy = dir.path().join("db.sqlite.v1.bak");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&path, &copy] {
+                let mode = std::fs::metadata(file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+        assert_eq!(all(&Store::open(&copy).await.unwrap()).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_ours_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("notes.txt");
+        std::fs::write(
+            &text,
+            "not a database, but long enough to look at".repeat(9),
+        )
+        .unwrap();
+        let other = dir.path().join("other.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&other)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE theirs(x)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        for path in [text, other] {
+            let before = std::fs::read(&path).unwrap();
+            assert!(matches!(Store::open(&path).await, Err(OpenError::Foreign)));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
