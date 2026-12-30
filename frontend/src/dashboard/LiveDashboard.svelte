@@ -95,7 +95,7 @@
     <div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="demo-chip">PRIVATE · REAL DATA</span></div>
   </header>
   {#if snapshot?.refreshing}<p role="status">Showing cached values while sources refresh…</p>{/if}
-  <div class="panels">
+  <div class="panels overview">
     <section class="panel main-panel" aria-labelledby="map-title">
       <div class="section-header">
         <h2 id="map-title">European bidding zones</h2>
