@@ -66,7 +66,7 @@ const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/ar
 /// Production per type and grid frequency.
 pub const PRIVATE_LIVE_POWER_SCOPE: &str = "private-live|power";
 
-static GRANTS: [ReviewedGrant; 19] = [
+static GRANTS: [ReviewedGrant; 22] = [
     grant(
         "rebase-entsoe",
         "day-ahead-price",
@@ -209,6 +209,30 @@ static GRANTS: [ReviewedGrant; 19] = [
         "Supported by EirGrid Group Data. Via Rebase Grid API.",
         "https://www.smartgriddashboard.com/all/open-data-license/",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "entsoe",
+        "day-ahead-price",
+        "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://transparency.entsoe.eu/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "entsoe",
+        "physical-flow",
+        "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://transparency.entsoe.eu/",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "entsoe",
+        "transfer-capacity",
+        "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://transparency.entsoe.eu/",
     ),
 ];
 

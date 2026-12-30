@@ -76,21 +76,34 @@ October 2024 and are not used; capacity comes from JAO.
 ## Europe overview
 
 The private view's map and its second flow table cover Europe: day-ahead prices for 45 bidding zones, physical flows on
-about 100 connections and, where published, their transfer capacity, all from
-the Rebase Grid API (ENTSO-E and JAO data). Private use only.
+about 100 connections and, where published, their transfer capacity, from the
+Rebase Grid API (ENTSO-E and JAO data). Private use only.
+
+`ENTSOE` optionally holds a [Transparency Platform](https://transparency.entsoe.eu/)
+security token, sent in a header to `web-api.tp.entsoe.eu` only. With it, this
+view reads prices, physical flows and day-ahead NTC from ENTSO-E first and uses
+the Rebase Grid API when ENTSO-E fails or has nothing. It also adds a price for
+Cyprus, and NTC on connections that have no capacity measure otherwise. Flows
+are the two directions netted, only where both are reported, and can differ
+from the Grid API's series for the same connection. JAO's flow-based values
+still come from the Grid API. In a container, pass it through with `-e ENTSOE`.
 
 Capacity is one measure per connection, shown with its name: JAO's flow-based
 maximum exchange (Nordic or Core region) where it exists, otherwise ENTSO-E's
 day-ahead NTC. The two are not comparable, and some connections have neither.
-Great Britain, Türkiye, Ukraine, Moldova, Bosnia and Herzegovina and Cyprus have
-no day-ahead price series in this source. Forward-filled ENTSO-E points are
-shown as reported.
+Great Britain, Türkiye, Ukraine, Moldova and Bosnia and Herzegovina have no
+day-ahead price in either source, and Cyprus has one only with `ENTSOE`.
+Forward-filled ENTSO-E points are shown as reported.
 
-The server reads one series per request and only while the page is open, plus
+The server reads one series at a time and only while the page is open, plus
 ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
 Swedish view within the open tier and takes about half an hour. Prices are read
 again after an hour, flows after half an hour and capacity after six hours.
+With `ENTSOE` it starts at most 100 series a minute (a flow takes two requests)
+and fills in about five minutes; without `REBASE_GRID` the JAO series still
+follow the open tier's pace. The token allows 400 requests a minute in total,
+across everything that uses it.
 Flows and capacity older than 12 hours are not shown. The list of zones and
 connections is fixed in `src/live/europe_catalog.json`.
 

@@ -10,7 +10,7 @@ fn command(dir: &Path) -> Command {
     command.current_dir(dir).stderr(Stdio::piped());
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
-        if name.starts_with("CONTROL_ROOM_") || name == "FINGRID" {
+        if name.starts_with("CONTROL_ROOM_") || name == "FINGRID" || name == "ENTSOE" {
             command.env_remove(name);
         }
     }

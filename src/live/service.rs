@@ -60,6 +60,7 @@ async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
 pub(super) fn network(
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
+    entsoe_key: Option<Confidential<String>>,
 ) -> Result<(Fetch, Post), reqwest::Error> {
     let client = Client::builder()
         .https_only(true)
@@ -69,6 +70,7 @@ pub(super) fn network(
         .build()?;
     let key = grid_key.map(Arc::new);
     let fingrid_key = fingrid_key.map(Arc::new);
+    let entsoe_key = entsoe_key.map(Arc::new);
     let (poster, post_key) = (client.clone(), key.clone());
     let post: Post = Arc::new(move |url: Url, json: Vec<u8>| {
         let mut request = poster
@@ -88,6 +90,12 @@ pub(super) fn network(
         }
         if let (Some("data.fingrid.fi"), Some(key)) = (url.host_str(), fingrid_key.as_ref()) {
             request = request.header("x-api-key", key.expose_to_transport());
+        }
+        if let (Some(super::entsoe::HOST), Some(key)) = (url.host_str(), entsoe_key.as_ref()) {
+            request = request
+                .header("SECURITY_TOKEN", key.expose_to_transport())
+                // The platform often takes tens of seconds.
+                .timeout(std::time::Duration::from_secs(90));
         }
         Box::pin(body_of(request))
     });

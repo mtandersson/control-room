@@ -33,7 +33,7 @@ test('the overview fills gaps without overwriting Swedish readings', () => {
 test('a zone abroad keeps the fresher Swedish reading of a shared connection', () => {
   const map = { zones: [], borders: [{ id: 'S', a: 'SE3', b: 'FI', flow: { value: 5, start: 'then', source: 'fingrid' } }] };
   const rows = zoneConnections({ borders: [border('FI', 'SE3', 7), border('EE', 'FI', 2)] }, map, 'FI');
-  assert.deepEqual(rows.map(r => [r.a, r.b, r.mw, r.source]), [['SE3', 'FI', 5, 'fingrid'], ['EE', 'FI', 2, 'rebase-entsoe']]);
+  assert.deepEqual(rows.map(r => [r.a, r.b, r.mw, r.source]), [['SE3', 'FI', 5, 'fingrid'], ['EE', 'FI', 2, 'entsoe']]);
 });
 
 test('price colours follow the prices on screen and never guess', () => {
