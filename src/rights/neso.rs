@@ -112,6 +112,16 @@ const fn grants(permissions: Permissions) -> [ReviewedGrant; 8] {
     ]
 }
 const INGEST_GRANTS: [ReviewedGrant; 8] = grants(INGEST);
+const COLLECT_GRANTS: [ReviewedGrant; 8] = collect_grants();
+const fn collect_grants() -> [ReviewedGrant; 8] {
+    let mut result = grants(PUBLIC);
+    let mut i = 4;
+    while i < result.len() {
+        result[i].permissions.ingest = true;
+        i += 1;
+    }
+    result
+}
 const READ_GRANTS: [ReviewedGrant; 8] = grants(PUBLIC);
 /// Opt-in import-only rights for exactly the eight named NESO keys. No default
 /// configuration, background requests, or application route is added here.
@@ -124,6 +134,14 @@ pub fn neso_named_link_ingest_registry() -> Registry<'static> {
 /// denied. This is not a mounted public catalogue or running instance.
 pub fn neso_named_link_read_registry() -> Registry<'static> {
     Registry::new(&READ_GRANTS)
+}
+
+/// Explicit combined Store authority for collection and attributed history.
+/// Same eight individually reviewed scopes; archive stays read/retain only,
+/// four rolling scopes may ingest. No derived value or border aggregation. Default/read-only modes are
+/// unchanged. The scheduler itself only selects the four rolling products.
+pub fn neso_named_link_collect_registry() -> Registry<'static> {
+    Registry::new(&COLLECT_GRANTS)
 }
 
 #[cfg(test)]
@@ -145,6 +163,7 @@ mod tests {
         let viewer = Viewer::anonymous();
         let ingest = neso_named_link_ingest_registry();
         let read = neso_named_link_read_registry();
+        let collect = neso_named_link_collect_registry();
         for pilot in NesoPilot::ALL {
             let key = pilot.key();
             let scope = series_scope(&key);
@@ -153,9 +172,49 @@ mod tests {
                 series: key.upstream_series.as_str(),
                 scope: &scope,
             };
-            for grants in [&INGEST_GRANTS, &READ_GRANTS] {
+            for grants in [&INGEST_GRANTS, &READ_GRANTS, &COLLECT_GRANTS] {
                 assert_eq!(grants.iter().filter(|g| g.key == matching).count(), 1);
             }
+            assert_eq!(
+                collect
+                    .authorize_at(matching, &viewer, Operation::Ingest, REVIEWED_AT, |_| ())
+                    .is_ok(),
+                pilot.dataset == Dataset::Daily
+            );
+            for op in [
+                Operation::Retain,
+                Operation::Display,
+                Operation::ReadApi,
+                Operation::Export,
+            ] {
+                assert!(
+                    collect
+                        .authorize_at(matching, &viewer, op, REVIEWED_AT, |_| ())
+                        .is_ok()
+                );
+            }
+            for op in [
+                Operation::Derive,
+                Operation::DerivativeApi,
+                Operation::DerivativeDisplay,
+            ] {
+                assert!(
+                    collect
+                        .authorize_at(matching, &viewer, op, REVIEWED_AT, |_| ())
+                        .is_err()
+                );
+            }
+            assert!(
+                collect
+                    .authorize_at(
+                        matching,
+                        &viewer,
+                        Operation::Ingest,
+                        REVIEW_EXPIRES_AT,
+                        |_| ()
+                    )
+                    .is_err()
+            );
             for op in [Operation::Ingest, Operation::Retain] {
                 let credit = ingest
                     .authorize_at(matching, &viewer, op, REVIEWED_AT, |c| c)
@@ -271,7 +330,7 @@ mod tests {
                 read.authorize_at(wrong, &viewer, Operation::ReadApi, REVIEWED_AT, |_| ())
                     .is_err()
             );
-            for reg in [ingest, read] {
+            for reg in [ingest, read, collect] {
                 for l in [
                     Link::Ifa,
                     Link::Ifa2,

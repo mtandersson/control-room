@@ -21,7 +21,8 @@ mod physical_flows;
 mod scope;
 pub use confidential::{Confidential, RuntimeSecretError};
 pub use neso::{
-    NESO_RIGHTS_VERSION, neso_named_link_ingest_registry, neso_named_link_read_registry,
+    NESO_RIGHTS_VERSION, neso_named_link_collect_registry, neso_named_link_ingest_registry,
+    neso_named_link_read_registry,
 };
 pub use physical_flows::{
     PHYSICAL_FLOW_RIGHTS_VERSION, physical_flow_ingest_registry, physical_flow_public_registry,

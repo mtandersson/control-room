@@ -3,6 +3,7 @@
 //! A future concrete executor must authorize its exact source/series/scope before
 //! each fetch and retention write, then atomically commit data and checkpoint.
 //! The scheduler never fetches a network URL or accesses the database itself.
+pub mod neso;
 pub mod pilot;
 
 use crate::domain::{Id, Interval};

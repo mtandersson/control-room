@@ -1,5 +1,5 @@
-//! Explicit one-off NESO named-link pilot (#70). No scheduled job, runtime
-//! read configuration or historical catalog is mounted here.
+//! Exact typed NESO named-link import (#70), also used by the explicitly
+//! opted-in rolling-day scheduler. No automatic registration here.
 use super::neso::{self, Dataset, Link, NesoError, NesoTransport, Source};
 use crate::{
     domain::{
@@ -123,6 +123,21 @@ impl NesoPilot {
     pub fn stream(self) -> Id {
         Id::new(format!("neso-oneoff:{}", self.source().series_id())).unwrap()
     }
+    pub fn scheduled_stream(self) -> Id {
+        Id::new(format!("neso-scheduled:{}", self.source().series_id())).unwrap()
+    }
+    pub fn stream_for(self, purpose: ProviderPurpose) -> Id {
+        match purpose {
+            ProviderPurpose::OneOff => self.stream(),
+            ProviderPurpose::Scheduled => self.scheduled_stream(),
+        }
+    }
+    pub fn settlement_day(
+        self,
+        date: NaiveDate,
+    ) -> Result<crate::domain::Interval, NesoImportError> {
+        Ok(neso::settlement_day(self.source(), date)?.0)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -143,7 +158,7 @@ pub enum NesoImportError {
 /// or a fixed day-count approximation. The rolling product has only a
 /// documented previous-month/current-month range. The unresolved October
 /// notice is a conservative pilot exclusion, not proof of missing values.
-fn validated_day(
+pub(crate) fn validated_day(
     pilot: NesoPilot,
     date: NaiveDate,
     now: DateTime<Utc>,
@@ -182,13 +197,27 @@ pub async fn import_live_day(
     pilot: NesoPilot,
     date: NaiveDate,
 ) -> Result<usize, NesoImportError> {
+    import_live_day_for(store, pilot, date, ProviderPurpose::OneOff).await
+}
+
+/// The rolling-day scheduler uses the same fixed transport and exact gate,
+/// with a separate durable scheduled cursor. Archive remains manual-only.
+pub(crate) async fn import_live_day_for(
+    store: &Store,
+    pilot: NesoPilot,
+    date: NaiveDate,
+    purpose: ProviderPurpose,
+) -> Result<usize, NesoImportError> {
+    if purpose == ProviderPurpose::Scheduled && pilot.dataset != Dataset::Daily {
+        return Err(NesoImportError::Day);
+    }
     let key = pilot.key();
     store
         .authorize_import(&key.provider, std::slice::from_ref(&key))
         .map_err(|_| NesoImportError::Unavailable)?;
     validate_import_date(pilot, date)?;
     let transport = neso::FixedClient::new(pilot.source(), date)?;
-    import_day(&transport, store, pilot, date).await
+    import_day_for(&transport, store, pilot, date, purpose, Utc::now).await
 }
 
 /// One exact complete London settlement day. The Store's canonical typed
@@ -215,6 +244,17 @@ async fn import_day_with_clock(
     date: NaiveDate,
     now: impl Fn() -> DateTime<Utc>,
 ) -> Result<usize, NesoImportError> {
+    import_day_for(transport, store, pilot, date, ProviderPurpose::OneOff, now).await
+}
+
+async fn import_day_for(
+    transport: &impl NesoTransport,
+    store: &Store,
+    pilot: NesoPilot,
+    date: NaiveDate,
+    purpose: ProviderPurpose,
+    now: impl Fn() -> DateTime<Utc>,
+) -> Result<usize, NesoImportError> {
     let key = pilot.key();
     let keys = std::slice::from_ref(&key);
     let authorize = || {
@@ -224,7 +264,19 @@ async fn import_day_with_clock(
     };
     authorize().map_err(|_| NesoImportError::Unavailable)?;
     let source = pilot.source();
+    if purpose == ProviderPurpose::Scheduled && pilot.dataset != Dataset::Daily {
+        return Err(NesoImportError::Day);
+    }
     let day = validated_day(pilot, date, now())?;
+    if purpose == ProviderPurpose::Scheduled {
+        let checkpoint = store
+            .provider_checkpoint(&key.provider, &pilot.scheduled_stream(), purpose, keys)
+            .await
+            .map_err(|_| NesoImportError::Unavailable)?;
+        if checkpoint.is_some_and(|through| day.start() > through) {
+            return Err(NesoImportError::Day);
+        }
+    }
     let gate = || {
         authorize()?;
         validated_day(pilot, date, now()).map_err(|_| NesoError::Time)?;
@@ -269,19 +321,19 @@ async fn import_day_with_clock(
         o.validate().map_err(|_| NesoImportError::Observation)?;
         rows.push(o);
     }
-    // Complete actual reports (including explicitly missing values) and the
-    // separate advisory OneOff checkpoint commit together. Never assert a
-    // partial or omitted measurement as complete or write a scheduled cursor.
+    // Complete actual reports (including explicit nulls) and the matching
+    // purpose-specific checkpoint commit together. The Store rejects skipped
+    // intervals atomically for scheduled writes.
     gate()?;
     store
         .ingest_provider_window(
             &Checkpoint {
                 provider: key.provider.clone(),
                 origin: Origin::Provider,
-                stream: pilot.stream(),
+                stream: pilot.stream_for(purpose),
                 through: day.end(),
             },
-            ProviderPurpose::OneOff,
+            purpose,
             keys,
             day,
             &rows,
@@ -495,6 +547,96 @@ mod tests {
         }
         store.close().await;
     }
+    #[tokio::test]
+    async fn scheduled_complete_day_atomic_and_manual_cursor_separate() {
+        let p = pilot(Dataset::Daily, PilotLink::Nemo);
+        let first = date("2026-12-24");
+        let second = first.succ_opt().unwrap();
+        let third = second.succ_opt().unwrap();
+        let (first_day, count) = neso::settlement_day(p.source(), first).unwrap();
+        let (second_day, _) = neso::settlement_day(p.source(), second).unwrap();
+        let now = || second_day.end() + chrono::TimeDelta::days(5);
+        let db = tempfile::tempdir().unwrap();
+        let store =
+            Store::open_with_registry(db.path().join("fixture.sqlite"), registry(&[p], TEST))
+                .await
+                .unwrap();
+        let k = p.key();
+        let keys = std::slice::from_ref(&k);
+        let stream = p.scheduled_stream();
+        let cp =
+            || store.provider_checkpoint(&k.provider, &stream, ProviderPurpose::Scheduled, keys);
+        let manual = mock(p, third, true);
+        import_day_with_clock(&manual, &store, p, third, now)
+            .await
+            .unwrap();
+        assert_eq!(cp().await.unwrap(), None);
+        let incomplete = mock(p, first, false);
+        assert!(matches!(
+            import_day_for(
+                &incomplete,
+                &store,
+                p,
+                first,
+                ProviderPurpose::Scheduled,
+                now
+            )
+            .await,
+            Err(NesoImportError::Incomplete)
+        ));
+        assert_eq!(cp().await.unwrap(), None);
+        let m = mock(p, first, true);
+        assert_eq!(
+            import_day_for(&m, &store, p, first, ProviderPurpose::Scheduled, now)
+                .await
+                .unwrap(),
+            count
+        );
+        assert_eq!(cp().await.unwrap(), Some(first_day.end()));
+        // Cannot leap over an unpublished day, even if a later manual import exists.
+        let skip = mock(p, third, true);
+        assert!(matches!(
+            import_day_for(&skip, &store, p, third, ProviderPurpose::Scheduled, now).await,
+            Err(NesoImportError::Day)
+        ));
+        assert!(skip.calls.lock().unwrap().is_empty());
+        assert_eq!(cp().await.unwrap(), Some(first_day.end()));
+        let missing = mock(p, second, false);
+        assert!(matches!(
+            import_day_for(&missing, &store, p, second, ProviderPurpose::Scheduled, now).await,
+            Err(NesoImportError::Incomplete)
+        ));
+        assert_eq!(cp().await.unwrap(), Some(first_day.end()));
+        let second_complete = mock(p, second, true);
+        import_day_for(
+            &second_complete,
+            &store,
+            p,
+            second,
+            ProviderPurpose::Scheduled,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp().await.unwrap(), Some(second_day.end()));
+        let replay = mock(p, second, true);
+        assert_eq!(
+            import_day_for(&replay, &store, p, second, ProviderPurpose::Scheduled, now)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(cp().await.unwrap(), Some(second_day.end()));
+        assert_eq!(
+            store
+                .provider_checkpoint(&k.provider, &p.stream(), ProviderPurpose::OneOff, keys)
+                .await
+                .unwrap(),
+            Some(neso::settlement_day(p.source(), third).unwrap().0.end())
+        );
+        store.close().await;
+    }
+
     #[tokio::test]
     async fn overlapping_products_stay_separate_and_require_explicit_read_policy() {
         let archive = pilot(Dataset::Archive2026, PilotLink::Nemo);
