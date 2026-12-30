@@ -166,6 +166,10 @@ deployment and operator backup/recovery remain separate. The project code
 licence and distribution/notice obligations below remain unresolved release
 gates tracked separately in [#85](https://github.com/mtandersson/control-room/issues/85).
 
+> Since this audit the project code was released under the [MIT licence](../LICENSE)
+> and the image build now bundles third-party notices. The statements below about
+> a missing code licence describe the audited revision.
+
 ## Locked dependency and licence inventory
 
 The **f8d467e** lock resolution and actual image were audited offline through

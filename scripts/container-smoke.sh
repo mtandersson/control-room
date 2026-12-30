@@ -34,6 +34,11 @@ port=$(docker port "$id" 8080/tcp)
 for _ in $(seq 1 50); do
   if curl -fsS "http://$port/health/ready" >/dev/null 2>&1; then
     bash "$(dirname "$0")/http-smoke.sh" "http://$port"
+    notices=$(curl -fsS "http://$port/third-party-licenses.txt")
+    for section in vite svelte esm-env echarts assets axum 'Rust standard library'; do
+      grep -q "^===== $section[ :]" <<<"$notices" ||
+        { echo "Missing third-party notice: $section" >&2; exit 1; }
+    done
     exit 0
   fi
   sleep 0.2

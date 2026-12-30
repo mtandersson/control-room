@@ -12,7 +12,7 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 - Run a single Rust executable in a single Docker container, with embedded SQLite and bundled web assets. No separate database server, worker or cron service.
 - Use accessible HTML controls and charts alongside an interactive geographic map.
 
-**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 102 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `collect` or `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of any code licence.
+**Status:** the default web application is a clearly labeled synthetic demonstration whose interactive Europe-wide map has 53 approximate zone/area polygons, 50 independently generated price series, 102 documented named-area relationships depicted as illustrative flows, selectable charts and interval replay. It requires no database, external tile service or data-provider credentials and initiates no upstream data fetch. The Rust foundation now includes SQLite revision/history storage, a rights-gated one-off flow importer, an in-process scheduler implementation and an optional persisted history API. The scheduler runs only with the explicit `collect` or `scheduled-flow` operator subcommand. The separate persisted history routes can be mounted through an explicit read-only operator opt-in or within the same explicitly scheduled process and shared database; the default dashboard remains synthetic and an explicitly selected historical view is available only for authorized persisted observations. Disconnected Rebase and OMIE parser candidates have no ingestion, transport or rights grants. Real market prices and live European-wide observations are not enabled. The data rights and source limitations documented in this repository apply independently of the code licence.
 
 ## Preview
 
@@ -174,4 +174,10 @@ for explicit startup syntax, conservative polling, gap behavior and limits.
 - [ADR 0001 – one process, SQLite](docs/adr/0001-single-process-sqlite.md)
 - [ADR 0002 – browser rendering](docs/adr/0002-web-rendering.md)
 
-The repository is public; selection of a code licence is pending. Data and basemap licences are independent of any future code licence.
+## Licence
+
+The source code is released under the [MIT licence](LICENSE).
+
+The licence covers this project's code only. It grants no rights to data from any provider (prices, consumption, flows or capacity), to the bundled bidding-zone geometry ([CC BY 4.0](frontend/src/dashboard/assets/NOTICE.md)), to the preview image that shows it, or to basemap data. Those keep their own terms; see [data sources and rights](docs/data-sources.md).
+
+The container image carries the licences of the bundled third-party code in `/usr/share/doc/control-room/`, and its web server serves them at `/third-party-licenses.txt`. A locally built executable does not include that file.
