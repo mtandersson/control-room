@@ -37,6 +37,12 @@ pub struct FetchWindow {
     interval: Interval,
 }
 impl FetchWindow {
+    /// Construct a typed window for a provider planner already validating its
+    /// native delivery calendar. Provider executors must still check identity
+    /// and request boundaries before any I/O.
+    pub(crate) fn new(provider: Id, stream: Id, interval: Interval) -> Self {
+        Self { provider, stream, interval }
+    }
     pub fn provider(&self) -> &Id {
         &self.provider
     }
@@ -148,11 +154,26 @@ impl WindowPlanner {
         let start = DateTime::from_timestamp(start, 0).ok_or(PlanError::DateRange)?;
         let end = DateTime::from_timestamp(end, 0).ok_or(PlanError::DateRange)?;
         let interval = Interval::new(start, end).map_err(|_| PlanError::Invalid)?;
-        Ok(Some(FetchWindow {
-            provider: self.provider.clone(),
-            stream: self.stream.clone(),
-            interval,
-        }))
+        Ok(Some(FetchWindow::new(self.provider.clone(), self.stream.clone(), interval)))
+    }
+}
+
+/// Source-specific delivery-window planning. Fixed UTC periods and local
+/// settlement-day calendars can share the same bounded retry/cancellation loop.
+pub trait WindowPlan: Send + Sync {
+    fn provider(&self) -> &Id;
+    fn stream(&self) -> &Id;
+    fn next(
+        &self,
+        checkpoint: Option<DateTime<Utc>>,
+        horizon: DateTime<Utc>,
+    ) -> Result<Option<FetchWindow>, PlanError>;
+}
+impl WindowPlan for WindowPlanner {
+    fn provider(&self) -> &Id { self.provider() }
+    fn stream(&self) -> &Id { self.stream() }
+    fn next(&self, checkpoint: Option<DateTime<Utc>>, horizon: DateTime<Utc>) -> Result<Option<FetchWindow>, PlanError> {
+        self.next(checkpoint, horizon)
     }
 }
 
@@ -277,7 +298,7 @@ async fn shutdown(receiver: &mut watch::Receiver<bool>) {
 pub async fn run_job<E: JobExecutor, C: Clock>(
     executor: &E,
     clock: &C,
-    planner: &WindowPlanner,
+    planner: &impl WindowPlan,
     schedule: Schedule,
     slots: Arc<Semaphore>,
     mut stop: watch::Receiver<bool>,
