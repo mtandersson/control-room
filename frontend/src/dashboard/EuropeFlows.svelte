@@ -2,6 +2,7 @@
   import { formatInstant, formatValue } from './model';
   import { capacityName, maximumAlongFlow, orderedBorders, outdatedCapacity, shareOfMaximum } from './europe-model';
   import type { EuropeSnapshot } from './europe-model';
+  import { shortZone } from './price-scale';
   let { snapshot, zone, label }: { snapshot: EuropeSnapshot; zone: string; label: string } = $props();
   let onlyZone = $state(false);
   let borders = $derived(orderedBorders(snapshot.borders, onlyZone ? zone : null));
@@ -12,8 +13,8 @@
   <div class="section-header"><h2 id="europe-flows">Europe · flows and transfer capacity</h2><label class="sort"><input type="checkbox" bind:checked={onlyZone}> Only {label}</label></div>
   <div class="table-scroll"><table><thead><tr><th>Connection</th><th>Latest flow (MW)</th><th>Capacity then (MW)</th><th>Latest capacity (MW → / ←)</th></tr></thead>
     <tbody>{#each borders as b (b.a + b.b)}
-      <tr><th scope="row">{b.a} – {b.b}</th>
-        <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw >= 0 ? `${b.a} → ${b.b}` : `${b.b} → ${b.a}`} · {formatInstant(b.flow.at)}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
+      <tr><th scope="row">{shortZone(b.a)} – {shortZone(b.b)}</th>
+        <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw >= 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
         <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{/if}</td>
         <td>{#if b.capacity_kind}{mw(b.capacity_now?.a_to_b)} / {mw(b.capacity_now?.b_to_a)}<small>{capacityName[b.capacity_kind]}{outdatedCapacity(b, snapshot.generated_at) ? ` · latest, for ${formatInstant(outdatedCapacity(b, snapshot.generated_at)!)}` : ''}</small>{:else}—<small>No capacity series</small>{/if}</td></tr>
     {/each}</tbody></table></div>
