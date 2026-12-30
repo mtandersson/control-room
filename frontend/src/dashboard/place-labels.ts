@@ -28,7 +28,7 @@ export function majorPlaces(features:PlaceFeature[],zoom:number,schema:'protomap
     const [longitude,latitude]=geometry.coordinates;
     if(!finite(longitude)||!finite(latitude)||Math.abs(longitude)>180||Math.abs(latitude)>85.1)continue;
     if(finite(p.min_zoom)&&p.min_zoom>zoom)continue;
-    const detail=schema==='protomaps'?(p.kind==='country'?'country':p.kind==='locality'||p.kind==='hood'?p.kind_detail:null):p.class;
+    const detail=schema==='protomaps'?(p.kind==='country'?'country':p.kind==='locality'?p.kind_detail:p.kind==='macrohood'?'suburb':p.kind==='neighbourhood'?'neighbourhood':null):p.class;
     const country=detail==='country'&&zoom<6.2,city=detail==='city';
     const town=detail==='town'&&zoom>=8,village=['village','hamlet'].includes(String(detail))&&zoom>=11;
     const neighbourhood=['suburb','quarter','neighbourhood'].includes(String(detail))&&zoom>=13;

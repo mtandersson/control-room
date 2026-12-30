@@ -165,6 +165,9 @@ test('offline places accept only zoom-appropriate geographic labels, deduplicate
  assert.deepEqual(majorPlaces([capital,duplicate],5),majorPlaces([duplicate,capital],5));
  assert.equal(majorPlaces([feature({...capital.properties,'name:en':'',name:'Fallback'})],5)[0].name,'Fallback');
  assert.deepEqual(majorPlaces([feature({...capital.properties,capital:'6',population:20})],6),[]);
+ const neighbourhoods=[feature({kind:'macrohood',name:'Invented District'}),feature({kind:'neighbourhood',name:'Invented Quarter'})];
+ assert.deepEqual(majorPlaces(neighbourhoods,12),[]);
+ assert.deepEqual(majorPlaces(neighbourhoods,13).map(p=>p.kind),['neighbourhood','neighbourhood']);
 });
 test('offline context label avoids horizontal/vertical/diagonal physical lines and point markers',()=>{
  const box={id:'place',x:100,y:100,width:50,height:16,priority:1};
