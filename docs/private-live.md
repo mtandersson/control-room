@@ -184,6 +184,28 @@ faster readings, and can differ from the connections listed above it.
 - Without a shared hour, each part shows its own and there is no difference.
   Great Britain and Ireland have no consumption series, for example.
 
+## Production per month
+
+`GET /api/v1/live/mix?zone=SE3` returns energy per type in GWh for every whole
+month the source has, oldest first. It takes a map zone id. `level=zone` is the
+bidding zone and `level=country` the whole country; without it the zone is used
+where it exists. No key is needed. An area is read when asked for, at most once
+a day, and kept in the local cache.
+
+| Level | Source | Notes |
+| --- | --- | --- |
+| Zone: SE1–SE4, NO1–NO5, FI | eSett Open Data, settled production | CC0; from May 2017. A month appears 14 days after it ends. Everything burned is one type, `thermal` |
+| Country | Eurostat, `nrg_cb_pem` | Reuse with credit to Eurostat; mostly from 2008, two to three months behind. `thermal` is what was burned that the source does not split by fuel: all of it before 2017, and some or all in later months for some countries |
+
+The two are different statistics and need not add up to each other. eSett has
+only the total for the Danish zones, so they are read as Denmark. `DE_LU` is
+Germany without Luxembourg and `IE_SEM` is Ireland without Northern Ireland.
+The United Kingdom ends in October 2020 and Ukraine in January 2022, and
+Switzerland has nothing. A month whose types do not add up to the published
+total carries the rest as `unspecified`. In a few old months the types add up to
+slightly more than the total; they are returned as published. `estimated` marks
+months with estimated or provisional values.
+
 ## Local cache
 
 The private server keeps its SQLite file in `data/private-live.sqlite`
