@@ -8,6 +8,8 @@ export type EuropeBorder = { a: string; b: string; flow: { at: string; mw: numbe
 export type EuropeZone = { id: string; label: string; longitude: number; latitude: number; status: 'ok'|'stale'|'pending'|'unavailable'|'none'; price: { start: string; end: string; value: number }|null; source?: string; note?: string };
 export type EuropeSnapshot = {
   mode: 'private-live-europe'; generated_at: string;
+  /** Set when an earlier time was asked for. */
+  at: string|null;
   progress: { keyed: boolean; read: number; failed: number; total: number };
   zones: EuropeZone[]; borders: EuropeBorder[];
   series_zone: string|null;

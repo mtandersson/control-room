@@ -150,9 +150,9 @@ fn parse(body: &[u8], request: Request<'_>) -> Option<Points> {
         let interval = child(period, "timeInterval")?;
         let start = time(text(interval, "start")?)?;
         let end = time(text(interval, "end")?)?;
-        // A request spans days, not months.
+        // A request spans days, not months: a week back and two days ahead.
         let length = end - start;
-        if length <= Duration::zero() || length > Duration::days(8) {
+        if length <= Duration::zero() || length > Duration::days(12) {
             return None;
         }
         let slots = usize::try_from(length.num_minutes() / step.num_minutes()).ok()?;
