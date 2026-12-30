@@ -166,7 +166,8 @@ pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
         &[
             ("resource_id", N2EX),
             ("sort", "Date desc,_id desc"),
-            ("limit", "96"),
+            // A week back and tomorrow, hourly.
+            ("limit", "240"),
         ],
     ))
     .await?;

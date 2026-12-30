@@ -43,6 +43,40 @@
   let panel = $state(false);
   let allFlows = $state(false);
   let theme = $state(DARK);
+  const HOUR = 3_600_000;
+  const KEPT_HOURS = 7 * 24;
+  // The earlier hour shown on the map; null follows the present.
+  let chosen = $state<number|null>(null);
+  let past = $state<EuropeSnapshot|null>(null);
+  let pastError = $state('');
+  let hourNow = $derived(Math.floor(now / HOUR) * HOUR);
+  let when = $derived(view === 'map' ? chosen : null);
+  let hoursBack = $derived(chosen === null ? 0 : Math.min(KEPT_HOURS, Math.round((hourNow - chosen) / HOUR)));
+  function goBack(hours: number) { chosen = hours > 0 ? hourNow - Math.min(KEPT_HOURS, hours) * HOUR : null; }
+  let loading = $derived(when !== null && !pastError && (!past?.at || Date.parse(past.at) !== when || past.series_zone !== geometryZone(zone)));
+  let shown = $derived(when === null ? mapData : withEurope(liveMap(anchors, null, when), past));
+  let shownTime = $derived(when ?? now);
+  $effect(() => {
+    const at = when, id = geometryZone(zone);
+    pastError = '';
+    if (at === null) { past = null; return; }
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        past = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: id, at: new Date(at!).toISOString() }, request.signal);
+        pastError = '';
+      } catch {
+        if (request.signal.aborted) return;
+        past = null; pastError = 'No data for this time.';
+      }
+      // The server may still be filling in the earlier days.
+      timer = setTimeout(read, past && past.progress.read < past.progress.total ? 5000 : POLL_MS);
+    }
+    // Wait for the slider to come to rest.
+    timer = setTimeout(read, 120);
+    return () => { request.abort(); clearTimeout(timer); };
+  });
   let frequency = $state<Frequency|null>(null);
   let production = $state<Production|null>(null);
   let productionError = $state('');
@@ -88,11 +122,11 @@
     read();
     return () => { request.abort(); clearTimeout(timer); };
   });
-  let scale = $derived(priceScale(mapData.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme));
-  let zonePrice = $derived(mapData.zones.find(z => z.id === geometryZone(zone))?.price?.value ?? null);
-  let zoneFlows = $derived(mapData.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
+  let scale = $derived(priceScale(shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme));
+  let zonePrice = $derived(shown.zones.find(z => z.id === geometryZone(zone))?.price?.value ?? null);
+  let zoneFlows = $derived(shown.borders.filter(b => b.flow.value !== null && (b.a === geometryZone(zone) || b.b === geometryZone(zone)))
     .sort((x, y) => Math.abs(y.flow.value!) - Math.abs(x.flow.value!)));
-  let link = $derived(mapData.borders.find(b => b.id === chosenLink) ?? null);
+  let link = $derived(shown.borders.find(b => b.id === chosenLink) ?? null);
   const shareOf = (a: string, b: string) => mapData.borders.find(m => [m.a, m.b].sort().join() === [geometryZone(a), geometryZone(b)].sort().join())?.capacity?.share;
   let price = $derived(selected && at(selected.price, now));
   const sourceNames: Record<string, string> = {
@@ -104,7 +138,9 @@
   const readings = (series: LiveSeries, unit: string) =>
     series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
   let allReadings = $derived(abroad ? abroadSeries : selected ? readings(selected.price, 'EUR/MWh') : []);
-  let priceReadings = $derived(allReadings.filter(r => Date.parse(r.start) >= dayStart(now) && Date.parse(r.start) < dayStart(now, 1)));
+  let dayReadings = $derived(when === null ? allReadings
+    : (past?.series_zone === geometryZone(zone) ? past.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'entsoe', quality: 'reported' })));
+  let priceReadings = $derived(dayReadings.filter(r => Date.parse(r.start) >= dayStart(shownTime) && Date.parse(r.start) < dayStart(shownTime, 1)));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
   onMount(() => {
@@ -175,14 +211,14 @@
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta"><FrequencyChip {frequency} area="NSA"/></div>
+    <div class="top-meta">{#if when === null}<FrequencyChip {frequency} area="NSA"/>{/if}</div>
   </header>
   {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
-    <section class="map-page" aria-label="Prices and physical flows now">
-      <h2 class="sr-only">Day-ahead prices and physical flows now</h2>
+    <section class="map-page" aria-label="Prices and physical flows">
+      <h2 class="sr-only">Day-ahead prices and physical flows</h2>
       <div class={['map-stage', panel && 'with-panel']}>
-        <EnergyMap live {theme} {allFlows} snapshot={mapData} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
+        <EnergyMap live {theme} {allFlows} snapshot={shown} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
           onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow panelOpen={panel}
           covered={width > 680 ? { right: 420, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
           {#snippet overlay()}
@@ -191,7 +227,7 @@
           <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
         </div>
         <div class="legend">
-          <strong>Price now, €/MWh</strong>
+          <strong>{when === null ? 'Price now' : `Price ${formatInstant(new Date(when).toISOString())}`}, €/MWh</strong>
           <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => show('sources')}>Sources</button></div>
@@ -216,23 +252,33 @@
         {#if panel}
           <aside class="zone-panel" aria-label={`${zoneLabel} details`}>
             <div class="panel-head"><h2>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={closePanel}>×</button></div>
-            <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh now</span></p>
+            <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh {when === null ? 'now' : 'then'}</span></p>
             {#if priceReadings.length}
-              <h3>Price today <span>same colours as the map</span></h3>
-              <PriceChart readings={priceReadings} from={priceReadings[0].start} to={priceReadings.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme} height={150}/>
-            {:else}<p class="notice">No prices for today for this zone yet.</p>{/if}
-            <h3>Connections now <span>MW · share of capacity</span></h3>
+              <h3>{when === null ? 'Price today' : 'Price that day'} <span>same colours as the map</span></h3>
+              <PriceChart readings={priceReadings} from={priceReadings[0].start} to={priceReadings.at(-1)!.end} reference={new Date(shownTime).toISOString()} referenceLabel={when === null ? 'Now' : 'Shown'} colorFor={scale.color} ink={theme} height={150}/>
+            {:else}<p class="notice">{when === null ? 'No prices for today for this zone yet.' : loading ? 'Loading…' : 'No prices kept for this day.'}</p>{/if}
+            <h3>{when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
             <ul class="connections">{#each zoneFlows as b (b.id)}
               <li><span>{b.flow.value === 0 ? 'with' : sendsFrom(b) === geometryZone(zone) ? 'to' : 'from'} <strong>{shortZone(b.a === geometryZone(zone) ? b.b : b.a)}</strong></span><strong class="mw">{rounded(Math.abs(b.flow.value!))}</strong>
                 <span class="track">{#if b.capacity}<i class={loadLevel(b.capacity.share)} style:width={`${Math.min(100, b.capacity.share)}%`}></i>{/if}</span>
                 <span class={['share', loadLevel(b.capacity?.share)]}>{b.capacity ? `${b.capacity.share} %` : '–'}</span></li>
             {:else}<li>No measured connections.</li>{/each}</ul>
-            <ProductionBars {production} error={productionError}/>
-            <div class="panel-foot"><FrequencyChip {frequency} area={gridArea(geometryZone(zone))}/><button type="button" class="plain-link" onclick={() => show('area')}>All about {shortZone(geometryZone(zone))} →</button></div>
+            {#if when === null}<ProductionBars {production} error={productionError}/>
+            {:else}<p class="notice">Production and grid frequency are shown for the present only.</p>{/if}
+            <div class="panel-foot">{#if when === null}<FrequencyChip {frequency} area={gridArea(geometryZone(zone))}/>{/if}<button type="button" class="plain-link" onclick={() => show('area')}>All about {shortZone(geometryZone(zone))} →</button></div>
           </aside>
         {/if}
           {/snippet}
         </EnergyMap>
+      </div>
+      <div class="time-bar" role="group" aria-label="Time shown on the map">
+        <button type="button" aria-label="One hour earlier" disabled={hoursBack >= KEPT_HOURS} onclick={() => goBack(hoursBack + 1)}>‹</button>
+        <input type="range" min={-KEPT_HOURS} max="0" step="1" value={-hoursBack} aria-label="Hours back in time"
+          aria-valuetext={chosen === null ? 'Now' : formatInstant(new Date(chosen).toISOString())}
+          oninput={e => goBack(-Number(e.currentTarget.value))}/>
+        <button type="button" aria-label="One hour later" disabled={chosen === null} onclick={() => goBack(hoursBack - 1)}>›</button>
+        <output aria-live="polite">{chosen === null ? 'Now' : formatInstant(new Date(chosen).toISOString())}{#if loading}<small> · loading…</small>{:else if pastError}<small class="error"> · {pastError}</small>{/if}</output>
+        <button type="button" disabled={chosen === null} onclick={() => chosen = null}>Now</button>
       </div>
     </section>
   {:else if view === 'area'}
@@ -385,6 +431,14 @@
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
+  .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
+  .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
+  .time-bar button { min-width: 40px; min-height: 36px; }
+  .time-bar output { min-width: 12.5em; font-size: 13px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 680px) {
+    .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+    .time-bar output { order: -1; width: 100%; text-align: center; }
+  }
   .flow-choice, .legend, .link-card, .zone-panel { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
   .flow-choice { left: 210px; top: 8px; display: flex; gap: 3px; padding: 3px; border-radius: 10px; }
   .flow-choice button { border: 0; background: transparent; font-size: 13px; }

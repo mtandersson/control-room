@@ -15,6 +15,11 @@ the time of the flow. Borders under 700 MW and under 70 % are hidden until the
 map is zoomed in, or with "All flows". Arrows are placed by hand, see
 [flow-arrows.md](flow-arrows.md).
 
+The slider under the map goes back up to seven days, one hour at a time. An
+earlier hour shows the price and the measured flows that cover it, from the
+Europe series only; a missing value stays missing. Production and frequency are
+shown for the present only.
+
 Selecting a zone opens a panel with today's prices, its connections, production
 by type and, for zones in a synchronous area that is read, the grid frequency.
 Selecting a flow shows which measure its share is based on. Areas, Links and
@@ -95,6 +100,7 @@ Great Britain, Türkiye, Ukraine, Moldova and Bosnia and Herzegovina have no
 day-ahead price in either source, and Cyprus has one only with `ENTSOE`.
 Forward-filled ENTSO-E points are shown as reported.
 
+The first read of each series after a start reaches seven days back.
 The server reads one series at a time and only while the page is open, plus
 ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
@@ -170,8 +176,9 @@ memory if it cannot open the file. The public history API uses separate storage.
 - The first request after a restart reuses the saved values. After five minutes
   the page shows cached data while one background task refreshes it. Without a
   snapshot the first request waits for the sources.
-- The cache keeps the most recent price, load, flow, capacity and monthly
-  windows. Successful eSett requests are reused for one hour and SCB for
+- The Europe view keeps seven days of prices, flows and capacity; newer reads
+  replace what they overlap. The SE1–SE4 view keeps the most recent price, load,
+  flow, capacity and monthly windows. Successful eSett requests are reused for one hour and SCB for
   one day. Each successful eSett update merges corrections by date and keeps
   up to 90 days of settled observations collected over time.
 - Each source fails on its own. An earlier value is kept and marked stale;

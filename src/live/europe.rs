@@ -32,7 +32,10 @@ const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600
 /// Collection continues this long after the latest request for the view.
 const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 /// A stored series: when it was read, its values and whether ENTSO-E gave them.
-type Stored = (DateTime<Utc>, Vec<Value>, bool);
+/// The last flag says that the Grid API, or for GB its own sources, gave some.
+type Stored = (DateTime<Utc>, Vec<Value>, bool, bool);
+/// How far back values are kept, and can be asked for.
+const KEPT_DAYS: i64 = 7;
 /// Older flows and capacity are no longer shown as the latest ones.
 const SHOWN_HOURS: i64 = 12;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
@@ -316,10 +319,41 @@ struct Entry {
     /// When to read again; `None` has never been tried.
     due: Option<Instant>,
     failed: bool,
-    /// The values came from ENTSO-E itself, not through the Grid API.
+    /// Some values came from ENTSO-E itself.
     direct: bool,
+    /// Some values came from elsewhere: the Grid API, or GB's own sources.
+    other: bool,
+    /// The latest successful read by this process.
+    read_at: Option<DateTime<Utc>>,
 }
 impl Entry {
+    /// How far back the next read reaches: all that is kept on the first one,
+    /// which also fills what was missed while the server was stopped, and
+    /// after a pause longer than the usual window.
+    fn lookback(&self, group: Group, now: DateTime<Utc>) -> Duration {
+        let usual = Duration::hours(group.window().0);
+        match self.read_at {
+            Some(at) if now - at < usual => usual,
+            _ => Duration::days(KEPT_DAYS),
+        }
+    }
+    /// Newer values replace what they overlap; the rest is kept for a while.
+    fn keep(&mut self, new: Vec<Value>, direct: bool, now: DateTime<Utc>) {
+        let oldest = now - Duration::days(KEPT_DAYS) - Duration::hours(1);
+        let mut values = self.values.take().unwrap_or_default();
+        values.retain(|old| {
+            let before = new.partition_point(|v| v.start < old.end);
+            old.end > oldest && (before == 0 || new[before - 1].end <= old.start)
+        });
+        if values.is_empty() {
+            (self.direct, self.other) = (false, false);
+        }
+        self.direct |= direct && !new.is_empty();
+        self.other |= !direct && !new.is_empty();
+        values.extend(new);
+        values.sort_by_key(|v| v.start);
+        self.values = Some(values);
+    }
     fn status(&self) -> &'static str {
         match (&self.values, self.failed) {
             (Some(v), false) if v.is_empty() => "unavailable",
@@ -410,12 +444,17 @@ impl Europe {
                     let Some(spec) = self.specs.iter().find(|s| s.id == id) else {
                         continue;
                     };
-                    // Rows written before ENTSO-E was read have two fields.
-                    let stored = serde_json::from_slice::<Stored>(&payload).or_else(|_| {
-                        serde_json::from_slice::<(DateTime<Utc>, Vec<Value>)>(&payload)
-                            .map(|(at, values)| (at, values, false))
-                    });
-                    let Ok((read_at, values, direct)) = stored else {
+                    // Older rows have two or three fields.
+                    let stored = serde_json::from_slice::<Stored>(&payload)
+                        .or_else(|_| {
+                            serde_json::from_slice::<(DateTime<Utc>, Vec<Value>, bool)>(&payload)
+                                .map(|(at, values, direct)| (at, values, direct, !direct))
+                        })
+                        .or_else(|_| {
+                            serde_json::from_slice::<(DateTime<Utc>, Vec<Value>)>(&payload)
+                                .map(|(at, values)| (at, values, false, true))
+                        });
+                    let Ok((read_at, values, direct, other)) = stored else {
                         continue;
                     };
                     let age = (wall - read_at).to_std().unwrap_or_default();
@@ -424,6 +463,8 @@ impl Europe {
                         due: Some(now + spec.group.refresh().saturating_sub(age)),
                         failed: false,
                         direct,
+                        other,
+                        read_at: None,
                     };
                     entries.insert(id, entry);
                 }
@@ -451,7 +492,7 @@ impl Europe {
 
     /// Values and whether they came from ENTSO-E itself. The Grid API is the
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
-    async fn read(&self, spec: &Spec) -> Option<(Vec<Value>, bool)> {
+    async fn read(&self, spec: &Spec, back: Duration) -> Option<(Vec<Value>, bool)> {
         let now = Utc::now();
         if matches!(spec.provider, "neso" | "elexon" | "ecb") {
             allowed(rights_provider(spec.provider, false), spec.group.rights())?;
@@ -467,8 +508,8 @@ impl Europe {
             let value = |(start, end, value)| Value { start, end, value };
             return points.map(|p| (p.into_iter().map(value).collect(), false));
         }
-        let (back, ahead) = spec.group.window();
-        let (start, end) = (now - Duration::hours(back), now + Duration::hours(ahead));
+        let ahead = spec.group.window().1;
+        let (start, end) = (now - back, now + Duration::hours(ahead));
         let mut direct = None;
         if let Some(route) = spec.direct.as_ref().filter(|_| self.entsoe) {
             direct = self.read_entsoe(spec, route, start, end).await;
@@ -597,22 +638,32 @@ impl Europe {
                     let Some(spec) = this.specs.iter().find(|s| s.id == id) else {
                         return;
                     };
-                    let result = this.read(spec).await;
-                    let stored = result.as_ref().and_then(|(values, direct)| {
-                        serde_json::to_vec(&(Utc::now(), values, direct)).ok()
-                    });
-                    {
+                    let back = {
+                        let cache = this.cache.lock().await;
+                        let entry = cache.entries.get(&id);
+                        entry.map_or(Duration::days(KEPT_DAYS), |e| {
+                            e.lookback(spec.group, Utc::now())
+                        })
+                    };
+                    let result = this.read(spec, back).await;
+                    let stored = {
                         let mut cache = this.cache.lock().await;
                         let entry = cache.entries.entry(id.clone()).or_default();
                         entry.failed = result.is_none();
+                        let succeeded = result.is_some();
                         if let Some((values, direct)) = result {
-                            entry.values = Some(values);
-                            entry.direct = direct;
+                            let now = Utc::now();
+                            entry.keep(values, direct, now);
+                            entry.read_at = Some(now);
                             entry.due = Some(Instant::now() + spec.group.refresh());
                         } else {
                             entry.due = Some(Instant::now() + RETRY);
                         }
-                    }
+                        entry.read_at.filter(|_| succeeded).and_then(|at| {
+                            let stored = (at, &entry.values, entry.direct, entry.other);
+                            serde_json::to_vec(&stored).ok()
+                        })
+                    };
                     if let (Some(pool), Some(stored)) = (&this.database, stored)
                         && storage::save_series(pool, &id.entity, &id.name, stored)
                             .await
@@ -626,7 +677,7 @@ impl Europe {
         }
     }
 
-    async fn snapshot(self: &Arc<Self>, zone: Option<&str>) -> Snapshot {
+    async fn snapshot(self: &Arc<Self>, zone: Option<&str>, at: Option<DateTime<Utc>>) -> Snapshot {
         let mut cache = self.cache.lock().await;
         cache.viewed = Some(Instant::now());
         // All grants share one review period. After it, earlier values go too.
@@ -637,17 +688,37 @@ impl Europe {
             cache.collecting = true;
             tokio::spawn(self.clone().collect());
         }
-        self.view(&cache, zone, Utc::now())
+        self.view(&cache, zone, Utc::now(), at)
     }
 
-    fn view(&self, cache: &Cache, selected: Option<&str>, now: DateTime<Utc>) -> Snapshot {
+    /// The values now, or those that applied `at` an earlier time. An earlier
+    /// time shows only what covers it: a gap stays a gap.
+    fn view(
+        &self,
+        cache: &Cache,
+        selected: Option<&str>,
+        generated_at: DateTime<Utc>,
+        at_time: Option<DateTime<Utc>>,
+    ) -> Snapshot {
+        let now = at_time.unwrap_or(generated_at);
+        let past = at_time.is_some();
+        // The part of a price series around the shown time.
+        let around =
+            |v: &Value| now - Duration::hours(48) < v.start && v.start < now + Duration::hours(48);
         let entry = |entity: &str, name: String| {
             cache.entries.get(&SeriesId {
                 entity: entity.to_owned(),
                 name,
             })
         };
-        let direct = |e: Option<&Entry>| e.is_some_and(|e| e.direct);
+        let origins = |e: Option<&Entry>| {
+            let flags = e.map_or((false, false), |e| (e.direct, e.other));
+            // An entry without either flag counts as the Grid API's.
+            let other = flags.1 || !flags.0;
+            [flags.0.then_some(true), other.then_some(false)]
+                .into_iter()
+                .flatten()
+        };
         let values = |e: Option<&Entry>| e.and_then(|e| e.values.clone()).unwrap_or_default();
         let status = |e: Option<&Entry>| e.map_or("pending", Entry::status);
         let at = |values: &[Value], when: DateTime<Utc>| {
@@ -668,15 +739,16 @@ impl Europe {
                     .then(|| entry(&zone.entity, PRICE.into()));
                 let points = values(price.flatten());
                 if !points.is_empty() {
-                    let provider = rights_provider("entsoe", direct(price.flatten()));
-                    used.push((provider, "day-ahead-price"));
+                    for direct in origins(price.flatten()) {
+                        used.push((rights_provider("entsoe", direct), "day-ahead-price"));
+                    }
                 }
                 let current = points
                     .iter()
                     .find(|v| v.start <= now && now < v.end)
                     .copied();
                 if selected == Some(zone.id.as_str()) {
-                    series = points;
+                    series = points.into_iter().filter(around).collect();
                 }
                 // GB publishes no price to the source of the others.
                 let gb = (zone.id == "GB").then(|| British::read(cache, now));
@@ -689,7 +761,7 @@ impl Europe {
                     note = gb.note;
                     used.extend(gb.used);
                     if selected == Some("GB") {
-                        series = gb.series;
+                        series = gb.series.into_iter().filter(around).collect();
                     }
                 }
                 Some(ZoneView {
@@ -714,6 +786,7 @@ impl Europe {
                         .iter()
                         .rfind(|v| v.start <= now)
                         .filter(|v| now - v.start < Duration::hours(SHOWN_HOURS))
+                        .filter(|v| !past || now < v.end)
                         .map(|v| Flow {
                             at: v.start,
                             mw: v.value,
@@ -730,9 +803,10 @@ impl Europe {
                     (None, t) => (other, t),
                 };
                 if let Some(flow) = flow {
-                    let provider =
-                        rights_provider(flow.source.unwrap_or("entsoe"), direct(flow_entry));
-                    used.push((provider, "physical-flow"));
+                    let publisher = flow.source.unwrap_or("entsoe");
+                    for direct in origins(flow_entry) {
+                        used.push((rights_provider(publisher, direct), "physical-flow"));
+                    }
                 }
                 // Without a stated measure there is only what ENTSO-E has.
                 let measure = match &border.capacity {
@@ -745,7 +819,10 @@ impl Europe {
                         let values = values(e);
                         if !values.is_empty() {
                             let publisher = if kind == Kind::Ntc { "entsoe" } else { "jao" };
-                            used.push((rights_provider(publisher, direct(e)), "transfer-capacity"));
+                            for direct in origins(e) {
+                                let provider = rights_provider(publisher, direct);
+                                used.push((provider, "transfer-capacity"));
+                            }
                         }
                         values
                     };
@@ -802,7 +879,8 @@ impl Europe {
         let answered = |e: &&Entry| e.values.is_some() || e.failed;
         Snapshot {
             mode: "private-live-europe",
-            generated_at: now,
+            generated_at,
+            at: at_time,
             progress: Progress {
                 keyed: self.keyed,
                 read: cache.entries.values().filter(answered).count(),
@@ -876,7 +954,11 @@ impl British {
         };
         // A cached rate outlives a failing source, so its age counts here too.
         let fresh = |v: &Value| now - v.start < Duration::days(gb::RATE_DAYS);
-        let Some(rate) = values(gb::RATE).last().copied().filter(fresh) else {
+        // The rate of the shown time, or the earliest one kept after it; the
+        // note states its date.
+        let rates = values(gb::RATE);
+        let rate = rates.iter().rfind(|v| v.start <= now).or(rates.first());
+        let Some(rate) = rate.copied().filter(fresh) else {
             british.status = match state(gb::RATE) {
                 "pending" => "pending",
                 _ => "unavailable",
@@ -971,6 +1053,8 @@ struct SourceView {
 struct Snapshot {
     mode: &'static str,
     generated_at: DateTime<Utc>,
+    /// The earlier time that was asked for.
+    at: Option<DateTime<Utc>>,
     progress: Progress,
     zones: Vec<ZoneView>,
     borders: Vec<BorderView>,
@@ -983,6 +1067,7 @@ struct Snapshot {
 #[derive(Deserialize)]
 struct Selection {
     zone: Option<String>,
+    at: Option<DateTime<Utc>>,
 }
 
 async fn europe(
@@ -993,7 +1078,8 @@ async fn europe(
     if !loopback_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let snapshot = service.snapshot(selection.zone.as_deref()).await;
+    let zone = selection.zone.as_deref();
+    let snapshot = service.snapshot(zone, selection.at).await;
     ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
 }
 
@@ -1165,8 +1251,45 @@ mod tests {
                 ..Entry::default()
             },
         );
-        let view = europe.view(&cache, None, now);
+        let view = europe.view(&cache, None, now, None);
         assert!(view.borders.iter().all(|b| b.flow.is_none()));
+    }
+
+    #[test]
+    fn earlier_values_are_kept_and_shown_only_for_their_own_time() {
+        let now = Utc::now();
+        let hour = |back: i64, value| Value {
+            start: now - Duration::hours(back),
+            end: now - Duration::hours(back - 1),
+            value,
+        };
+        let mut entry = Entry::default();
+        assert_eq!(entry.lookback(Group::Flow, now), Duration::days(KEPT_DAYS));
+        let old = vec![hour(300, 1.0), hour(30, 2.0), hour(3, 3.0)];
+        entry.keep(old, false, now);
+        entry.keep(vec![hour(3, 4.0), hour(2, 5.0)], true, now);
+        let kept: Vec<f64> = entry.values.iter().flatten().map(|v| v.value).collect();
+        // Older than what is kept is dropped, the revised hour replaced.
+        assert_eq!(kept, [2.0, 4.0, 5.0]);
+        assert!(entry.direct && entry.other);
+        entry.read_at = Some(now);
+        assert_eq!(entry.lookback(Group::Flow, now), Duration::hours(36));
+
+        let europe = Europe::new(fake(Arc::default()), true);
+        let mut cache = Cache::default();
+        let id = SeriesId {
+            entity: "border:DE-LU~FR".into(),
+            name: FLOW.into(),
+        };
+        cache.entries.insert(id, entry);
+        let flow = |at| {
+            let view = europe.view(&cache, None, now, Some(at));
+            view.borders.iter().find_map(|b| b.flow.map(|f| f.mw))
+        };
+        assert_eq!(flow(now - Duration::minutes(150)), Some(4.0));
+        assert_eq!(flow(now - Duration::minutes(29 * 60 + 30)), Some(2.0));
+        // Nothing covers this hour, so nothing is shown.
+        assert_eq!(flow(now - Duration::hours(10)), None);
     }
 
     #[tokio::test]
@@ -1178,7 +1301,8 @@ mod tests {
             .with_cache(&path)
             .await;
         let spec = &first.specs[0];
-        let (values, _) = first.read(spec).await.unwrap();
+        let back = Duration::days(1);
+        let (values, _) = first.read(spec, back).await.unwrap();
         storage::save_series(
             first.database.as_ref().unwrap(),
             &spec.id.entity,
@@ -1274,7 +1398,7 @@ mod tests {
         });
         let service = Europe::new(fetch, true).with_entsoe();
         let spain = service.specs.iter().find(|s| s.id.entity == "ES").unwrap();
-        assert!(service.read(spain).await.is_none());
+        assert!(service.read(spain, Duration::days(1)).await.is_none());
     }
 
     #[tokio::test]
@@ -1288,7 +1412,10 @@ mod tests {
                 .find(|s| s.id.entity == zone && s.group == Group::Price)
         };
         assert!(price("CY").is_none());
-        let (values, direct) = service.read(price("FR").unwrap()).await.unwrap();
+        let (values, direct) = service
+            .read(price("FR").unwrap(), Duration::days(1))
+            .await
+            .unwrap();
         assert!(!direct);
         assert_eq!(values[0].value, 30.0);
     }
