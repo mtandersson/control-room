@@ -1,0 +1,240 @@
+// The private live view in a real browser, fed with invented answers: every
+// /api/v1/live/ request is answered here, so no source is ever contacted.
+// Also prints the time to the first useful map, with cold and warm cache.
+// Usage: node frontend/tests/live.browser.mjs http://127.0.0.1:9222 http://127.0.0.1:8080 [screenshot.png]
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+const debug = new URL(process.argv[2] ?? 'http://127.0.0.1:9222');
+const app = new URL(process.argv[3] ?? 'http://127.0.0.1:8080');
+for (const url of [debug, app]) assert.equal(url.hostname, '127.0.0.1');
+
+// Invented values, placed around the current time.
+const QUARTER = 900_000, HOUR = 4 * QUARTER;
+const quarter = Math.floor(Date.now() / QUARTER) * QUARTER;
+const iso = ms => new Date(ms).toISOString();
+const points = value => Array.from({ length: 192 }, (_, i) => quarter + (i - 96) * QUARTER)
+  .map(start => ({ start: iso(start), end: iso(start + QUARTER), value }));
+const series = (value, status = 'ok') => ({ status, fetched_at: iso(quarter), source: 'rebase-entsoe', points: points(value) });
+const pending = { status: 'pending', fetched_at: null, source: null, points: [] };
+const maximum = mw => ({ at: iso(quarter), a_to_b: mw, b_to_a: mw });
+const PRICES = { SE1: 11, SE2: 12, SE3: 43, SE4: 84 };
+const swedish = (a, b, mw, max) => ({ a, b, link: null, flow: mw === null ? null : { at: iso(quarter), mw }, flow_source: mw === null ? null : 'svk',
+  capacity_now: max ? maximum(max) : null, capacity_at_flow: max && mw !== null ? maximum(max) : null });
+const credit = (id, attribution) => ({ id, attribution, terms: 'https://example.invalid/terms', source: 'https://example.invalid/' });
+const sweden = {
+  refreshing: false, mode: 'private-live', generated_at: iso(quarter),
+  zones: Object.entries(PRICES).map(([id, value]) => ({ id, price: series(value), load: series(value * 100) })),
+  flow_status: 'ok', fingrid_status: null, energinet_status: 'ok', capacity_status: 'ok',
+  borders: [swedish('SE1', 'SE2', 2000, 4000), swedish('SE2', 'SE3', 5000, 6250), swedish('SE3', 'SE4', 3800, 4000), swedish('SE3', 'FI', 120, 1200)],
+  settlement: Object.keys(PRICES).map(id => ({ id, status: 'ok', days: [{ date: '2026-01-14', gwh: 61.5 }] })),
+  monthly_status: 'ok', monthly_use: { months: ['2025M11'], gwh: [[901], [902], [903], [904]] },
+  sources: [credit('svk', 'Invented grid operator')],
+};
+// What the server sends when some sources have not answered yet.
+const partial = { ...sweden, refreshing: true, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
+  zones: sweden.zones.map(z => ({ ...z, load: pending })),
+  settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })),
+  borders: sweden.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) };
+const place = (id, value) => ({ id, label: id, longitude: 0, latitude: 0, status: value === null ? 'none' : 'ok',
+  price: value === null ? null : { start: iso(quarter), end: iso(quarter + HOUR), value } });
+const europe = zone => ({
+  mode: 'private-live-europe', generated_at: iso(quarter), at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
+  zones: [place('DK_1', 95), place('DE_LU', 101), place('FI', 21), place('NO_1', 55), place('SE3', 999)],
+  borders: [{ a: 'DE_LU', b: 'DK_1', flow: { at: iso(quarter), mw: -1500 }, flow_status: 'ok', capacity_kind: 'core', capacity_now: maximum(2500), capacity_at_flow: maximum(2500) }],
+  series_zone: zone, series: points(PRICES[zone] ?? 101), sources: [credit('entsoe', 'Invented exchange')],
+});
+const production = zone => ({ zone, generation_status: 'ok', generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
+const frequency = { areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
+
+// Tests replace an entry to delay, fail or change that answer.
+const normal = {
+  '/api/v1/live/se/available': () => ({ status: 204 }),
+  '/api/v1/live/se': () => ({ body: sweden }),
+  '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
+  '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
+  '/api/v1/live/frequency': () => ({ body: frequency }),
+};
+let answers = { ...normal };
+const never = () => new Promise(() => {});
+
+const target = (await (await fetch(new URL('/json', debug))).json()).find(item => item.type === 'page');
+assert.ok(target);
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }); });
+let id = 0;
+const replies = new Map(), requests = [], foreign = [], exceptions = [], unanswered = [];
+ws.addEventListener('message', event => {
+  const message = JSON.parse(event.data);
+  if (message.id) { replies.get(message.id)?.(message); replies.delete(message.id); }
+  else if (message.method === 'Runtime.exceptionThrown') exceptions.push(message.params.exceptionDetails);
+  else if (message.method === 'Network.requestWillBeSent') {
+    const url = new URL(message.params.request.url);
+    if (/^(https?|wss?):$/.test(url.protocol) && url.origin !== app.origin) foreign.push(url.href);
+  } else if (message.method === 'Fetch.requestPaused') void answer(message.params);
+});
+async function answer({ requestId, request }) {
+  const url = new URL(request.url);
+  requests.push(url.pathname + url.search);
+  const respond = answers[url.pathname];
+  if (!respond) unanswered.push(url.pathname);
+  const { status = 200, body } = respond ? await respond(url.searchParams) : { status: 404 };
+  // The page may have moved on and dropped the request.
+  await call('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+    ...(body && { body: Buffer.from(JSON.stringify(body)).toString('base64') }) }).catch(() => {});
+}
+async function call(method, params = {}) {
+  const key = ++id;
+  const reply = await new Promise(resolve => { replies.set(key, resolve); ws.send(JSON.stringify({ id: key, method, params })); });
+  if (reply.error) throw new Error(`${method}: ${JSON.stringify(reply.error)}`);
+  return reply.result;
+}
+async function evaluate(expression) {
+  const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+  return result.result.value;
+}
+async function until(expression) {
+  for (let i = 0; i < 200; i++) {
+    if (await evaluate(expression).catch(() => false)) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Timed out: ${expression}\nPage: ${await evaluate('document.body.innerText.slice(0,1500)')}`);
+}
+const text = selector => evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent.replace(/\\s+/g,' ').trim() ?? null`);
+const click = (selector, label = '') => evaluate(`(()=>{const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.textContent.includes(${JSON.stringify(label)}));if(!e)throw Error('Nothing to click: '+${JSON.stringify(`${selector} ${label}`)});e.click();})()`);
+const priceOf = zone => text(`.zone-marker[data-zone=${zone}] span`);
+const shows = (zone, value) => until(`document.querySelector('.zone-marker[data-zone=${zone}] span')?.textContent===${JSON.stringify(String(value))}`);
+const query = name => evaluate(`new URLSearchParams(location.search).get(${JSON.stringify(name)})`);
+async function open(path = '/') {
+  requests.length = 0;
+  await call('Page.navigate', { url: new URL(path, app).href });
+  await until(`document.querySelector('main.live')!==null`);
+}
+const screen = (width, height, mobile = false) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+const theme = value => call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] });
+
+try {
+  await call('Page.enable'); await call('Runtime.enable'); await call('Network.enable');
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/live/*', requestStage: 'Request' }] });
+  // The first useful map: at least one price and one flow on it.
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((_,o)=>{
+    if([...document.querySelectorAll('.zone-marker span')].some(e=>/\\d/.test(e.textContent))&&document.querySelector('.flow-marker')){window.usefulAt=performance.now();o.disconnect();}
+  }).observe(document,{childList:true,subtree:true});` });
+  await screen(1440, 900); await theme('dark');
+
+  // Only reported, since the time depends on the machine.
+  const useful = async () => { await open(); await until('window.usefulAt>0'); return Math.round(await evaluate('window.usefulAt')); };
+  await call('Network.clearBrowserCache');
+  const cold = await useful(), warm = await useful();
+  console.log(`NOTE First useful map: ${cold} ms with cold and ${warm} ms with warm browser cache`);
+
+  // The map: Swedish readings win over the overview, which adds the rest.
+  await shows('SE_1', 11); await shows('SE4', 84); await shows('DE_LU', 101);
+  assert.equal(await priceOf('SE3'), '43');
+  assert.equal(await query('mode'), null, 'live is the default where it is offered');
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')!==null`);
+  assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE3-SE4]').getAttribute('aria-label')`), /3800 MW, 95 % of capacity$/);
+  assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE2-SE3]').getAttribute('aria-label')`), /5000 MW, 80 % of capacity$/);
+  assert.equal(await text('.flow-marker[data-border=SE3-SE4] b.full'), '95 %');
+  assert.equal(await text('.flow-marker[data-border=SE2-SE3] b.warn'), '80 %');
+  if (process.argv[4]) await writeFile(process.argv[4], Buffer.from((await call('Page.captureScreenshot')).data, 'base64'));
+
+  // Small flows are drawn on request.
+  assert.equal(await text('.flow-marker[data-border=SE3-FI]'), null);
+  await click('.flow-choice button', 'All flows');
+  await until(`document.querySelector('.flow-marker[data-border=SE3-FI]')?.textContent.includes('120')`);
+  await click('.flow-choice button', 'Largest flows');
+  await until(`document.querySelector('.flow-marker[data-border=SE3-FI]')===null`);
+
+  // A flow opens its card, a zone its panel, and Escape closes either.
+  await click('.flow-marker[data-border=SE3-SE4]');
+  await until(`document.querySelector('.link-card')?.textContent.includes('95 % of 4,000 MW')`);
+  assert.match(await text('.link-card'), /Flow-based max, Nordic/);
+  const escape = () => evaluate(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
+  await escape(); await until(`document.querySelector('.link-card')===null`);
+  await click('.zone-marker[data-zone=SE4]');
+  await until(`document.querySelector('.zone-panel')?.textContent.includes('Nuclear') && document.querySelector('.zone-panel svg')!==null`);
+  assert.equal(await query('zone'), 'SE4');
+  assert.match(await text('.zone-panel .now'), /^84 /);
+  assert.match(await text('.zone-panel .connections'), /from SE3\s*3,800\s*95 %/);
+  assert.ok(requests.includes('/api/v1/live/production?zone=SE4'));
+  await escape(); await until(`document.querySelector('.zone-panel')===null`);
+  assert.equal(await query('zone'), null);
+  await evaluate('history.back()');
+  await until(`document.querySelector('.zone-panel h2')?.textContent.includes('SE4')`);
+
+  // A link to a zone abroad opens it, with prices from the overview.
+  await open('/?zone=DE_LU');
+  await until(`document.querySelector('.zone-panel .now')?.textContent.startsWith('101') && document.querySelector('.zone-panel svg')!==null`);
+  assert.ok(requests.includes('/api/v1/live/europe?zone=DE_LU'));
+  assert.match(await text('.zone-panel .connections'), /from DK1\s*1,500\s*60 %/);
+
+  // The other views, reached by button and by address.
+  await click('nav button', 'Areas'); await until(`document.querySelector('.inspector')!==null`);
+  assert.equal(await query('view'), 'area');
+  await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
+  assert.equal(await query('zone'), 'SE2');
+  assert.match(await text('.inspector'), /SE2 → SE3\s*5,000\s*80 %/);
+  await click('nav button', 'Links');
+  await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*95 %/s.test(r.textContent))`);
+  await open('/?view=history');
+  await until(`/2026-01-14/.test(document.body.textContent) && /2025-11/.test(document.body.textContent)`);
+  await open('/?view=sources');
+  await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
+  await click('button', 'Open the synthetic demo');
+  await until(`document.querySelector('.live-return')!==null`);
+  assert.equal(await query('mode'), 'demo');
+
+  // A first answer without every source is shown, then completed.
+  let reads = 0;
+  answers = { ...normal, '/api/v1/live/se': () => ({ body: reads++ ? sweden : partial }) };
+  await open();
+  await until(`document.querySelector('.legend')?.textContent.includes('Refreshing sources') && document.querySelector('.zone-marker[data-zone=SE4] span')?.textContent==='84'`);
+  assert.equal(await text('.flow-marker[data-border=SE3-SE4] b'), null, 'no share before the capacity is read');
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4] b')?.textContent==='95 %' && !document.querySelector('.legend').textContent.includes('Refreshing')`);
+  assert.equal(reads, 2);
+
+  // Neither half of the map waits for the other, nor for power data.
+  answers = { ...normal, '/api/v1/live/europe': never, '/api/v1/live/frequency': never };
+  await open(); await shows('SE4', 84);
+  assert.equal(await priceOf('DE_LU'), null);
+  answers = { ...normal, '/api/v1/live/se': never };
+  await open(); await shows('DE_LU', 101);
+
+  // Failures are stated and nothing is made up.
+  answers = { ...normal, '/api/v1/live/se': () => ({ status: 500 }) };
+  await open(); await shows('DE_LU', 101);
+  await until(`document.querySelector('[role=alert]')!==null`);
+  assert.equal(await priceOf('SE_1'), null);
+  answers = { ...normal, '/api/v1/live/europe': () => ({ status: 500 }) };
+  await open(); await shows('SE4', 84);
+  await until(`document.querySelector('.legend .error')?.textContent.includes('Europe data')`);
+  answers = { ...normal, '/api/v1/live/se': () => ({ body: { ...sweden, mode: 'synthetic' } }) };
+  await open(); await until(`document.querySelector('[role=alert]')?.textContent.includes('Unexpected mode')`);
+  answers = { ...normal };
+
+  // Follows the system theme without a reload.
+  await open(); await shows('SE4', 84);
+  const background = () => evaluate(`getComputedStyle(document.querySelector('.legend')).backgroundColor`);
+  const dark = await background();
+  await theme('light');
+  await until(`getComputedStyle(document.querySelector('.legend')).backgroundColor!==${JSON.stringify(dark)}`);
+
+  await screen(390, 844, true);
+  for (const path of ['/', '/?zone=SE4', '/?view=area', '/?view=links', '/?view=history']) {
+    await open(path); await until(`document.querySelector('.zone-marker, .live-table')!==null`);
+    assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'), false, `${path} fits a phone`);
+  }
+
+  // Where the server does not offer it, the live view is neither shown nor read.
+  answers = { '/api/v1/live/se/available': () => ({ status: 404 }) };
+  requests.length = 0;
+  await call('Page.navigate', { url: app.href });
+  await until(`document.querySelector('.price-table')!==null`);
+  assert.equal(await evaluate(`document.querySelector('main.live, .live-return')`), null);
+  assert.deepEqual(requests, ['/api/v1/live/se/available']);
+
+  assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
+  console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, no external requests.');
+} finally { ws.close(); }
