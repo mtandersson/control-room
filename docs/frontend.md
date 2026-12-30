@@ -26,7 +26,7 @@ Svelte + TypeScript + Vite, MapLibre GL JS for a real geographic map, modular Ap
 ```
 
 - Graphite sea, quiet land/coast details, deliberate blue-to-amber price ramp with explicit negative/zero and a distinct missing hatch. High contrast, color not sole encoding, diverging scales where appropriate. Preserve typography and spacing; restrained motion, polished transitions and clear focus.
-- Each canonical observed border gets a compact schematic arrow exporter→importer, width proportional to absolute MW on a fixed scale across replay, label/value at readable zoom or on hover/focus. A cached geometric anchor uses the pinned polygon outline: a shared seam with opposite interior-side probes; simplified intersecting outlines with the same probes; or the midpoint of the closest edge pair for separated polygons. It is not a cable route, infrastructure point or inferred topology. Reproject a constant-size screen glyph after each settled camera/layout change; zero is a dot, unavailable a dashed glyph without arrowhead, and parallel named measurements have stable separate display lanes. If approximate geometry is ambiguous, keep the exact row/table available rather than inventing an anchor. Physical and scheduled overlays independent, not combined.
+- Each canonical observed border gets a compact schematic arrow exporter→importer, width proportional to absolute MW on a fixed scale across replay, label/value at readable zoom or on hover/focus. A cached geometric anchor uses the pinned polygon outline: a shared seam with opposite interior-side probes; simplified intersecting outlines with the same probes; or the midpoint of the closest edge pair for separated polygons. It is not a cable route, infrastructure point or inferred topology. Reproject a constant-size screen glyph after each settled camera/layout change; zero is a dot, unavailable a dashed glyph without arrowhead. If approximate geometry is ambiguous, keep the exact row/table available rather than inventing an anchor. Physical and scheduled overlays independent, not combined.
 - Click zone/border to show selected delivery period, current auction price, current/historical flow, import/export breakdown, stepped price curve; include source, publication/measurement time, freshness, native resolution, currency and units. Use time-aware chart axes with native intervals and gaps. Future published auction points and unpublished values distinct; no linear interpolation through missing prices. Show Now indicator, local CET/CEST or zone time, UTC share links, offsets on repeated DST hours.
 - Timeline moving away from live pauses live state. Offer Back to latest and a dated historical selection; separate as-revised from as-known-at-the-time views. Source-specific timestamps remain visible, not fictitious synchronized values. Preserve selection and reject stale network responses when users change it quickly.
 - On small screens collapse inspector under map and retain an equivalent keyboard-friendly sortable text table. Controls and values selectable; keyboard, touch, reduced-motion and WebGL-disabled fallback tested. Use native HTML for labels/tooltips/table fallback. Show no-data and zero accurately, not just color.
@@ -52,10 +52,7 @@ or WebGL is unavailable. The synthetic flow inspector shows one signed physical
 pair in MW, its step chart and selectable readings. Zone-price selection returns
 to the EUR/MWh chart; changing the metric never reuses a chart of the other
 unit. Copy view link preserves the exact selected synthetic pair and UTC
-interval. In separate persisted views, selecting a map path or table row uses
-the exact authorized physical series in the current provider/product group;
-parallel individually measured links retain their identities. No scheduled
-exchanges or aggregate named-link totals are synthesized.
+interval.
 
 The local browser acceptance script `frontend/tests/dashboard-acceptance.browser.mjs`
 checks 1440/390 layouts, reduced motion, actual keyboard and clipboard selection,
@@ -63,5 +60,4 @@ flow marker and line clicks, signed-MW chart/replay, and a delayed older snapsho
 that resolves after the newer selection. Run against an isolated loopback demo
 and a fresh Chromium debug profile; repeat with `--no-webgl` to deterministically
 deny the WebGL contexts before application initialization and verify the full
-text table and keyboard flow inspector still work. The native invented history
-browser fixture separately checks named products and parallel-link identities.
+text table and keyboard flow inspector still work.

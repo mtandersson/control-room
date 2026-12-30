@@ -16,20 +16,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod confidential;
-mod neso;
-mod physical_flows;
 pub(crate) mod private_live;
-mod scope;
 pub use confidential::{Confidential, RuntimeSecretError};
-pub use neso::{
-    NESO_RIGHTS_VERSION, neso_named_link_collect_registry, neso_named_link_ingest_registry,
-    neso_named_link_read_registry,
-};
-pub use physical_flows::{
-    PHYSICAL_FLOW_RIGHTS_VERSION, physical_flow_ingest_registry, physical_flow_public_registry,
-};
 pub use private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, private_live_registry};
-pub use scope::series_scope;
 
 /// IDs from the trusted adapter or stored series. No wildcards or fallbacks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,30 +127,13 @@ pub struct Unavailable;
 #[derive(Default, Clone, Copy)]
 pub struct Registry<'a> {
     entries: &'a [ReviewedGrant],
-    additional_entries: &'a [ReviewedGrant],
 }
 
 impl<'a> Registry<'a> {
     /// Accept only server-reviewed policies; never turn untrusted feed metadata or
     /// environment flags into a `ReviewedGrant`. The baseline contains no real grants.
     pub fn new(entries: &'a [ReviewedGrant]) -> Self {
-        Self {
-            entries,
-            additional_entries: &[],
-        }
-    }
-
-    /// Combine two server-owned exact policy catalogs without broadening
-    /// any entry, allocating, or treating duplicate policy keys as unioned
-    /// permissions. Intentionally only a single pair; no nested composition.
-    pub(crate) fn pair(self, other: Self) -> Result<Self, Unavailable> {
-        if !self.additional_entries.is_empty() || !other.additional_entries.is_empty() {
-            return Err(Unavailable);
-        }
-        Ok(Self {
-            entries: self.entries,
-            additional_entries: other.entries,
-        })
+        Self { entries }
     }
 
     /// Evaluate against **current** wall time, never historical delivery/as-of time.
@@ -199,7 +171,6 @@ impl<'a> Registry<'a> {
         let mut applicable = self
             .entries
             .iter()
-            .chain(self.additional_entries.iter())
             .filter(|e| e.key == key && viewer.qualifies(e.audience));
         let restricted = applicable
             .clone()

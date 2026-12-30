@@ -139,26 +139,18 @@ runs on, is a separate decision.
 | Libraries in the executable and web bundle | The image build collects their licences, fails if one is missing and serves them at `/third-party-licenses.txt`. An executable built outside the image does not have the file |
 | Zone boundaries | CC BY 4.0, Electricity Spot and Natural Earth. Credited on the map and in the [notice](../frontend/src/dashboard/assets/NOTICE.md), which is part of the served file |
 | Optional basemap | OpenStreetMap data under ODbL. Not part of the image; the map shows the credit when it is used. The online variant (OpenFreeMap) also sends each visitor's IP address and map position to OpenFreeMap, see [local basemap](local-basemap.md) |
-| Debian packages in the image | Their copyright files are in the image. Whether publishing the image also requires offering source code for them is still open, see [release verification](release-verification.md) |
+| Debian packages in the image | Their copyright files are in the image. Whether publishing the image also requires offering source code for them is still open |
 
 ## When the reviews expire
 
 After its date a review counts as expired and its sources show as unavailable.
 
-All three registries were renewed on 30 December 2026 and expire on
-**30 December 2027**, 00:00 UTC:
-
-| Registry | Used by |
-| --- | --- |
-| `src/rights/private_live.rs` | Private live view |
-| `src/rights/neso.rs` | NESO import and history |
-| `src/rights/physical_flows.rs` | Svenska kraftnät and Energinet import and history |
+The register, `src/rights/private_live.rs`, was renewed on 30 December 2026 and
+expires on **30 December 2027**, 00:00 UTC.
 
 A year is a choice made here, not a date set by any source. Terms can change
 before then. To renew, read the terms linked on this page again, update it, and
-move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in the three files. Leave the
-`*_RIGHTS_VERSION` names as they are: they are stored with each observation, and
-a new name would make unchanged values look revised.
+move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in that file.
 
 Four sources rest on narrower ground than the others in private use:
 

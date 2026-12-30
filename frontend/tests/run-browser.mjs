@@ -1,6 +1,5 @@
 // Run every standalone browser test against the built server, each with its own
-// servers and a disposable Chromium profile. history.browser.mjs is run by
-// `cargo test --test history_browser`, which seeds its own database.
+// servers and a disposable Chromium profile.
 // Usage: node frontend/tests/run-browser.mjs [name ...]
 // Needs `npm run build` and `cargo build` first. CHROMIUM_BIN picks the browser;
 // BROWSER_NO_SANDBOX=1 is for isolated CI runners and sandboxes only.

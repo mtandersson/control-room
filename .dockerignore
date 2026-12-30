@@ -20,8 +20,6 @@ frontend/**
 !frontend/src/**
 !src/
 !src/**
-!migrations/
-!migrations/**
 
 # A source directory is not a safe place for local data or credentials either.
 # These recursive exclusions must come after the allowlist above.

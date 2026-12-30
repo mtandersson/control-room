@@ -4,15 +4,14 @@ export const isZoneId = (value: string | null): value is ZoneId => ZONE_IDS.some
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
 export type Zone = { id: string; label: string; longitude: number; latitude: number; demo_price_available?: boolean; price: Reading };
 export type Capacity = { mw: number; kind: 'nordic'|'core'|'ntc'|'offered'; share: number };
-export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity; label?:string; canonicalA?:string; canonicalB?:string; parallelLane?:number };
+export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity; canonicalA?:string; canonicalB?:string };
 export type Snapshot = { mode: 'demo'; at: string; zones: Zone[]; borders: Border[] };
 export type MapSnapshot = {zones:(Omit<Zone,'price'>&{price?:Reading})[];borders:Border[]};
 export type Series = { mode: 'demo'; series_id: string; points: Reading[] };
 export const QUARTER = 15 * 60 * 1000;
 export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
 const nordicZone = 'Europe/Stockholm';
-// Persisted physical flow is stored in integer thousandths of MW. Never
-// round a nonzero native observation to the zero-flow label.
+// Three decimals, so that a small flow is not rounded to the zero-flow label.
 // Zero has no sign, also when it is reported as -0 or rounds to it.
 const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 3, signDisplay: 'negative' });
 const days = new Intl.DateTimeFormat('en-GB', {timeZone: nordicZone, dateStyle:'medium'});

@@ -96,7 +96,7 @@
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
   function zoneOffset(id:string):[number,number] { return [id==='DK2'?-17:id==='SE4'?17:0,0]; }
-  function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12||!!data?.borders.some(border=>border.label!==undefined); }
+  function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12; }
   // Text and arrows grow by `display` on a large screen, and so does the zoom
   // at which the smaller flows find room.
   const allFlowsZoom=()=>4.6+Math.log2(display);
@@ -115,10 +115,10 @@
     const path=kind==='zero'?[at(center),at(center)]:points.map(at);
     return {midpoint,bearing:Math.atan2(to[1]-from[1],to[0]-from[0])*180/Math.PI,pixel:center,path,head:at(kind==='zero'?center:to),kind,placement:'file' as 'file'|'boundary'|'gap'};
   }
-  function projectedLink(currentMap:GLMap,a:MapSnapshot['zones'][number],b:MapSnapshot['zones'][number],value:number|null,lane=0) {
+  function projectedLink(currentMap:GLMap,a:MapSnapshot['zones'][number],b:MapSnapshot['zones'][number],value:number|null) {
     if(live){const placed=placedLink(currentMap,a.id,b.id,value);if(placed)return placed;}
     const anchor=getPairAnchor(a.id,b.id);if(!anchor)return null;
-    const glyph=screenGlyph(anchor,p=>{const q=currentMap.project(p);return [q.x,q.y];},value,lane);if(!glyph)return null;
+    const glyph=screenGlyph(anchor,p=>{const q=currentMap.project(p);return [q.x,q.y];},value);if(!glyph)return null;
     const midpoint=currentMap.unproject(glyph.center);
     // Zero is a dot, not even a short line. A degenerate screen segment is
     // used only for label collision avoidance around the dot.
@@ -142,20 +142,17 @@
   }
   function createFlowMarker(currentMap:GLMap,border:Border,link:ProjectedLink,activeSeries:string|undefined,focused:string|null,shift:Coordinate=[0,0]) {
     const reading=border.flow.value;
-    const wrapper=document.createElement(onSelectBorder?'button':'div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;wrapper.dataset.placement=link.placement;if(border.label!==undefined){wrapper.dataset.link=border.label;wrapper.dataset.lane=String(border.parallelLane??0);}
-    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',live?`${direction(border)}${reading===null?'':`, ${Math.round(Math.abs(reading))} MW`}${border.capacity?`, ${border.capacity.share} % of capacity`:''}`:`Inspect ${border.label??`${border.a} ↔ ${border.b}`} physical flow`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
+    const wrapper=document.createElement(onSelectBorder?'button':'div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;wrapper.dataset.placement=link.placement;
+    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',live?`${direction(border)}${reading===null?'':`, ${Math.round(Math.abs(reading))} MW`}${border.capacity?`, ${border.capacity.share} % of capacity`:''}`:`Inspect ${border.a} ↔ ${border.b} physical flow`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
     const label=document.createElement('span');label.className='flow-label';
     const value=reading===null?'No data':`${formatValue(Math.abs(reading))} MW`;
-    if(border.label!==undefined){
-      label.classList.add('named-flow-label');const name=document.createElement('strong');name.textContent=border.label;
-      const amount=document.createElement('span');amount.className='flow-value';amount.textContent=value;label.append(name,amount);
-    }else if(live){
+    if(live){
       // The figure sits on the line: MW, and under it the share of capacity.
       label.classList.add('on-line');label.textContent=reading===null?'–':Math.round(Math.abs(reading)).toLocaleString('en-GB');
       const level=loadLevel(border.capacity?.share);
       if(border.capacity&&level!=='normal'){const share=document.createElement('b');share.textContent=`${border.capacity.share} %`;share.className=level;label.append(share);}
     }else label.textContent=value;
-    wrapper.title=`${border.label??`${border.a} ↔ ${border.b}`} · ${direction(border)}${border.capacity?` · ${border.capacity.share}% of ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})`:''} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
+    wrapper.title=`${border.a} ↔ ${border.b} · ${direction(border)}${border.capacity?` · ${border.capacity.share}% of ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})`:''} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
     markers.push(new maplibregl.Marker({element:wrapper,anchor:live?'center':'top',offset:live?shift:[shift[0],24+shift[1]]}).setLngLat(link.midpoint).addTo(currentMap));
     if(focused===border.id)wrapper.focus({preventScroll:true});
   }
@@ -190,7 +187,7 @@
       const byId=new Map((view.data?.zones??[]).map(zone=>[zone.id,zone]));
       for(const border of view.data?.borders??[]) {
         const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
-        const link=projectedLink(currentMap,a,b,border.flow.value,border.parallelLane);if(!link)continue;
+        const link=projectedLink(currentMap,a,b,border.flow.value);if(!link)continue;
         const path=link.path.map(point=>currentMap.project(point));
         for(let i=1;i<path.length;i++)segments.push({ax:path[i-1].x,ay:path[i-1].y,bx:path[i].x,by:path[i].y});
       }
@@ -227,11 +224,10 @@
     }
   }
   function flowLabelCandidate(border:Border,link:ProjectedLink,selectedPair:boolean):LabelCandidate {
-    const named=border.label!==undefined;
     if(live)return {id:border.id,x:link.pixel[0],y:link.pixel[1],width:30*display,height:(loadLevel(border.capacity?.share)!=='normal'?24:13)*display,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
-    return {id:border.id,x:link.pixel[0],y:link.pixel[1]+(named?39:33),
-      width:named?Math.min(144,Math.max(100,border.label!.length*6+14)):80,
-      height:named?32:20,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
+    return {id:border.id,x:link.pixel[0],y:link.pixel[1]+33,
+      width:80,
+      height:20,priority:(selectedPair?1e6:0)+Math.abs(border.flow.value??0)};
   }
   // A live flow figure that would land on a zone tag or another figure moves to
   // a free spot beside its arrow before it is given up.
@@ -257,7 +253,7 @@
     const adjacentGlyphs=new Map<string,LabelCandidate[]>();
     if(withFlow)for(const border of data?.borders??[]) {
       const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b||tooSmall(currentMap,border))continue;
-      const link=projectedLink(currentMap,a,b,border.flow.value,border.parallelLane);if(!link)continue;
+      const link=projectedLink(currentMap,a,b,border.flow.value);if(!link)continue;
       projected.set(border.id,link);
       const points=link.path.map(p=>currentMap.project(p));
       const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
@@ -285,7 +281,7 @@
       zoneCandidates.push(candidate);
     }
     const count=Math.max(3,Math.floor(width*height/22000));
-    // The actively selected named measurement is the primary reading, not
+    // The actively selected flow is the primary reading, not
     // just a border between two zone tags. Reserve its label before nearby
     // context/zone tags (the selected zone polygon remains highlighted).
     let reserved:LabelCandidate[]=[];
@@ -328,7 +324,7 @@
     const arrows:FeatureCollection<GeoPoint>={type:'FeatureCollection',features:[]};
     if(withFlow)for(const border of data?.borders??[]) {
       const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b||tooSmall(currentMap,border))continue;
-      const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading,border.parallelLane);if(!link)continue;
+      const reading=border.flow.value,link=projectedLink(currentMap,a,b,reading);if(!link)continue;
       const selectedPair=activeSeries!==undefined?border.id===activeSeries:border.a===active||border.b===active;
       const opacity=dense&&!selectedPair&&!live?0.53:1;
       const level=loadLevel(border.capacity?.share);
@@ -516,8 +512,6 @@
   :global(.flow-marker) { pointer-events:none; display:grid; justify-items:center; gap:0; color:#b3fff2; }
   :global(.selectable-flow) { pointer-events:auto; background:transparent!important; border:0!important; padding:0; cursor:pointer; border-radius:4px; }
   :global(.selectable-flow[aria-pressed=true] .flow-label) { outline:2px solid #f3e1a3; }
-  :global(.named-flow-label) {display:grid;justify-items:center;max-width:144px;white-space:nowrap;}
-  :global(.named-flow-label strong) {font-size:10px;font-weight:650;overflow:hidden;text-overflow:ellipsis;max-width:134px;}
   :global(.zone-marker.live-marker) { display:grid; justify-items:center; gap:0; padding:0 3px; min-width:0; min-height:0; background:transparent; border:0; box-shadow:none; color:var(--map-ink,#fff); line-height:1.05; text-shadow:var(--map-halo); }
   :global(.zone-marker.live-marker:hover) { background:transparent; }
   :global(.zone-marker.live-marker strong) { font-size:calc(10px * var(--s,1)); font-weight:700; letter-spacing:.04em; }
