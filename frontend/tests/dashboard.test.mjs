@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue, formatDay, formatInstant, formatClockRange, period, chartTick } from '../src/dashboard/model.ts';
+import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue, formatDay, formatInstant, formatClockRange, period, chartTick, withGaps } from '../src/dashboard/model.ts';
 
 const reading = (value, start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z') => ({value,start,end,unit:'EUR/MWh',quality:value===null?'missing':'synthetic',source:'synthetic'});
 test('canonical directions, zero vs missing and price palette', () => {
@@ -21,6 +21,21 @@ test('prices preserve negative readings, nulls and discontinuities', () => {
   assert.equal(points[0][1],-5);
   assert.ok(points.some(p=>p[0]===Date.parse('2026-01-15T12:15:00Z')&&p[1]===null),'gap is not interpolated');
   assert.equal(points.at(-1)[1],null);
+});
+test('zero prices have no sign and small negative ones keep theirs', () => {
+  assert.equal(formatValue(-0),'0');
+  assert.equal(formatValue(Math.round(-0.4)),'0');
+  assert.equal(formatValue(-0.01),'-0.01');
+});
+test('the price table states missing intervals and tells the repeated hour apart', () => {
+  // The clock goes back on 25 October 2026: 02:00-03:00 occurs twice.
+  const first=reading(-1,'2026-10-25T00:00:00Z','2026-10-25T01:00:00Z'), second=reading(2,'2026-10-25T01:00:00Z','2026-10-25T02:00:00Z');
+  const rows=withGaps([second,first],'2026-10-24T22:00:00Z','2026-10-25T23:00:00Z');
+  assert.deepEqual(rows.map(r=>[r.start,r.value]),[['2026-10-24T22:00:00.000Z',null],[first.start,-1],[second.start,2],['2026-10-25T02:00:00.000Z',null]]);
+  assert.equal(rows.at(-1).end,'2026-10-25T23:00:00.000Z');
+  assert.match(period(first),/02:00 GMT\+2/);
+  assert.match(period(second),/02:00 GMT\+1/);
+  assert.deepEqual(withGaps([first],first.start,first.end),[first]);
 });
 test('Swedish local midnight handles both DST transitions and 96-slot days', () => {
   for(const [date,slots] of [['2026-03-29T12:00Z',92],['2026-10-25T12:00Z',100],['2026-01-15T12:00Z',96]]) {

@@ -2,6 +2,8 @@
   import { onMount, untrack } from 'svelte';
   import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
+  import PriceTable from './PriceTable.svelte';
+  import DayPrices from './DayPrices.svelte';
   import { capacityOf, gridArea, loadLevel, priceScale, shortZone } from './price-scale';
   import { DARK, watchTheme } from './theme';
   import ProductionBars from './ProductionBars.svelte';
@@ -12,7 +14,7 @@
   import EuropeFlows from './EuropeFlows.svelte';
   import { capacityName, withEurope, zoneConnections } from './europe-model';
   import type { EuropeSnapshot } from './europe-model';
-  import { dayStart, direction, formatInstant, formatValue, getJson } from './model';
+  import { direction, formatInstant, formatValue, getJson } from './model';
   import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
   import type { LiveSeries, LiveSnapshot, ZoneAnchor } from './live-model';
   import './dashboard.css';
@@ -39,7 +41,7 @@
   let abroad = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
   let abroadBorders = $derived(abroad && europe ? zoneConnections(europe, mapData, abroad.id) : []);
   // Never chart the previous zone's prices while the next ones are on the way.
-  let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: abroad?.source ?? 'entsoe', quality: 'reported' })));
+  let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: europe?.series_source ?? 'entsoe', quality: 'reported' })));
   let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
   let panel = $state(false);
@@ -156,8 +158,7 @@
     series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
   let allReadings = $derived(abroad ? abroadSeries : selected ? readings(selected.price, 'EUR/MWh') : []);
   let dayReadings = $derived(when === null ? allReadings
-    : (current?.series_zone === geometryZone(zone) ? current.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: 'entsoe', quality: 'reported' })));
-  let priceReadings = $derived(dayReadings.filter(r => Date.parse(r.start) >= dayStart(shownTime) && Date.parse(r.start) < dayStart(shownTime, 1)));
+    : (current?.series_zone === geometryZone(zone) ? current.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: current?.series_source ?? 'entsoe', quality: 'reported' })));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
   onMount(() => {
@@ -273,10 +274,7 @@
           <aside class="zone-panel" aria-label={`${zoneLabel} details`}>
             <div class="panel-head"><h2>{zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={closePanel}>×</button></div>
             <p class="now">{zonePrice === null ? '—' : formatValue(Math.round(zonePrice))} <span>€/MWh {when === null ? 'now' : 'then'}</span></p>
-            {#if priceReadings.length}
-              <h3>{when === null ? 'Price today' : 'Price that day'} <span>same colours as the map</span></h3>
-              <PriceChart readings={priceReadings} from={priceReadings[0].start} to={priceReadings.at(-1)!.end} reference={new Date(shownTime).toISOString()} referenceLabel={when === null ? 'Now' : 'Shown'} colorFor={scale.color} ink={theme} height={150}/>
-            {:else}<p class="notice">{when === null ? 'No prices for today for this zone yet.' : loading ? 'Loading…' : 'No prices kept for this day.'}</p>{/if}
+            <DayPrices readings={dayReadings} at={shownTime} past={when !== null} {loading} colorFor={scale.color} ink={theme} {provider}/>
             <h3>{when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
             <ul class="connections">{#each zoneFlows as b (b.id)}
               <li><span>{b.flow.value === 0 ? 'with' : sendsFrom(b) === geometryZone(zone) ? 'to' : 'from'} <strong>{shortZone(b.a === geometryZone(zone) ? b.b : b.a)}</strong></span><strong class="mw">{rounded(Math.abs(b.flow.value!))}</strong>
@@ -323,6 +321,7 @@
         <p class="chart-scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
         {#if abroadSeries.length}
           <PriceChart readings={abroadSeries} from={abroadSeries[0].start} to={abroadSeries.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme}/>
+          <PriceTable readings={abroadSeries} from={abroadSeries[0].start} to={abroadSeries.at(-1)!.end} {provider}/>
         {/if}
         <h3>Physical flows · MW</h3>
         {#each abroadBorders as b (b.a + b.b)}
@@ -342,6 +341,7 @@
         <p class="chart-scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
         {#if selected?.price.points.length}
           <PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme}/>
+          <PriceTable readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} {provider}/>
         {/if}
         {#if selected && latest(selected.load)}
           <p class="notice">Consumption · {rounded(latest(selected.load)?.value)} MW · {formatInstant(latest(selected.load)!.start)} {note(selected.load.status)}</p>
