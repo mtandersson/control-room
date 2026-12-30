@@ -370,6 +370,7 @@
     currentMap.setPaintProperty('sea','background-color',theme.sea);
     currentMap.setPaintProperty('zones-fill','fill-color',['coalesce',['feature-state','color'],theme.noPrice]);
     currentMap.setPaintProperty('zones-outline','line-color',['case',['boolean',['feature-state','selected'],false],theme.selected,theme.edge]);
+    currentMap.setPaintProperty('zones-outline','line-width',['case',['boolean',['feature-state','selected'],false],2.8,theme.dark?1.3:0.8]);
     currentMap.setPaintProperty('flows-outline','line-color',theme.casing);
     currentMap.setPaintProperty('flows-outline','line-width',['+',['get','width'],3]);
     installArrowImage(currentMap);

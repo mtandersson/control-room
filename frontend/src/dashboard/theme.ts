@@ -8,7 +8,7 @@ export type Theme = {
   mix: Record<'nuclear'|'hydro'|'burned'|'wind'|'solar'|'other', string>;
 };
 export const DARK: Theme = {
-  dark: true, sea: '#0a1826', noPrice: '#243342', edge: '#51697c', selected: '#e4edf4',
+  dark: true, sea: '#0a1826', noPrice: '#243342', edge: '#a3bccd', selected: '#e4edf4',
   prices: ['#1f4e73', '#2e6a90', '#4d8299', '#7d7350', '#9c6232', '#943a2a'],
   arrow: '#dcefff', warn: '#ffb347', full: '#ff6464', casing: '#08121d',
   missing: '#91a5b7', axis: '#a9bfcd', grid: '#263a48', ink: '#e4edf4',
