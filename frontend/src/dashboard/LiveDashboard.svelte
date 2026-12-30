@@ -4,6 +4,7 @@
   import PriceChart from './PriceChart.svelte';
   import PriceTable from './PriceTable.svelte';
   import DayPrices from './DayPrices.svelte';
+  import TrendView from './TrendView.svelte';
   import { capacityOf, gridArea, loadLevel, priceScale, shortZone } from './price-scale';
   import { DARK, watchTheme } from './theme';
   import ProductionBars from './ProductionBars.svelte';
@@ -448,6 +449,7 @@
     {#if europe}<EuropeFlows snapshot={europe} zone={geometryZone(zone)} label={zoneLabel}/>{/if}
     {/if}
   {:else if view === 'history'}
+    <TrendView zone={geometryZone(zone)} {anchors} {theme} onSelect={selectZone}/>
     <MixView zone={geometryZone(zone)} {anchors} {theme} onSelect={selectZone}/>
     {#if snapshot?.monthly_status === 'pending'}<p class="notice">Monthly consumption: {note('pending')}</p>{/if}
     {#if !snapshot}
