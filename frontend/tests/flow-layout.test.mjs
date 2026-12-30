@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { arrowLayout, atLeast, halfway } from '../src/dashboard/flow-layout.ts';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
-const { borders } = JSON.parse(read('../src/dashboard/assets/flow-arrows.json'));
+const { zones: tags, borders } = JSON.parse(read('../src/dashboard/assets/flow-arrows.json'));
 const geometry = { SE1: 'SE_1', SE2: 'SE_2', NO1: 'NO_1', NO3: 'NO_3', NO4: 'NO_4', DK1: 'DK_1', DE: 'DE_LU' };
 const pair = (a, b) => [geometry[a] ?? a, geometry[b] ?? b].sort().join('|');
 const swedish = [...read('../../src/live/parse.rs').split('BORDERS: [')[1].split("];")[0].matchAll(/\("(\w+)", "(\w+)"\)/g)];
@@ -24,6 +24,16 @@ test('every placed arrow belongs to a border that exists, once', () => {
     for (const [lon, lat] of [...entry.path, ...(entry.label ? [entry.label] : [])]) {
       assert.ok(lon > -25 && lon < 45 && lat > 33 && lat < 72, `${key}: [${lon}, ${lat}] is [longitude, latitude]`);
     }
+  }
+});
+test('every moved name belongs to a zone on the map, once', () => {
+  const ids = new Set(JSON.parse(read('../src/dashboard/assets/zones.geojson')).features.map(f => f.properties.zone));
+  const inApp = { SE_3: 'SE3', SE_4: 'SE4', DK_2: 'DK2' };
+  const known = new Set([...ids].map(id => inApp[id] ?? id));
+  assert.equal(new Set(tags.map(tag => tag.zone)).size, tags.length);
+  for (const { zone, at: [lon, lat] } of tags) {
+    assert.ok(known.has(zone), `no such zone: ${zone}`);
+    assert.ok(lon > -25 && lon < 45 && lat > 33 && lat < 72, `${zone}: [${lon}, ${lat}] is [longitude, latitude]`);
   }
 });
 test('each path starts on the side of its first zone', () => {

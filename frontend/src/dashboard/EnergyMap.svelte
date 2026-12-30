@@ -10,8 +10,9 @@
   import { isMinorFlow, loadLevel, shortZone, LARGE_FLOW_MW } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
-  import { arrowLayout, atLeast, halfway } from './flow-layout';
-  import arrows from './assets/flow-arrows.json';
+  import { arrowLayout, atLeast, halfway, placeZones } from './flow-layout';
+  import type { MapLayout } from './flow-layout';
+  import layoutFile from './assets/flow-arrows.json';
   import { capacityName } from './europe-model';
   import { pairAnchors, screenGlyph } from './flow-anchors';
   import type { Coordinate } from './flow-anchors';
@@ -24,7 +25,10 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder, colorFor=priceColor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor?:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet } = $props();
+  let { snapshot: given, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder, colorFor=priceColor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, layout=layoutFile, onMap }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor?:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
+  // Only the live map uses the hand-placed tags and arrows.
+  let snapshot=$derived(live&&given?{...given,zones:placeZones(given.zones,layout.zones)}:given);
+  let movedTags=$derived(new Set(live?layout.zones.map(entry=>entry.zone):[]));
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -95,12 +99,12 @@
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
-  function zoneOffset(id:string):[number,number] { return [id==='DK2'?-17:id==='SE4'?17:0,0]; }
+  function zoneOffset(id:string):[number,number] { return movedTags.has(id)?[0,0]:[id==='DK2'?-17:id==='SE4'?17:0,0]; }
   function isDense(data:MapSnapshot|null) { return (data?.zones.length??0)>12||(data?.borders.length??0)>12; }
   // Text and arrows grow by `display` on a large screen, and so does the zoom
   // at which the smaller flows find room.
   const allFlowsZoom=()=>4.6+Math.log2(display);
-  const placedArrow=arrowLayout(arrows.borders);
+  const placedArrow=$derived(arrowLayout(layout.borders));
   // The live map draws each border's own path from the arrow file.
   // Zoomed out, only the large and the nearly full connections are drawn.
   const tooSmall=(currentMap:GLMap,border:Border)=>live&&!allFlows&&border.id!==selectedSeries&&currentMap.getZoom()<allFlowsZoom()&&isMinorFlow(border.flow.value,border.capacity?.share);
@@ -387,7 +391,7 @@
     return undefined;
   }
   $effect(() => { if (loaded && live && map) { void theme; void display; applyTheme(map); } });
-  $effect(() => { void theme; void allFlows; void display; if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
+  $effect(() => { void theme; void allFlows; void display; void placedArrow; if (loaded) updateMap(snapshot, selected, showPrice, showFlow,selectedSeries); });
   // A panel over the map must not hide the zone it describes.
   $effect(() => {
     const id=selected,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
@@ -418,6 +422,7 @@
       map.on('load', () => {
         if(map)installArrowImage(map);
         loaded = true; zoom(initialRegion);
+        if(map)onMap?.(map);
         if (map && !controller.signal.aborted) void contextCapability(controller.signal).then(capability => {
           if(controller.signal.aborted||unavailable||!capability)return;
           onlineOffered=capability.online;localAvailable=capability.local;

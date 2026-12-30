@@ -3,6 +3,9 @@
 import type { Coordinate } from './flow-anchors';
 
 export type ArrowEntry = { a: string; b: string; path: number[][]; label?: number[] };
+/** Where a zone's name and price sit, when not at the zone's own point. */
+export type ZoneEntry = { zone: string; at: number[] };
+export type MapLayout = { zones: ZoneEntry[]; borders: ArrowEntry[] };
 export type Placed = { path: Coordinate[]; label: Coordinate|null };
 const pair = (a: string, b: string) => [a, b].sort().join('|');
 
@@ -18,6 +21,15 @@ export function arrowLayout(entries: ArrowEntry[]) {
     if (from !== entry.a) path.reverse();
     return { path, label: entry.label ? [entry.label[0], entry.label[1]] : null };
   };
+}
+
+/** Zones with their tag moved to the place given in the file. */
+export function placeZones<Z extends { id: string; longitude: number; latitude: number }>(zones: Z[], entries: ZoneEntry[]): Z[] {
+  const byZone = new Map(entries.map(e => [e.zone, e.at]));
+  return zones.map(zone => {
+    const at = byZone.get(zone.id);
+    return at ? { ...zone, longitude: at[0], latitude: at[1] } : zone;
+  });
 }
 
 /** The point halfway along a screen path, where the figure sits. */

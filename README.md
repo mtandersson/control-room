@@ -31,6 +31,9 @@ you edit it. Rust and Cargo changes restart the API on port 8080.
 The development command overrides `CONTROL_ROOM_BIND` for the Vite proxy.
 Restart with Ctrl+C and `just dev` after editing `.env`.
 
+`just arrows` opens a separate editor for [moving the map's arrows and zone
+names](docs/flow-arrows.md) by dragging them.
+
 ## Run the synthetic demo
 
 Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned
