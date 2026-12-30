@@ -237,3 +237,71 @@ async fn every_geometry_zone_and_documented_border_has_a_consistent_demo_series(
             .all(|p| p["value"].is_number() && p["quality"] == "synthetic")
     );
 }
+
+#[tokio::test]
+async fn embedded_assets_are_compressed_and_cacheable() {
+    use axum::http::{HeaderMap, header};
+
+    async fn fetch(
+        uri: &str,
+        request_headers: &[(&str, &str)],
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::builder().uri(uri);
+        for (name, value) in request_headers {
+            request = request.header(*name, *value);
+        }
+        let response = control_room::http::router()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let (parts, body) = response.into_parts();
+        let body = to_bytes(body, 3_000_000).await.unwrap().to_vec();
+        (parts.status, parts.headers, body)
+    }
+
+    let (_, index, page) = fetch("/", &[]).await;
+    assert_eq!(index[header::CACHE_CONTROL], "no-cache");
+    let page = String::from_utf8(page).unwrap();
+    let asset = page
+        .split('"')
+        .find(|s| s.starts_with("/assets/") && s.ends_with(".js"))
+        .unwrap();
+
+    let (status, plain_headers, plain) = fetch(asset, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!plain_headers.contains_key(header::CONTENT_ENCODING));
+    assert_eq!(
+        plain_headers[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(plain_headers[header::VARY], "accept-encoding");
+
+    for (accept, expected) in [
+        ("gzip, deflate, br", "br"),
+        ("gzip", "gzip"),
+        ("br;q=0, gzip", "gzip"),
+    ] {
+        let (status, headers, body) = fetch(asset, &[("accept-encoding", accept)]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CONTENT_ENCODING], expected, "{accept}");
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            plain_headers[header::CONTENT_TYPE]
+        );
+        assert!(body.len() < plain.len() / 2);
+        assert_ne!(headers[header::ETAG], plain_headers[header::ETAG]);
+        if expected == "gzip" {
+            assert_eq!(body[..2], [0x1f, 0x8b]);
+        }
+
+        let tag = headers[header::ETAG].to_str().unwrap();
+        let (status, cached, body) = fetch(
+            asset,
+            &[("accept-encoding", accept), ("if-none-match", tag)],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!(cached[header::ETAG], tag);
+        assert!(body.is_empty());
+    }
+}
