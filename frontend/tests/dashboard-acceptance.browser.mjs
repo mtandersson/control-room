@@ -18,7 +18,7 @@ try{
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1080,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:app.href});await until(ready);
  assert.equal(await evaluate(`matchMedia('(prefers-reduced-motion: reduce)').matches`),true);
  assert.ok(await evaluate(`(()=>{const s=getComputedStyle(document.querySelector('.mode-chip'));return s.animationName==='none'&&s.transitionDuration==='0s';})()`));
- if(noGl){await until(`document.querySelector('.map-fallback')?.textContent.includes('Map unavailable')`);assert.equal(await evaluate(`document.querySelector('#all-flows-title').closest('section').querySelectorAll('tbody tr').length`),100);assert.ok(await evaluate(`document.querySelector('.chart svg')!==null`));}
+ if(noGl){await until(`document.querySelector('.map-fallback')?.textContent.includes('Map unavailable')`);assert.equal(await evaluate(`document.querySelector('#all-flows-title').closest('section').querySelectorAll('tbody tr').length`),102);assert.ok(await evaluate(`document.querySelector('.chart svg')!==null`));}
  else {await until(`document.querySelector('[data-zone=SE4]')!==null`);}
  // Keyboard focus plus native button activation from the actual zone text table.
  await evaluate(`(()=>{const b=[...document.querySelector('#zones-title').closest('section').querySelectorAll('button')].find(e=>e.textContent.startsWith('FR '));if(!b)throw Error('Missing FR row');b.focus();})()`);

@@ -86,7 +86,7 @@ pub(crate) const ZONES: [Zone; 53] = [
     zone!("XK", "Kosovo", 20.888, 42.582, true),
 ];
 
-pub(crate) const BORDERS: [Border; 100] = [
+pub(crate) const BORDERS: [Border; 102] = [
     // Pilot (ENTSO-E 2023 Art. 3).
     border!("DK2", "SE4"),
     border!("SE3", "SE4"),
@@ -195,4 +195,8 @@ pub(crate) const BORDERS: [Border; 100] = [
     border!("IT_SICI", "MT"),
     border!("BG", "TR"),
     border!("GR", "TR"),
+    // North Sea Link and Viking Link (reviewed named area relationships).
+    // Append only: existing deterministic demo readings depend on the index.
+    border!("GB", "NO_2"),
+    border!("DK_1", "GB"),
 ];
