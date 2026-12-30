@@ -80,6 +80,14 @@ Build from a clean source checkout. The build context includes only compile-time
 
 For optional persistent imports or scheduled collection, follow [container persistence and non-root ownership](docs/container-persistence.md). The demo does not need a volume.
 
+Published GHCR images use two independent paths. The rolling
+`ghcr.io/mtandersson/control-room:latest` follows successful main CI;
+a superseded run is skipped if main has already advanced, so an older build
+cannot overwrite a newer publication. Stable release tags (`vX.Y.Z`) and their
+`sha-<commit>` aliases are published only by version-tag CI, which never
+modifies `latest`. Both paths publish the tested, revision-labelled image only
+after the required checks pass, never from a pull request.
+
 ### Private live view for SE1–SE4 (operator only)
 
 `CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. The owner-only view caches observations in `data/private-live.sqlite` across restarts. Settings and keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). See [private live view](docs/private-live.md).

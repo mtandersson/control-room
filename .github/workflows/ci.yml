@@ -20,6 +20,7 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt, clippy
+      - run: bash scripts/test-publish-container.sh
       - run: npm ci --prefix frontend
       - run: npm run check --prefix frontend
       - run: node --test frontend/tests/*.test.mjs
@@ -48,12 +49,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/docker-context-smoke.sh
-      - run: docker build -t control-room:ci .
+      - run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t control-room:ci .
+      - name: Verify tested image revision
+        run: test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' control-room:ci)" = "$GITHUB_SHA"
       - run: bash scripts/container-smoke.sh control-room:ci
       - name: Save tested image for publication
         if: &publish >-
+          success() &&
+          github.repository == 'mtandersson/control-room' &&
           github.event_name == 'push' &&
-          startsWith(github.ref, 'refs/tags/v')
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: docker save control-room:ci | gzip > image.tar.gz
       - uses: actions/upload-artifact@v4
         if: *publish
@@ -78,11 +83,20 @@ jobs:
   publish:
     needs: required
     if: *publish
+    # Serialize writers for the same ref without replacing a newer queued
+    # main publish with a slower, older run. The script rechecks main's SHA.
+    concurrency:
+      group: control-room-ghcr-${{ github.ref }}
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: container
@@ -90,14 +104,4 @@ jobs:
       - name: Publish tested image to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGE: ghcr.io/mtandersson/control-room
-        run: |
-          tag="$GITHUB_REF_NAME"
-          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 0
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag control-room:ci "$IMAGE:sha-$GITHUB_SHA"
-          docker push "$IMAGE:sha-$GITHUB_SHA"
-          docker tag control-room:ci "$IMAGE:$tag"
-          docker push "$IMAGE:$tag"
-          docker tag control-room:ci "$IMAGE:latest"
-          docker push "$IMAGE:latest"
+        run: bash scripts/publish-container.sh
