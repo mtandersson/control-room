@@ -89,7 +89,9 @@ export function parseSelection(search: string, latest: string, allowed: (value:s
 }
 export async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
   const query = new URLSearchParams(params);
-  const result = await fetch(`${path}?${query}`, { signal });
+  // A stalled connection must fail, or the page would never ask again.
+  const result = await fetch(`${path}?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) })
+    .catch(failure => { throw failure?.name === 'TimeoutError' ? new Error('The server did not answer in time.') : failure; });
   if (!result.ok) throw new Error(`Data unavailable (${result.status}).`);
   return await result.json() as T;
 }
