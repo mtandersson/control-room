@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import EnergyMap from './EnergyMap.svelte';
   import PriceChart from './PriceChart.svelte';
   import { formatInstant, formatValue, getJson } from './model';
-  import { at, latest, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
-  import type { LiveSeries, LiveSnapshot } from './live-model';
+  import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
+  import type { LiveSeries, LiveSnapshot, ZoneAnchor } from './live-model';
   import './dashboard.css';
   let { openDemo }: { openDemo: () => void } = $props();
   const POLL_MS = 60_000;
@@ -11,13 +12,34 @@
   let error = $state('');
   let now = $state(Date.now());
   let zone = $state('SE3');
+  let anchors = $state<ZoneAnchor[]>([]);
+  let mapError = $state(false);
+  let showPrice = $state(true);
+  let showFlow = $state(true);
+  let mapData = $derived(liveMap(anchors, snapshot, now));
+  let connections = $derived(snapshot?.borders.filter(b => !b.link && (b.a === zone || b.b === zone)) ?? []);
   let selected = $derived(snapshot?.zones.find(z => z.id === zone));
+  function selectZone(id: string) {
+    zone = liveZone(id);
+    if (window.matchMedia('(max-width: 980px)').matches) {
+      document.getElementById('zone-details')?.scrollIntoView({block: 'nearest'});
+    }
+  }
+  let price = $derived(selected && at(selected.price, now));
+  const sourceNames: Record<string, string> = {
+    svk: 'Svenska kraftnät', fingrid: 'Fingrid', energinet: 'Energinet',
+    'rebase-entsoe': 'ENTSO-E via Rebase', elprisetjustnu: 'Elpriset just nu'
+  };
+  const provider = (id: string | null) => id ? sourceNames[id] ?? id : 'Unavailable';
   const readings = (series: LiveSeries, unit: string) =>
-    series.points.map(p => ({ ...p, unit, source: series.source ?? '', quality: 'reported' }));
+    series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
   const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));
   const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : 'Source unavailable.';
   onMount(() => {
     const controller = new AbortController();
+    getJson<ZoneAnchor[]>('/api/v1/zones', {}, controller.signal)
+      .then(result => { anchors = result; })
+      .catch(() => { if (!controller.signal.aborted) mapError = true; });
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
@@ -38,12 +60,60 @@
 
 <main class="dashboard">
   <header class="topbar">
-    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Swedish bidding zones</p></div></div>
+    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>European electricity markets</p></div></div>
     <div class="top-meta"><button type="button" onclick={openDemo}>Synthetic demo</button><span class="demo-chip">PRIVATE · REAL DATA</span></div>
   </header>
-  <div class="intro"><div><p class="eyebrow">SE1 – SE4</p><h2>Live overview<span>.</span></h2><p>Price, consumption, physical flows and transfer capacity for your own use. Sources publish with different delays, so every value shows its delivery time.</p></div></div>
-  {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if snapshot?.refreshing}<p role="status">Showing cached values while sources refresh…</p>{/if}
+  <div class="panels">
+    <section class="panel main-panel" aria-labelledby="map-title">
+      <div class="section-header">
+        <h2 id="map-title">European bidding zones</h2>
+        <div class="toggle-list">
+          <label><input type="checkbox" bind:checked={showPrice}> Prices</label>
+          <label><input type="checkbox" bind:checked={showFlow}> Physical flows</label>
+        </div>
+      </div>
+      <EnergyMap live snapshot={mapData} selected={geometryZone(zone)} initialRegion="europe"
+        onSelect={selectZone} {showPrice} {showFlow} />
+      {#if mapError}<p class="error">Zone markers unavailable. See the tables below.</p>{/if}
+      <p class="notice">Live prices in €/MWh for SE1–SE4 · Arrows show measured flows in MW. Grey zones have no current price. Zoom in for more labels.</p>
+    </section>
+    <aside id="zone-details" class="panel inspector" aria-label="Selected zone details">
+      <div class="section-header"><h2>{zone}</h2>
+        <select aria-label="Select bidding zone" value={geometryZone(zone)} onchange={e => zone = liveZone(e.currentTarget.value)}>
+          {#each anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
+        </select>
+      </div>
+      {#if !snapshot}
+        <p class="notice">{error || 'Loading observations…'}</p>
+      {:else}
+        {#if selected && price}
+          <div class="chart-head"><div><strong>{formatValue(price.value)}</strong> €/MWh</div></div>
+          <p class="notice">{provider(priceSource(selected.price, price.start))} · {formatInstant(price.start)} {note(selected.price.status)}</p>
+        {:else}
+          <p class="notice">No current price for this zone.</p>
+        {/if}
+        {#if selected?.price.points.length}
+          <PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>
+        {/if}
+        {#if selected && latest(selected.load)}
+          <p class="notice">Consumption · {rounded(latest(selected.load)?.value)} MW · {formatInstant(latest(selected.load)!.start)} {note(selected.load.status)}</p>
+        {/if}
+        <h3>Physical flows · MW</h3>
+        {#each connections as b (b.a + b.b)}
+          <div class="connection">
+            <span>{b.flow && b.flow.mw < 0 ? b.b + ' → ' + b.a : b.flow?.mw ? b.a + ' → ' + b.b : b.a + ' ↔ ' + b.b}</span>
+            <strong>{b.flow ? rounded(Math.abs(b.flow.mw)) : '—'}</strong>
+            {#if b.flow}
+              <small>{provider(b.flow_source)} · {formatInstant(b.flow.at)}
+                {note((b.flow_source === 'fingrid' ? snapshot.fingrid_status : b.flow_source === 'energinet' ? snapshot.energinet_status : snapshot.flow_status) ?? 'unavailable')}</small>
+            {/if}
+          </div>
+        {:else}<p class="notice">No monitored connections for this zone.</p>{/each}
+      {/if}
+    </aside>
+  </div>
+  {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if !snapshot}
     {#if !error}<p role="status">Fetching from the sources…</p>{/if}
   {:else}
@@ -51,8 +121,8 @@
       <h2 id="zones-title">Zones</h2>
       <div class="table-scroll"><table class="live-table"><thead><tr><th>Zone</th><th>Price now<small>EUR/MWh</small></th><th>Consumption<small>MW</small></th><th>Spot value of that load<small>EUR per hour</small></th></tr></thead>
         <tbody>{#each snapshot.zones as z (z.id)}
-          <tr><th scope="row"><button type="button" class="plain-link" aria-pressed={zone === z.id} onclick={() => zone = z.id}>{z.id}</button></th>
-            <td>{formatValue(at(z.price, now)?.value)}<small>{note(z.price.status) || (z.price.source === 'elprisetjustnu' ? 'Fallback source' : '')}</small></td>
+          <tr><th scope="row"><button type="button" class="plain-link" aria-pressed={zone === z.id} onclick={() => selectZone(z.id)}>{z.id}</button></th>
+            <td>{formatValue(at(z.price, now)?.value)}<small>{note(z.price.status) || (at(z.price, now) ? provider(priceSource(z.price, at(z.price, now)!.start)) : '')}</small></td>
             <td>{rounded(latest(z.load)?.value)}<small>{note(z.load.status)} {latest(z.load) ? `at ${formatInstant(latest(z.load)!.start)}` : ''}</small>{#if suspectLatest(z.load)}<small class="warn">Sudden change in the newest values; likely to be revised.</small>{/if}</td>
             <td>{rounded(spotValuePerHour(z.price, z.load))}</td></tr>
         {/each}</tbody></table></div>
@@ -60,9 +130,6 @@
     </section>
     {#if selected}
       <div class="live-charts">
-        <section class="panel"><h2>{zone} day-ahead price · EUR/MWh</h2>
-          {#if selected.price.points.length}<PriceChart readings={readings(selected.price, 'EUR/MWh')} from={selected.price.points[0].start} to={selected.price.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>{:else}<p class="notice">No price values.</p>{/if}
-        </section>
         <section class="panel"><h2>{zone} consumption since yesterday · MW</h2>
           {#if selected.load.points.length}<PriceChart readings={readings(selected.load, 'MW')} from={selected.load.points[0].start} to={selected.load.points.at(-1)!.end} reference={new Date(now).toISOString()} referenceLabel="Now"/>{:else}<p class="notice">No consumption values.</p>{/if}
         </section>
@@ -100,6 +167,9 @@
 </main>
 
 <style>
+  .inspector select { min-width: 0; max-width: 75%; }
+  .connection { display: grid; grid-template-columns: 1fr auto; padding: 10px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .connection small { grid-column: 1 / -1; color: var(--muted); margin-top: 4px; }
   section { margin-bottom: 14px; }
   .live-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; }
   .table-scroll { overflow-x: auto; }

@@ -38,7 +38,7 @@ address is refused. There is no authentication, so keep the port on loopback.
 
 | Value | Source | Notes |
 | --- | --- | --- |
-| Day-ahead price | Rebase Grid API (ENTSO-E); elprisetjustnu.se if that fails | Not licensed for republication |
+| Day-ahead price | Rebase Grid API (ENTSO-E); elprisetjustnu.se fills missing delivery intervals without replacing overlapping Rebase values | Not licensed for republication |
 | Consumption | Rebase Grid API (ENTSO-E actual total load) | Newest quarters may be revised |
 | Physical flow | Svenska kraftnät datastore | CC BY 4.0; delayed by some hours |
 | Physical flow FI–SE1, FI–SE3 | Fingrid datasets 60 and 61 (optional, needs key) | CC BY 4.0; 15-minute values, shown instead of Svenska kraftnät when newer |

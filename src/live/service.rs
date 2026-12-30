@@ -120,6 +120,8 @@ impl<T> Slot<T> {
 #[derive(Clone, Serialize, Deserialize)]
 struct Price {
     provider: PriceSource,
+    #[serde(default)]
+    fallback_starts: Vec<DateTime<Utc>>,
     points: Vec<Point>,
 }
 
@@ -127,6 +129,37 @@ struct Price {
 enum PriceSource {
     Rebase,
     Elpriset,
+}
+
+impl Price {
+    fn merge(mut points: Vec<Point>, fallback: Vec<Point>, now: DateTime<Utc>) -> Option<Self> {
+        let provider = if points.is_empty() {
+            PriceSource::Elpriset
+        } else {
+            PriceSource::Rebase
+        };
+        let mut fallback_starts = Vec::new();
+        // Keep delivery intervals intact. An hourly price must never overwrite
+        // or duplicate a quarter already reported by the primary provider.
+        for point in fallback {
+            if !points
+                .iter()
+                .any(|p| p.start < point.end && point.start < p.end)
+            {
+                fallback_starts.push(point.start);
+                points.push(point);
+            }
+        }
+        points.sort_by_key(|p| p.start);
+        points
+            .iter()
+            .any(|p| p.start <= now && now < p.end)
+            .then_some(Self {
+                provider,
+                points,
+                fallback_starts,
+            })
+    }
 }
 
 type Flows = BTreeMap<(&'static str, &'static str), Flow>;
@@ -287,43 +320,45 @@ impl Service {
         (!points.is_empty()).then_some(points)
     }
 
-    async fn elpriset(&self, zone: &str) -> Option<Vec<Point>> {
+    async fn elpriset(&self, zone: &str, primary: &[Point]) -> Option<Vec<Point>> {
         allowed("elprisetjustnu", "day-ahead-price")?;
         let today = Utc::now().with_timezone(&Stockholm).date_naive();
         let mut points = Vec::new();
         // Tomorrow is published in the early afternoon; its absence is normal.
         for date in [today - Duration::days(1), today, today + Duration::days(1)] {
+            let start = midnight(date);
+            let end = midnight(date + Duration::days(1));
+            let mut covered = start;
+            for p in primary {
+                if p.start > covered {
+                    break;
+                }
+                covered = covered.max(p.end);
+            }
+            if covered >= end {
+                continue;
+            }
             let path = format!(
                 "https://www.elprisetjustnu.se/api/v1/prices/{}_{zone}.json",
                 date.format("%Y/%m-%d")
             );
-            match (self.fetch)(url(&path, &[])).await {
-                Some(body) => points.extend(parse::elpriset(&body).ok()?),
-                None if date == today => return None,
-                None => {}
+            if let Some(body) = (self.fetch)(url(&path, &[])).await
+                && let Ok(day) = parse::elpriset(&body)
+            {
+                points.extend(day);
             }
         }
         (!points.is_empty()).then_some(points)
     }
 
     async fn price(&self, zone: &str) -> Option<Price> {
-        // The window starts yesterday, so old points alone must not hide the
-        // fallback when the current quarter is missing.
         let now = Utc::now();
-        if let Some(points) = self
+        let primary = self
             .grid("day-ahead-price", zone, PRICE, "EUR/MWh")
             .await
-            .filter(|p| p.iter().any(|p| p.start <= now && now < p.end))
-        {
-            return Some(Price {
-                provider: PriceSource::Rebase,
-                points,
-            });
-        }
-        Some(Price {
-            provider: PriceSource::Elpriset,
-            points: self.elpriset(zone).await?,
-        })
+            .unwrap_or_default();
+        let fallback = self.elpriset(zone, &primary).await.unwrap_or_default();
+        Price::merge(primary, fallback, now)
     }
 
     async fn flows(&self) -> Option<Flows> {
@@ -541,6 +576,8 @@ impl Service {
 
 #[derive(Serialize)]
 struct SeriesView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fallback_starts: Vec<DateTime<Utc>>,
     status: &'static str,
     fetched_at: Option<DateTime<Utc>>,
     source: Option<&'static str>,
@@ -632,6 +669,14 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
             if let Some(p) = provider {
                 used.push((p, "day-ahead-price"));
             }
+            let fallback_starts = price
+                .data
+                .as_ref()
+                .map(|p| p.fallback_starts.clone())
+                .unwrap_or_default();
+            if !fallback_starts.is_empty() {
+                used.push(("elprisetjustnu", "day-ahead-price"));
+            }
             if load.data.is_some() {
                 used.push(("rebase-entsoe", "total-load"));
             }
@@ -641,10 +686,12 @@ fn view(cache: &Cache, fingrid: bool, now: DateTime<Utc>) -> Snapshot {
                     status: price.status(),
                     fetched_at: price.fetched_at,
                     source: provider,
+                    fallback_starts,
                     points: price.data.as_ref().map_or(Vec::new(), |p| p.points.clone()),
                 },
                 load: SeriesView {
                     status: load.status(),
+                    fallback_starts: Vec::new(),
                     fetched_at: load.fetched_at,
                     source: load.data.as_ref().map(|_| "rebase-entsoe"),
                     points: load.data.clone().unwrap_or_default(),
@@ -1030,7 +1077,32 @@ mod tests {
             Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
         })));
         let (_, body) = get(&app, "localhost").await;
-        assert_eq!(body["zones"][0]["price"]["source"], "elprisetjustnu");
+        let price = &body["zones"][0]["price"];
+        assert_eq!(price["points"][0]["value"], 1.0);
+        assert_eq!(price["points"][1]["value"], 42.0);
+        assert_eq!(price["fallback_starts"][0], price["points"][1]["start"]);
+        assert_eq!(price["points"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn merged_prices_keep_primary_intervals_and_fill_only_uncovered_gaps() {
+        let start = Utc::now();
+        let point = |minute, length, value| Point {
+            start: start + Duration::minutes(minute),
+            end: start + Duration::minutes(minute + length),
+            value,
+        };
+        let merged = Price::merge(
+            vec![point(0, 15, -1.0), point(30, 15, 3.0)],
+            vec![point(0, 60, 99.0), point(15, 15, 0.0), point(30, 15, 99.0)],
+            start + Duration::minutes(15),
+        )
+        .unwrap();
+        assert_eq!(
+            merged.points.iter().map(|p| p.value).collect::<Vec<_>>(),
+            [-1.0, 0.0, 3.0]
+        );
+        assert_eq!(merged.fallback_starts, [start + Duration::minutes(15)]);
     }
 
     #[test]

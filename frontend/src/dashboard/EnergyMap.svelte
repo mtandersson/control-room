@@ -17,7 +17,7 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
+  let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', live=false, selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';live?:boolean;selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -79,7 +79,7 @@
   };
   function zoom(region: 'nordic' | 'europe') {
     if (!map) return;
-    map.fitBounds(region === 'nordic' ? [[5, 53], [22.8, 63.5]] : europeBounds, { padding: 38, duration: 0 });
+    map.fitBounds(region === 'nordic' ? [[4, 53], [31, 71]] : europeBounds, { padding: 38, duration: 0 });
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
@@ -99,7 +99,8 @@
     const id=zone.id;
     const element=document.createElement('button'); element.type='button';element.className=`zone-marker${id===active?' active':''}`;
     element.setAttribute('aria-label',`Select ${zone.label}`);element.setAttribute('aria-pressed',String(id===active));element.dataset.zone=id;
-    const tag=document.createElement('strong');tag.textContent=id;
+    const tag=document.createElement('strong');tag.textContent=live?id.replace(/^(SE|NO|DK)_/, '$1'):id;
+    if(live) element.classList.add('live-marker');
     const price=document.createElement('span');price.textContent=withPrice?zone.price?.value==null?'No data':`${formatValue(zone.price.value)} €/MWh`:zone.label;
     element.append(tag,price);element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
     markers.push(new maplibregl.Marker({element,anchor:'bottom',offset}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
@@ -215,7 +216,17 @@
     }
     const zoneCandidates:LabelCandidate[]=[];
     for(const zone of byId.values()) {
-      const point=currentMap.project([zone.longitude,zone.latitude]);const offset=zoneOffset(zone.id);
+      if(live && zone.price?.value == null && zone.id !== active) continue;
+      const point=currentMap.project([zone.longitude,zone.latitude]);
+      const offset=zoneOffset(zone.id);
+      if(live) {
+        // Alternate sides of the narrow Swedish zones to keep arrows visible.
+        const side = zone.id === 'SE_1' || zone.id === 'SE3' ? 1 : -1;
+        const x = point.x + side * 66;
+        zoneCandidates.push({id:zone.id, x: x < 56 || x > width-56 ? point.x : x,
+          y:point.y, width:108,height:28,priority:zone.id===active?1e6:1});
+        continue;
+      }
       const bounds=zoneById.get(zone.id)?.bounds;
       const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
       const base:LabelCandidate={id:zone.id,x:point.x+offset[0],y:point.y-21,width:100,height:46,priority:zone.id===active?1e6:zone.id===focused?9e5:area};
@@ -239,7 +250,7 @@
     }
     const visibleZones=dense?selectLabels(zoneCandidates,width,height,Math.min(currentMap.getZoom()<4.5?8:18,count),reserved):zoneCandidates;
     for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone){const point=currentMap.project([zone.longitude,zone.latitude]);
-      createZoneMarker(currentMap,zone,active,withPrice,focused,[marker.x-point.x,marker.y+21-point.y]);}}
+      createZoneMarker(currentMap,zone,active,withPrice,focused,[marker.x-point.x,marker.y+(live?15:21)-point.y]);}}
     if(!withFlow)return;
     const borderCandidates:LabelCandidate[]=[];
     for(const border of data?.borders??[]) {
@@ -401,6 +412,7 @@
   .context-label { position:absolute; top:51px; left:12px; font-size:10px; font-weight:700; letter-spacing:.08em; color:#d5e5e9; background:#071624e8; padding:5px 7px; border-radius:4px; pointer-events:none; }
   .map-reference { position:absolute; bottom:34px; left:12px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
   :global(.zone-marker) { padding: 6px 9px; display:grid; text-align:center; min-width:64px; background:#102333e8; border:1px solid #698394; color:#f0f8ff; box-shadow:0 3px 8px #0006; border-radius:8px; cursor:pointer; }
+  :global(.zone-marker.live-marker) { display:flex; align-items:center; gap:6px; padding:4px 7px; min-height:28px; }
   :global(.zone-marker.active) { outline:2px solid #f3e1a3; }
   :global(.zone-marker strong) { font-size:12px; letter-spacing:.1em; }
   :global(.zone-marker span) { font-size:10px; color:#e4edf0; white-space:nowrap; }
