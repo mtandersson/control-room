@@ -79,6 +79,40 @@ impl Cadence {
         )
         .map_err(|_| ScheduledError::Window)
     }
+    /// Initial collection is recent and bounded. For daily-published Svk,
+    /// start with the previous complete UTC day before the publication horizon;
+    /// do not deliberately ask for a partially published delivery day first.
+    /// For five-minute Energinet, begin with a small recent complete window.
+    /// A persisted cursor is always authoritative, even when it is old.
+    fn recent_start(
+        self,
+        pilot: Pilot,
+        checkpoint: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, ScheduledError> {
+        let grid = i64::from(pilot.key().resolution_seconds.get());
+        let horizon = self.horizon(now).timestamp();
+        let fresh = match pilot {
+            Pilot::SvkSe3Se4 | Pilot::SvkDk2Se4 => horizon.div_euclid(86_400) * 86_400 - 86_400,
+            Pilot::EnerginetDk2Se4 => horizon.div_euclid(grid) * grid - 45 * 60,
+        };
+        let start = if let Some(cursor) = checkpoint {
+            // Preserve correction overlap without replacing an old cursor with
+            // a new default. WindowPlanner never moves it backwards.
+            fresh.min(
+                cursor
+                    .timestamp()
+                    .checked_sub(i64::from(self.lookback_periods) * grid)
+                    .ok_or(ScheduledError::Window)?,
+            )
+        } else {
+            fresh
+        };
+        let start = DateTime::from_timestamp(start, 0).ok_or(ScheduledError::Window)?;
+        self.validate_start(start, checkpoint, now)?;
+        self.planner(pilot, start)?;
+        Ok(start)
+    }
     fn validate_start(
         self,
         start: DateTime<Utc>,
@@ -177,6 +211,26 @@ impl ScheduledFlow {
         Ok(())
     }
 
+    /// Explicit standard collector bootstrap/resume. Existing cursor identity
+    /// and seven-day gap guards are never bypassed. All checks are local.
+    pub async fn prepare_recent(
+        store: Store,
+        pilot: Pilot,
+        budget: Arc<ProviderBudget>,
+        client: Arc<PilotClient>,
+    ) -> Result<Self, ScheduledError> {
+        let key = pilot.key();
+        store
+            .authorize_import(&key.provider, std::slice::from_ref(&key))
+            .map_err(|_| ScheduledError::Unavailable)?;
+        let checkpoint = pilot
+            .checkpoint(&store, Purpose::Scheduled)
+            .await
+            .map_err(|_| ScheduledError::Unavailable)?;
+        let start = Cadence::for_pilot(pilot).recent_start(pilot, checkpoint, SystemClock.now())?;
+        Self::prepare(store, pilot, start, budget, client).await
+    }
+
     /// This performs local rights/cursor checks only, not a network request.
     pub async fn prepare(
         store: Store,
@@ -185,7 +239,11 @@ impl ScheduledFlow {
         budget: Arc<ProviderBudget>,
         client: Arc<PilotClient>,
     ) -> Result<Self, ScheduledError> {
-        if budget.provider != pilot.key().provider {
+        let key = pilot.key();
+        store
+            .authorize_import(&key.provider, std::slice::from_ref(&key))
+            .map_err(|_| ScheduledError::Unavailable)?;
+        if budget.provider != key.provider {
             return Err(ScheduledError::Unavailable);
         }
         let cadence = Cadence::for_pilot(pilot);
@@ -332,6 +390,49 @@ mod tests {
             }
             let horizon = cadence.horizon(now + elapsed * 48);
             assert!(horizon - cursor.unwrap() < TimeDelta::seconds(step));
+        }
+    }
+
+    #[test]
+    fn standard_collector_bootstrap_is_recent_native_and_resumes_without_skipping() {
+        let now = utc("2026-12-29T12:07:45Z");
+        for (pilot, expected) in [
+            (Pilot::SvkSe3Se4, "2026-12-27T00:00:00Z"),
+            (Pilot::SvkDk2Se4, "2026-12-27T00:00:00Z"),
+            (Pilot::EnerginetDk2Se4, "2026-12-29T11:05:00Z"),
+        ] {
+            let cadence = Cadence::for_pilot(pilot);
+            let fresh = cadence.recent_start(pilot, None, now).unwrap();
+            assert_eq!(fresh, utc(expected));
+            let first = cadence
+                .planner(pilot, fresh)
+                .unwrap()
+                .next(None, cadence.horizon(now))
+                .unwrap()
+                .unwrap()
+                .interval();
+            assert_eq!(first.start(), fresh);
+            assert!(first.seconds() <= 86_400);
+            let checkpoint = fresh - TimeDelta::hours(6);
+            let start = cadence.recent_start(pilot, Some(checkpoint), now).unwrap();
+            let next = cadence
+                .planner(pilot, start)
+                .unwrap()
+                .next(Some(checkpoint), cadence.horizon(now))
+                .unwrap()
+                .unwrap()
+                .interval();
+            let step = i64::from(pilot.key().resolution_seconds.get());
+            assert_eq!(
+                next.start(),
+                checkpoint - TimeDelta::seconds(i64::from(cadence.lookback_periods) * step)
+            );
+            assert!(next.end() > checkpoint);
+            assert!(
+                cadence
+                    .recent_start(pilot, Some(fresh - TimeDelta::days(8)), now)
+                    .is_err()
+            );
         }
     }
 
