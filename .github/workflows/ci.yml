@@ -1,6 +1,8 @@
 name: CI
 on:
   push:
+    branches: [main]
+    tags: ['v*']
   pull_request:
 permissions:
   contents: read
@@ -54,8 +56,21 @@ jobs:
           path: image.tar.gz
           retention-days: 1
 
-  publish:
+  # Branch protection tracks this job. Add required jobs to needs.
+  required:
     needs: [checks, container]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every dependency to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          [[ "$RESULTS" =~ ^success(\ success)*$ ]]
+
+  publish:
+    needs: required
     if: *publish
     runs-on: ubuntu-latest
     permissions:
