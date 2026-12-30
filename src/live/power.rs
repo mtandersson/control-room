@@ -26,6 +26,17 @@ const GRID: &str = "https://grid.rebase.energy/api/v1";
 /// Row name in the series cache; no Grid series is called this.
 const STORED: &str = "control-room.production";
 const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
+const REALISED_LOAD: &str = "consumption.realised_load.";
+/// What the zone uses: its load, which leaves out what storage takes in, and
+/// that part. Name in the Grid API, name served here.
+const CONSUMPTION: [(&str, &str); 3] = [
+    ("total_load", "load"),
+    ("pumped_storage_pumping_load", "hydro_pumped_storage"),
+    (
+        "actual_consumption_per_type.energy_storage",
+        "energy_storage",
+    ),
+];
 const SETTLED: &str = "production.settlement.settlement_net_production.";
 const FREQUENCY: &str = "frequency.measurement.synchronous_area_frequency";
 /// Minimum spacing between reads, per zone and for frequency.
@@ -120,6 +131,9 @@ impl<T> Slot<T> {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Zone {
     generation: Slot<Vec<TypeSeries>>,
+    /// Absent from rows stored before it was read.
+    #[serde(default)]
+    consumption: Slot<Vec<TypeSeries>>,
     settled: Slot<Vec<Day>>,
 }
 
@@ -188,6 +202,32 @@ fn midnight(date: NaiveDate) -> DateTime<Utc> {
 struct Read {
     series: Vec<TypeSeries>,
     failed: Vec<String>,
+}
+
+/// Stores a read. A type that failed keeps its earlier values, marked stale,
+/// for as long as they fall within the hours that are read.
+fn put_types(slot: &mut Slot<Vec<TypeSeries>>, read: Option<Read>, now: DateTime<Utc>) {
+    let partial = read.as_ref().is_some_and(|r| !r.failed.is_empty());
+    let result = read.map(|read| {
+        let mut series = read.series;
+        series.extend(
+            slot.data
+                .iter()
+                .flatten()
+                .filter(|s| read.failed.contains(&s.kind))
+                .cloned()
+                .map(|mut s| {
+                    let oldest = now - Duration::hours(GENERATION_HOURS);
+                    s.points.retain(|p| p.start >= oldest);
+                    s
+                })
+                .filter(|s| !s.points.is_empty()),
+        );
+        series.sort_by(|a, b| a.kind.cmp(&b.kind));
+        series
+    });
+    slot.put(result, now);
+    slot.failed |= partial;
 }
 
 /// Sums to market days. A day with any interval missing is left out.
@@ -262,7 +302,7 @@ impl Power {
         self
     }
 
-    /// Generation and settlement series that the zone has.
+    /// Generation, consumption and settlement series that the zone has.
     async fn listing(&self, entity: &str) -> Option<Vec<(String, String)>> {
         #[derive(Deserialize)]
         struct Listing {
@@ -281,7 +321,11 @@ impl Power {
                 .timeseries
                 .into_iter()
                 .filter(|i| {
-                    (i.provider == "entsoe" && i.name.starts_with(GENERATION))
+                    (i.provider == "entsoe"
+                        && (i.name.starts_with(GENERATION)
+                            || i.name.strip_prefix(REALISED_LOAD).is_some_and(|name| {
+                                CONSUMPTION.iter().any(|(grid, _)| *grid == name)
+                            })))
                         || (i.provider == "esett" && i.name.starts_with(SETTLED))
                 })
                 .map(|i| (i.name, i.provider))
@@ -307,7 +351,7 @@ impl Power {
         }
         let wanted: Vec<&str> = names
             .iter()
-            .filter(|(_, p)| p == provider)
+            .filter(|(name, p)| p == provider && name.starts_with(prefix))
             .map(|(name, _)| name.as_str())
             .collect();
         if wanted.is_empty() {
@@ -379,7 +423,8 @@ impl Power {
         // GB's generation comes from Elexon, and eSett does not cover it.
         let british = entity == "GB";
         let settled = !british && zone.settled.due(PRODUCTION_TTL, now);
-        if !generation && !settled {
+        let consumption = !british && zone.consumption.due(PRODUCTION_TTL, now);
+        if !generation && !settled && !consumption {
             return;
         }
         if british && generation && allowed("elexon", "generation").is_some() {
@@ -410,23 +455,33 @@ impl Power {
                 }
                 _ => None,
             };
-            // A type that failed keeps its earlier values, marked stale.
-            let partial = result.as_ref().is_some_and(|r| !r.failed.is_empty());
-            let result = result.map(|read| {
-                let mut series = read.series;
-                series.extend(
-                    zone.generation
-                        .data
-                        .iter()
-                        .flatten()
-                        .filter(|s| read.failed.contains(&s.kind))
-                        .cloned(),
-                );
-                series.sort_by(|a, b| a.kind.cmp(&b.kind));
-                series
+            put_types(&mut zone.generation, result, now);
+        }
+        if consumption {
+            let result = match &names {
+                Some(names) if allowed("rebase-entsoe", "total-load").is_some() => {
+                    let from = now - Duration::hours(GENERATION_HOURS);
+                    self.many(entity, REALISED_LOAD, "entsoe", names, from, now)
+                        .await
+                }
+                _ => None,
+            };
+            let served = |kind: String| {
+                let known = CONSUMPTION.iter().find(|(grid, _)| *grid == kind);
+                known.map_or(kind, |(_, name)| (*name).to_owned())
+            };
+            let result = result.map(|read| Read {
+                series: read
+                    .series
+                    .into_iter()
+                    .map(|s| TypeSeries {
+                        kind: served(s.kind),
+                        ..s
+                    })
+                    .collect(),
+                failed: read.failed.into_iter().map(served).collect(),
             });
-            zone.generation.put(result, now);
-            zone.generation.failed |= partial;
+            put_types(&mut zone.consumption, result, now);
         }
         if settled {
             let today = now.with_timezone(&Stockholm).date_naive();
@@ -494,11 +549,15 @@ impl Power {
         let generation = allowed(provider, "generation")
             .and_then(|_| zone.generation.data.clone())
             .unwrap_or_default();
+        let consumption = allowed("rebase-entsoe", "total-load")
+            .and_then(|_| zone.consumption.data.clone())
+            .unwrap_or_default();
         let settled = allowed("rebase-esett", "settled-production")
             .and_then(|_| zone.settled.data.clone())
             .unwrap_or_default();
         let sources = [
             (!generation.is_empty(), provider, "generation"),
+            (!consumption.is_empty(), "rebase-entsoe", "total-load"),
             (!settled.is_empty(), "rebase-esett", "settled-production"),
         ]
         .into_iter()
@@ -512,6 +571,8 @@ impl Power {
             generation_status: zone.generation.status(),
             generation_fetched_at: zone.generation.fetched_at,
             generation,
+            consumption_status: zone.consumption.status(),
+            consumption,
             settled_status: zone.settled.status(),
             settled,
             sources,
@@ -617,6 +678,9 @@ struct Production {
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
     generation: Vec<TypeSeries>,
+    consumption_status: &'static str,
+    /// `load`, and what storage took in per type, which `load` leaves out.
+    consumption: Vec<TypeSeries>,
     settled_status: &'static str,
     /// Settled net production per type and complete day; trails by days.
     settled: Vec<Day>,
@@ -709,6 +773,8 @@ mod tests {
                 json!({"id":entity,"timeseries":[
                     {"name":format!("{GENERATION}nuclear"),"provider":"entsoe"},
                     {"name":format!("{GENERATION}solar"),"provider":"entsoe"},
+                    {"name":format!("{REALISED_LOAD}total_load"),"provider":"entsoe"},
+                    {"name":format!("{REALISED_LOAD}consumption_estimate"),"provider":"entsoe"},
                     {"name":format!("{SETTLED}hydro"),"provider":"esett"},
                     {"name":"price.other","provider":"entsoe"},
                 ]})
@@ -793,15 +859,19 @@ mod tests {
         assert_eq!(body["generation"].as_array().unwrap().len(), 1);
         assert_eq!(body["generation"][0]["type"], "nuclear");
         assert_eq!(body["generation"][0]["points"][0]["value"], 100.0);
+        let consumption = body["consumption"].as_array().unwrap();
+        assert_eq!(consumption.len(), 1);
+        assert_eq!(consumption[0]["type"], "load");
+        assert_eq!(body["consumption_status"], "ok");
         assert_eq!(body["settled"][0]["type"], "hydro");
         assert_eq!(
             body["settled"].as_array().unwrap().len(),
             SETTLED_DAYS as usize
         );
-        assert_eq!(body["sources"].as_array().unwrap().len(), 2);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(body["sources"].as_array().unwrap().len(), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         request(&app, SE3, "localhost").await;
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test]
@@ -816,7 +886,8 @@ mod tests {
         let (_, before) = request(&start().await, SE3, "localhost").await;
         let (_, after) = request(&start().await, SE3, "localhost").await;
         assert_eq!(before["generation"], after["generation"]);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(before["consumption"], after["consumption"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test]
@@ -845,14 +916,46 @@ mod tests {
         power.refresh("SE-SE3", &mut zone, now).await;
         assert_eq!(zone.generation.status(), "ok");
         // Every series of a dataset failing, and then one of them.
-        for (step, broken) in [(1, "production."), (2, "nuclear")] {
+        for (step, broken) in [(1, "production."), (2, "nuclear"), (3, "total_load")] {
             *failing.lock().unwrap() = broken;
             let later = now + Duration::seconds(step * PRODUCTION_TTL);
             power.refresh("SE-SE3", &mut zone, later).await;
-            assert_eq!(zone.generation.status(), "stale", "{broken}");
+            let (failed, other) = match broken {
+                "total_load" => (&zone.consumption, &zone.generation),
+                _ => (&zone.generation, &zone.consumption),
+            };
+            assert_eq!(failed.status(), "stale", "{broken}");
+            assert_eq!(other.status(), "ok", "{broken}");
             assert_eq!(zone.generation.data.as_ref().unwrap()[0].kind, "nuclear");
         }
+        assert_eq!(zone.consumption.data.as_ref().unwrap()[0].kind, "load");
         assert_eq!(zone.settled.status(), "ok");
+    }
+
+    #[test]
+    fn a_type_that_keeps_failing_is_dropped_when_its_values_are_old() {
+        let now = Utc::now();
+        let mut slot = Slot::default();
+        let read = |kind: &str, at, failed: &[&str]| {
+            Some(Read {
+                series: vec![TypeSeries {
+                    kind: kind.into(),
+                    points: vec![Value {
+                        start: at,
+                        end: at + Duration::hours(1),
+                        value: 1.0,
+                    }],
+                }],
+                failed: failed.iter().map(|k| (*k).to_owned()).collect(),
+            })
+        };
+        put_types(&mut slot, read("other", now, &[]), now);
+        for (hours, kinds) in [(GENERATION_HOURS, 2), (GENERATION_HOURS + 1, 1)] {
+            let later = now + Duration::hours(hours);
+            put_types(&mut slot, read("nuclear", later, &["other"]), later);
+            assert_eq!(slot.data.as_ref().unwrap().len(), kinds);
+            assert_eq!(slot.status(), "stale");
+        }
     }
 
     #[tokio::test]

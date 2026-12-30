@@ -38,6 +38,8 @@ type Stored = (DateTime<Utc>, Vec<Value>, bool, bool);
 const KEPT_DAYS: i64 = 7;
 /// Older flows and capacity are no longer shown as the latest ones.
 const SHOWN_HOURS: i64 = 12;
+/// How far back the selected zone's flows are served, as production is.
+const FLOW_SERIES_HOURS: i64 = 30;
 const RETRY: std::time::Duration = std::time::Duration::from_secs(300);
 const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
 const FLOW: &str = "exchange.physical_flow.physical_flow";
@@ -737,6 +739,7 @@ impl Europe {
         };
         let mut used: Vec<(&str, &str)> = Vec::new();
         let mut series = Vec::new();
+        let mut flow_series = Vec::new();
         let zones = self
             .catalog
             .zones
@@ -810,8 +813,20 @@ impl Europe {
                     (Some(m), _) => (own, Some(m)),
                     (None, t) => (other, t),
                 };
-                if let Some(flow) = flow {
-                    let publisher = flow.source.unwrap_or("entsoe");
+                let mut served = flow.is_some();
+                if selected.is_some_and(|zone| zone == border.a || zone == border.b) {
+                    let from = now - Duration::hours(FLOW_SERIES_HOURS);
+                    let mut points = values(flow_entry);
+                    points.retain(|v| from <= v.start && v.end <= now);
+                    served |= !points.is_empty();
+                    flow_series.push(FlowSeries {
+                        a: border.a.clone(),
+                        b: border.b.clone(),
+                        points,
+                    });
+                }
+                if served {
+                    let publisher = flow.and_then(|f| f.source).unwrap_or("entsoe");
                     for direct in origins(flow_entry) {
                         used.push((rights_provider(publisher, direct), "physical-flow"));
                     }
@@ -907,6 +922,7 @@ impl Europe {
             borders,
             series_zone: selected.map(str::to_owned),
             series,
+            flow_series,
             sources,
         }
     }
@@ -1081,7 +1097,16 @@ struct Snapshot {
     /// Day-ahead prices of the zone named in the request.
     series_zone: Option<String>,
     series: Vec<Value>,
+    /// Flows on every border of that zone, also those without values.
+    flow_series: Vec<FlowSeries>,
     sources: Vec<SourceView>,
+}
+/// Positive is `a` → `b`.
+#[derive(Serialize)]
+struct FlowSeries {
+    a: String,
+    b: String,
+    points: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1275,8 +1300,13 @@ mod tests {
                 ..Entry::default()
             },
         );
-        let view = europe.view(&cache, None, now, None);
+        let view = europe.view(&cache, Some("FR"), now, None);
         assert!(view.borders.iter().all(|b| b.flow.is_none()));
+        // Each of the zone's borders once, also without values in the window.
+        let borders = view.borders.iter();
+        let own = borders.filter(|b| b.a == "FR" || b.b == "FR").count();
+        assert_eq!(view.flow_series.len(), own);
+        assert!(view.flow_series.iter().all(|f| f.points.is_empty()));
     }
 
     #[test]

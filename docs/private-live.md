@@ -17,11 +17,12 @@ map is zoomed in, or with "All flows". Arrows are placed by hand, see
 
 The slider under the map goes back up to seven days, one hour at a time. An
 earlier hour shows the price and the measured flows that cover it, from the
-Europe series only; a missing value stays missing. Production and frequency are
-shown for the present only.
+Europe series only; a missing value stays missing. The energy balance, production
+and frequency are shown for the present only.
 
-Selecting a zone opens a panel with today's prices, its connections, production
-by type and, for zones in a synchronous area that is read, the grid frequency.
+Selecting a zone opens a panel with today's prices, its connections and net
+import, its energy balance, production by type and, for zones in a synchronous
+area that is read, the grid frequency.
 Selecting a flow shows which measure its share is based on. Areas, Links and
 History hold the rest; Sources is linked from the legend.
 
@@ -142,7 +143,10 @@ actual generation per type from ENTSO-E for the last 30 hours, plus eSett's
 settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
 type without values is left out, and one the API cannot read keeps its earlier
-values, marked stale. Forward-filled ENTSO-E points are shown as reported. A zone is read when asked for, at most every 15 minutes, in three requests,
+values, marked stale. Forward-filled ENTSO-E points are shown as reported.
+`consumption` holds the zone's `load` for the same hours and, per type, what
+storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
+asked for, at most every 15 minutes, in four requests,
 and is kept in the local cache. Set `REBASE_GRID` for this route: without it one
 zone can take most of the open tier's 20 series a minute, and reads here and in
 the other views then fail until the next minute.
@@ -157,6 +161,26 @@ asked for, and is not stored.
 | CESA (continental) | MAVIR | No published terms; private use only |
 | GBSA (Great Britain) | Elexon BMRS | BMRS Data Licence |
 | ISA (Ireland) | EirGrid | EirGrid open data licence; up to about 15 minutes behind |
+
+## Net import and energy balance
+
+Net import is the sum of the latest reading on each of the zone's borders, each
+border once. The readings can be from different times, which are shown.
+
+The energy balance compares production and import with consumption, storage and
+export. Sources report per 5, 15, 30 or 60 minutes and with different delays,
+so everything is averaged per hour, and the newest hour that all steady series
+cover is shown. Its flows come from the Europe overview, not the Swedish view's
+faster readings, and can differ from the connections listed above it.
+
+- What is left over is shown as "Not accounted for". It holds losses,
+  measuring differences and production that the source does not report, such as
+  small solar plants. Germany reports no solar or wind here at times; above
+  15 % of the turnover the page says that something is probably missing.
+- A type or border that reports now and then does not hold back the hour. It is
+  named when it has no value for the hour shown.
+- Without a shared hour, each part shows its own and there is no difference.
+  Great Britain and Ireland have no consumption series, for example.
 
 ## Local cache
 

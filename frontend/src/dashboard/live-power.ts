@@ -1,10 +1,12 @@
 /** Shapes of the private production and frequency routes. */
-export type Production = { zone: string; generation_status: string; generation: { type: string; points: { start: string; value: number }[] }[] };
+type TypeSeries = { type: string; points: { start: string; end: string; value: number }[] };
+/** `consumption` holds `load`, and what storage took in, which load leaves out. */
+export type Production = { zone: string; generation_status: string; generation: TypeSeries[]; consumption_status: string; consumption: TypeSeries[] };
 export type Frequency = { areas: { id: string; status: string; latest: { at: string; hz: number }|null; samples: { at: string; hz: number }[] }[] };
 const NAMES: Record<string, string> = {
   nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
   wind_onshore: 'Wind', wind_offshore: 'Offshore wind', solar: 'Solar', fossil_gas: 'Gas', fossil_hard_coal: 'Hard coal',
-  fossil_brown_coal_lignite: 'Lignite', fossil_oil: 'Oil', biomass: 'Biomass', waste: 'Waste', geothermal: 'Geothermal', other: 'Other',
+  fossil_brown_coal_lignite: 'Lignite', fossil_oil: 'Oil', energy_storage: 'Batteries', biomass: 'Biomass', waste: 'Waste', geothermal: 'Geothermal', other: 'Other',
 };
 export const typeName = (type: string) => NAMES[type] ?? type.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 /** The newest value of each type, largest first. Types are not all reported for
