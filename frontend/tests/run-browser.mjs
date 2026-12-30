@@ -32,6 +32,7 @@ const suites = [
   { name: 'dashboard-requests', servers: [demo] },
   { name: 'europe-demo', servers: [demo] },
   { name: 'map-camera', servers: [demo] },
+  { name: 'live', servers: [demo] },
   { name: 'basemap', servers: [local, demo, { CONTROL_ROOM_BASEMAP: broken }] },
   { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, demo] },
 ];
@@ -104,6 +105,8 @@ async function run({ name, file = name, servers, args = [] }) {
   await test.closed;
   clearTimeout(timer);
   if (timedOut || test.exitCode !== 0) throw new Error(`${timedOut ? 'Timed out after 180 s\n' : ''}${test.output}`);
+  // Lines a test wants in the log even when it passes.
+  return test.output.split('\n').filter(line => line.startsWith('NOTE ')).map(line => `     ${line.slice(5)}\n`).join('');
 }
 
 const wanted = process.argv.slice(2);
@@ -122,8 +125,8 @@ try {
   for (const suite of suites.filter(suite => !wanted.length || wanted.includes(suite.name))) {
     const started = Date.now();
     try {
-      await run(suite);
-      console.log(`ok   ${suite.name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+      const notes = await run(suite);
+      console.log(`ok   ${suite.name} (${((Date.now() - started) / 1000).toFixed(1)}s)\n${notes}`.trimEnd());
     } catch (error) {
       failed.push(suite.name);
       console.log(`FAIL ${suite.name}\n${error.message}`);
