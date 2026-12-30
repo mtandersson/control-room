@@ -1,8 +1,8 @@
 //! NESO reported interconnector outturn parser and fixed request contract (#57).
 //! Keep individual named links: a measurement on IFA is not the GB–FR border
 //! total. Provisional candidate keys remain denied. The separate exact typed
-//! pilot uses the private one-off transport under Store rights; no scheduler,
-//! aggregation or HTTP routes here.
+//! pilot uses the private fixed-day transport under Store rights. No public
+//! routes or aggregation here.
 use crate::{
     domain::{Interval, Quality, Quantity},
     rights::{Operation, Registry, RightsKey, Viewer},
@@ -267,8 +267,9 @@ const MIN_REQUEST_SPACING: Duration = Duration::from_secs(5);
 
 /// Private, one-day, one-link transport. Exactly three precomputed requests;
 /// no caller-supplied URLs, redirect, proxy, credentials, retry or pagination.
-/// Each instance is consumed by one explicit manual import. It is not a
-/// periodic job or cross-process rate limiter.
+/// Each instance is consumed by one exact day/link import (manual or scheduled).
+/// The separate scheduled coordinator serializes sequences across links; this
+/// client is not a cross-process rate limiter.
 pub(super) struct FixedClient {
     http: Client,
     requests: [Request; 3],

@@ -131,3 +131,35 @@ Do not enable scheduling, recurring requests, anonymous endpoints, derived
 aggregation or deployment from that smoke alone. No actual provider requests
 were made by this integration; all unit tests use invented source metadata and
 values, temporary SQLite, and mock transport callbacks.
+
+## Explicit rolling collection
+
+A separately selected collector may now schedule the four exact `neso-daily-*`
+link keys. The fixed 2026 archive requires the existing explicit manual import;
+collection only reads retained archive observations, never automatically polls
+that static-year source. The rolling product is still preliminary actual,
+not a live measurement. All links remain independent GB-end measurements,
+never a complete cross-border total.
+
+New rolling streams begin two eligible London days back; an existing scheduled
+cursor resumes its exact complete-day boundary. A gap exceeding seven calendar
+days fails closed, without resetting to today or filling omitted periods. The
+maximum request horizon is the most recent London midnight plus a three-hour
+publication allowance (not a guarantee). Each six-hour tick requests one
+complete local day, 46/48/50 distinct native half-hours; once caught up the
+latest complete day is revisited to detect revisions. A missing or incomplete
+day never advances the cursor, even when a manual import exists later than it.
+The current rolling retention range and documented exclusion still apply.
+
+All four rolling jobs share one process-local NESO sequence budget. The
+existing exact three-request contract and minimum five seconds between starts
+are preserved; at least five seconds also separate sequences, including after
+cancellation. HTTP Retry-After delays all link jobs, temporary/incomplete
+availability backs off from one hour to at most one day (or the longer server
+requirement), and changed identity/rights/metadata fail closed. No more than
+one complete-day sequence may run concurrently for NESO. The shared Store
+checks rights and atomically commits the corresponding scheduled observations
+and cursor. `neso_named_link_collect_registry` joins the already reviewed
+operations on the four rolling keys while retaining read-only archive access;
+no derivative, price, unreviewed link or other dataset is enabled. Default demo
+and standalone import/read modes remain unchanged.
