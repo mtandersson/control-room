@@ -230,3 +230,44 @@ fn malformed_headers_are_rejected() {
     assert!(Basemap::open(&path).is_err());
     assert!(Basemap::open(dir.path()).is_err());
 }
+
+#[tokio::test]
+async fn online_context_is_explicit_capability_only_and_never_a_server_proxy() {
+    let app = http::router_with_basemap(Basemap::unavailable().with_online_context(true));
+    let response = app
+        .clone()
+        .oneshot(request("GET", "/api/v1/basemap", &[]))
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        r#"{"available":false,"url":null,"online_available":true}"#
+    );
+    for path in [
+        ARCHIVE,
+        "/api/v1/basemap/tiles/0/0/0.pbf",
+        "/assets/basemap.pbf",
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(request("GET", path, &[]))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("context.pmtiles");
+    std::fs::write(&path, FIXTURE).unwrap();
+    let both = http::router_with_basemap(Basemap::open(&path).unwrap().with_online_context(true));
+    let response = both
+        .oneshot(request("GET", "/api/v1/basemap", &[]))
+        .await
+        .unwrap();
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.unwrap(),
+        r#"{"available":true,"url":"/assets/basemap.pmtiles","online_available":true}"#
+    );
+}

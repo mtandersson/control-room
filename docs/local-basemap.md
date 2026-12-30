@@ -1,4 +1,4 @@
-# Optional local geographic context (PMTiles)
+# Optional geographic context (local PMTiles or online OpenFreeMap)
 
 Control Room draws approximate electricity bidding-zone boundaries with no network or separate map service. A local regional basemap is optional; the application remains usable without WebGL or an archive. This step adds geographic context, not additional power measurements or exact electrical infrastructure.
 
@@ -57,7 +57,63 @@ Set `CONTROL_ROOM_BASEMAP` to the path of a compatible local, read-only archive 
 
 The Rust server exposes availability at `/api/v1/basemap` and only the configured archive at the fixed `/assets/basemap.pmtiles` URL. No request parameter can select a local file. The file is served over ordinary HTTP byte ranges (206/416) without whole-archive compression; HEAD and ETag conditionals are supported. Data is streamed in bounded 64 KiB reads. A malformed header, missing or changed archive is not advertised as available; source paths are not returned to clients.
 
-The browser dynamically loads the [PMTiles reader](https://docs.protomaps.com/pmtiles/maplibre) (BSD-3-Clause npm package) only when configured. It uses a custom muted [Protomaps v4 layer style](https://docs.protomaps.com/basemaps/layers) with neutral slate earth/land cover, water, boundaries and roads; no hosted tile, sprite, font or glyph requests. The base avoids the thematic price palette so land outside a bidding zone does not suggest a price. The existing approximate bidding-zone polygons and schematic flow overlays remain above the base. Source credits are visible beneath the map and in its attribution control. The archive's extent determines where richer context is available. At settled map zoom 4.5 and above, a small viewport-scaled set of country names, capitals and large cities is selected from the archive's documented `places` layer. Browser HTML/system-font labels require no bundled font, glyph service or fetched gazetteer. The existing price-zone and flow labels always take priority; local place names are excluded from those labels, map controls, credits and projected flow paths. Geographic names are decorative, pointer-inert, and never replace the accessible energy data tables. An archive without the places layer still works normally. Street-scale detail remains follow-up work.
+The browser dynamically loads the [PMTiles reader](https://docs.protomaps.com/pmtiles/maplibre) (BSD-3-Clause npm package) only when configured. It uses a custom muted [Protomaps v4 layer style](https://docs.protomaps.com/basemaps/layers) with neutral slate earth/land cover, water, boundaries and roads; no hosted tile, sprite, font or glyph requests. The base avoids the thematic price palette so land outside a bidding zone does not suggest a price. The existing approximate bidding-zone polygons and schematic flow overlays remain above the base. Source credits are visible beneath the map and in its attribution control. The archive's extent determines where richer context is available. At settled map zoom 4.5 and above, a small viewport-scaled set of country names, capitals and large cities is selected from the archive's documented `places` layer. Browser HTML/system-font labels require no bundled font, glyph service or fetched gazetteer. The existing price-zone and flow labels always take priority; local place names are excluded from those labels, map controls, credits and projected flow paths. Geographic names are decorative, pointer-inert, and never replace the accessible energy data tables. An archive without the places layer still works normally. With a suitable higher-zoom archive, the map progressively reveals more roads, settlements, buildings and street labels from supported local layers; the archive determines the available resolution and coverage. The map allows at most two levels of overzoom above the archive maximum (with overview mode still available to zoom 8), capped at 16.
+
+
+## Optional online detailed map
+
+For a quick, web-based geographic context map without a local archive or
+account, explicitly enable the browser-only capability:
+
+```sh
+CONTROL_ROOM_ENABLE_OPENFREEMAP=1 CONTROL_ROOM_BIND=127.0.0.1:8080 cargo run --locked
+```
+
+As usual, build/embed the frontend before compiling the Rust executable. In
+the browser choose **Online detailed map** beneath the map after reading its
+notice, then use the normal map pan/zoom controls. It remembers that explicit
+choice in browser local storage (if available). **Use offline map** removes the
+choice and cancels outstanding tile requests; the configured local archive
+or bundled approximate zones remain available. Disable the capability
+(unset the environment variable and restart) to prevent any online map
+requests even in a browser which previously enabled it. In containers, use
+the same explicit environment variable; neither a second process nor an API
+key is needed.
+
+This option uses the public [OpenFreeMap quick start](https://openfreemap.org/quick_start/)
+and [OpenMapTiles schema](https://openmaptiles.org/docs/schema/). Read the
+provider's [terms](https://openfreemap.org/tos/) and
+[privacy notice](https://openfreemap.org/privacy/) before enabling it. Public
+interactive tile service availability is best effort. The browser sends
+normal viewport tile requests directly to OpenFreeMap: IP address and map
+area and, according to browser referrer policy, site origin may be visible
+to the provider. No energy readings, database paths, tokens, user selection
+or historical timestamps are included in tile URLs. The application does
+not proxy, download archives, harvest tiles, prefetch offline regions or
+request external styles, fonts, glyphs or sprites. Respect the provider's
+current terms and limits; for offline or controlled production deployments
+prefer a reviewed local archive or a separately configured self-hosted
+basemap. OpenFreeMap itself is [self-hostable](https://openfreemap.org/).
+
+At runtime, the stable official TileJSON endpoint determines the current
+planet snapshot. Strict validation accepts only the documented
+OpenMapTiles vector layers and exactly one HTTPS template on
+`tiles.openfreemap.org/planet/<snapshot>/{z}/{x}/{y}.pbf` in the reviewed
+format, native zoom 0–14. Unknown schemas, redirects, malformed metadata,
+oversized, failed or timed-out responses cause fallback (15-second request limit); arbitrary metadata URL or
+HTML is not used. MapLibre requests only validated native tiles for normal interactive rendering.
+Native map detail varies by zoom: water, parks/landcover, major and minor
+roads, buildings and settlement/street labels appear as their source layers
+are available. Zoom 15–16 overzooms existing vector data; it does not
+invent finer data. The thematic zone shading becomes more transparent
+at higher zoom so geographic context remains visible, and the same zone
+and flow selection/data overlays remain on top. This is geographic context,
+not a terrain-elevation model, verified cable route or operational map.
+
+Attribution is shown in the map control and beneath the map (OpenFreeMap,
+OpenMapTiles, © OpenStreetMap contributors and ODbL). No archive from this
+public service is copied into the repository. The choice is strictly
+optional; no external map HTTP requests in the default deployment.
 
 ## Failure and tests
 
@@ -66,6 +122,7 @@ Missing optional configuration retains the existing zone-only map. Invalid vecto
 Test fixture: `tests/fixtures/synthetic-context.pmtiles` is a 313-byte archive with two entirely invented shapes, generated by `python3 scripts/make-test-basemap.py tests/fixtures/synthetic-context.pmtiles`. It contains no licensed OSM data and is **for tests only**, never actual geographic context. It tests HTTP and browser integration without fetching a large archive. It is not a suitable default map and is not embedded in production assets.
 
 - `cargo test --locked --test basemap`: availability, byte ranges including suffix and open-ended forms, invalid/multiple ranges, HEAD, ETags, two concurrent streamed reads, file change and malformed header.
+- `frontend/tests/online-basemap.browser.mjs`: optional Chromium regression using two loopback instances and intercepted **invented** OpenMapTiles metadata/geometry; zero external network. Start an instance with both the fixture PMTiles path and the explicit online flag, another with neither, and a disposable Chromium profile initially at `about:blank` with local DevTools. Pass debug, enabled and disabled loopback URLs as documented at the top of the script. Verifies browser consent/revocation/reload, high native zoom requests, local fallback, attribution, and mobile layout.
 - `frontend/tests/basemap.browser.mjs`: optional Chromium smoke test with three isolated loopback instances (fixture configured, no archive and bad metadata), verifies 206 reads, visible attribution, zero external HTTP requests, desktop/mobile layout, no fabricated place labels in the invented fixture and retained zone/flow markers on fallback. With a reviewed local archive containing places, add `--real-places` to verify zoom-gated labels, collision avoidance, keyboard focus, mobile and no glyph requests. See usage at the top of the test script.
 
 The real low-zoom regional archive described above was also validated in local Chromium: 53 synthetic zone and 100 synthetic flow overlays remained usable in Europe and Nordic views; actual OSM land and water appeared with visible ODbL/OpenStreetMap attribution, local HTTP 206 range reads, no external HTTP assets, no horizontal overflow at 390px, and the unchanged zone-only fallback. The geographic archive itself is not a test fixture or repository artifact.

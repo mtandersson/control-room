@@ -11,9 +11,10 @@
   import type { MapSnapshot, Border } from './model';
   import { selectLabels } from './marker-layout';
   import type { LabelCandidate } from './marker-layout';
-  import { labelCrossesFlow, majorPlaces, MIN_PLACE_ZOOM } from './place-labels';
+  import { labelCrossesFlow, majorPlaces, roadLabels, MIN_PLACE_ZOOM } from './place-labels';
   import type { ScreenSegment, PlaceLabel } from './place-labels';
-  import { attachBasemap, removeBasemap } from './basemap';
+  import { attachLocalBasemap, attachOnlineBasemap, contextCapability, removeBasemap, CONTEXT_SOURCE } from './basemap';
+  import { rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
   let { snapshot, selected, onSelect, showPrice, showFlow, initialRegion='nordic', selectedSeries, onSelectBorder }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; showPrice: boolean; showFlow: boolean; initialRegion?:'nordic'|'europe';selectedSeries?:string; onSelectBorder?:(id:string)=>void } = $props();
@@ -22,6 +23,29 @@
   let loaded = $state(false);
   let unavailable = $state(false);
   let contextStatus = $state<ContextStatus>('zones');
+  let onlineOffered=$state(false),onlineChosen=$state(false),onlineFailed=$state(false);
+  let localAvailable=false,contextController:AbortController|undefined;
+  function localPreference():Storage|null {try{return window.localStorage;}catch{return null;}}
+  async function selectContext(wantOnline:boolean,failed=false) {
+    const currentMap=map;if(!currentMap||unavailable)return;
+    contextController?.abort();
+    const active=new AbortController();contextController=active;
+    removeBasemap(currentMap);discardContextMarkers();
+    onlineChosen=wantOnline&&onlineOffered;onlineFailed=failed;
+    contextStatus=onlineChosen||localAvailable?'loading':failed?'unavailable':'zones';
+    const result=onlineChosen?await attachOnlineBasemap(currentMap,active.signal):
+      localAvailable?await attachLocalBasemap(currentMap,active.signal):contextStatus;
+    if(active.signal.aborted)return;
+    if(onlineChosen&&result!=='online'){
+      rememberOnline(localPreference(),false);void selectContext(false,true);return;
+    }
+    contextStatus=result;
+    renderContextLabels(currentMap);
+  }
+  function toggleOnline(){
+    const next=!onlineChosen;rememberOnline(localPreference(),next);
+    void selectContext(next);
+  }
   let markers: Marker[] = [];
   let contextMarkers: Marker[] = [];
   let contextKey = '';
@@ -97,15 +121,17 @@
   }
   function renderContextLabels(currentMap:GLMap) {
     const zoom=currentMap.getZoom(), view=lastView;
-    if(contextStatus!=='context'||unavailable||!view||zoom<MIN_PLACE_ZOOM||!currentMap.getSource('osm-context')) {
+    if((contextStatus!=='context'&&contextStatus!=='online')||unavailable||!view||zoom<MIN_PLACE_ZOOM||!currentMap.getSource(CONTEXT_SOURCE)) {
       discardContextMarkers();return;
     }
     // Query only already-loaded local vector tiles after the camera settles.
     // An archive without places is still a valid context map.
-    if(currentMap.isMoving()||!currentMap.isSourceLoaded('osm-context'))return;
+    if(currentMap.isMoving()||!currentMap.isSourceLoaded(CONTEXT_SOURCE))return;
     let places:PlaceLabel[];
     try {
-      places=majorPlaces(currentMap.querySourceFeatures('osm-context',{sourceLayer:'places',filter:['any',['==',['get','kind'],'country'],['all',['==',['get','kind'],'locality'],['==',['get','kind_detail'],'city']]]}),zoom);
+      const online=contextStatus==='online';
+      places=majorPlaces(currentMap.querySourceFeatures(CONTEXT_SOURCE,{sourceLayer:online?'place':'places'}),zoom,online?'openmaptiles':'protomaps');
+      if(zoom>=12)places.push(...roadLabels(currentMap.querySourceFeatures(CONTEXT_SOURCE,{sourceLayer:online?'transportation_name':'roads'}),zoom));
     } catch {discardContextMarkers();return;}
     const width=container.clientWidth,height=container.clientHeight;
     const mapRect=container.getBoundingClientRect();
@@ -144,7 +170,7 @@
     }
     // Table/flow markers take precedence; even a dense archive can place only
     // a small, viewport-scaled set of contextual labels.
-    const limit=Math.min(zoom<5.5?6:14,Math.max(1,Math.floor(width*height/40000)));
+    const limit=Math.min(zoom<5.5?6:zoom<10?14:32,Math.max(1,Math.floor(width*height/(zoom<10?40000:16000))));
     const chosen=selectLabels(candidates,width,height,limit,occupied);
     const byPlace=new Map(places.map(place=>[place.id,place]));
     const key=JSON.stringify(chosen.map(item=>byPlace.get(item.id)));
@@ -287,11 +313,10 @@
       map.on('load', () => {
         if(map)installArrowImage(map);
         loaded = true; zoom(initialRegion);
-        if (map && !controller.signal.aborted) void attachBasemap(map, controller.signal).then(status => {
-          if (!controller.signal.aborted) {
-            contextStatus = status === 'context' && !map?.getSource('osm-context') ? 'unavailable' : status;
-            if(map)renderContextLabels(map);
-          }
+        if (map && !controller.signal.aborted) void contextCapability(controller.signal).then(capability => {
+          if(controller.signal.aborted||unavailable||!capability)return;
+          onlineOffered=capability.online;localAvailable=capability.local;
+          void selectContext(onlineOffered&&rememberedOnline(localPreference()));
         });
       });
       map.on('movestart',discardContextMarkers);
@@ -315,16 +340,22 @@
       map.on('mouseout',()=>{if(map)map.getCanvas().style.cursor='';});
       map.on('error', event => {
         if (!loaded) { console.warn('Map unavailable', event.error); unavailable = true; }
-        else if (map?.getSource('osm-context')) {
-          const currentMap = map;
-          contextStatus = 'unavailable';discardContextMarkers();
-          queueMicrotask(() => { if (!controller.signal.aborted) removeBasemap(currentMap); });
+        else if (map?.getSource(CONTEXT_SOURCE)&&!contextController?.signal.aborted) {
+          const currentMap=map,active=contextController;
+          const wasOnline=onlineChosen;
+          active?.abort();
+          contextStatus='unavailable';discardContextMarkers();
+          queueMicrotask(()=>{
+            if(controller.signal.aborted||active!==contextController)return;
+            if(wasOnline){rememberOnline(localPreference(),false);void selectContext(false,true);}
+            else removeBasemap(currentMap);
+          });
         }
       });
-      map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true;discardContextMarkers(); });
+      map.getCanvas().addEventListener('webglcontextlost', () => { unavailable = true;contextController?.abort();discardContextMarkers(); });
     } catch { unavailable = true; }
     const observer = new ResizeObserver(() => {map?.resize();if(map&&loaded&&lastView)updateMap(lastView.data,lastView.active,lastView.withPrice,lastView.withFlow,lastView.activeSeries);}); observer.observe(container);
-    return () => { controller.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
+    return () => { controller.abort(); contextController?.abort(); observer.disconnect(); discardContextMarkers();discardMarkers(); map?.remove(); };
   });
 </script>
 
@@ -335,13 +366,25 @@
   {:else}
     <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
     <span class="map-reference">SCHEMATIC FLOW · NOT CABLE ROUTES</span>
-    <span class="context-label" role="status">{contextStatus === 'context' ? 'LOCAL OSM CONTEXT' : contextStatus === 'unavailable' ? 'CONTEXT UNAVAILABLE · ZONES ONLY' : 'APPROXIMATE ZONES'}</span>
+    <span class="context-label" role="status">{contextStatus === 'context' ? 'LOCAL OSM CONTEXT' : contextStatus === 'online' ? 'ONLINE OSM CONTEXT' : contextStatus === 'loading' ? 'LOADING MAP CONTEXT' : contextStatus === 'unavailable' ? 'CONTEXT UNAVAILABLE · ZONES ONLY' : 'APPROXIMATE ZONES'}</span>
   {/if}
 </div>
 {#if contextStatus === 'context' && !unavailable}
   <div class="context-credit">Map context: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · <a href="https://docs.protomaps.com/basemaps/downloads">Protomaps</a> · <a href="https://opendatacommons.org/licenses/odbl/">ODbL</a> · Natural Earth. Coverage depends on the archive.</div>
 {/if}
+{#if contextStatus === 'online' && !unavailable}
+  <div class="context-credit">Map context: <a href="https://openfreemap.org/">OpenFreeMap</a> · © <a href="https://openmaptiles.org/">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · <a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>. Geographic context is not electricity infrastructure.</div>
+{/if}
+{#if onlineOffered && !unavailable}
+  <div class="online-choice">
+    <button type="button" aria-pressed={onlineChosen} onclick={toggleOnline}>{onlineChosen?'Use offline map':'Online detailed map'}</button>
+    <p>Optional detailed OpenStreetMap context. Enabling sends your IP, map area and site origin to OpenFreeMap; your choice is saved on this browser. <a href="https://openfreemap.org/tos/">Terms</a> · <a href="https://openfreemap.org/privacy/">Privacy</a>.</p>
+    {#if onlineFailed}<p role="status">Online context unavailable. Using offline fallback; try again when ready.</p>{/if}
+  </div>
+{/if}
 <style>
+  .online-choice {display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:#bcd3de;padding-top:8px;}
+  .online-choice p {margin:0;flex:1;min-width:160px;}
   .context-credit { font-size:11px; color:#bcd3de; padding:6px 0 0; }
   .map-wrap { position:relative; min-height: 430px; height: clamp(430px, 60vh, 690px); overflow: hidden; background:#0a1a29; border-radius: 12px; }
   .map { width:100%; height:100%; }
@@ -357,6 +400,7 @@
   :global(.zone-marker span) { font-size:10px; color:#e4edf0; white-space:nowrap; }
   :global(.place-marker) {font:600 11px system-ui,sans-serif;line-height:15px;max-width:172px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none!important;color:#c2d0d5;text-shadow:0 1px 3px #071521,0 0 4px #071521;z-index:0;}
   :global(.place-marker.country) {letter-spacing:.065em;text-transform:uppercase;color:#b1c2cb;}
+  :global(.place-marker.road) {font-size:10px;font-weight:450;color:#d4c7a6;}
   :global(.place-marker.city)::before {content:'·';margin-right:4px;color:#c2d0d5;}
   :global(.flow-marker) { pointer-events:none; display:grid; justify-items:center; gap:0; color:#b3fff2; }
   :global(.selectable-flow) { pointer-events:auto; background:transparent!important; border:0!important; padding:0; cursor:pointer; border-radius:4px; }

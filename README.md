@@ -68,7 +68,7 @@ For optional persistent imports or scheduled collection, follow [container persi
 
 ### Optional local geographic context
 
-The default map uses bundled approximate bidding-zone geometry, not an external map service. A compatible PMTiles archive can be configured locally for richer context. Only an archive explicitly cleared for **entire-file public download** may be used. Follow [local basemap](docs/local-basemap.md) for the configuration, licence obligations and fallback behavior. No archive is downloaded automatically.
+The default map uses bundled approximate bidding-zone geometry, not an external map service. A compatible PMTiles archive can be configured locally for richer context. Only an archive explicitly cleared for **entire-file public download** may be used. Follow [local basemap](docs/local-basemap.md) for the configuration, licence obligations and fallback behavior. No archive is downloaded automatically. For street-level detail without preparing an archive, set `CONTROL_ROOM_ENABLE_OPENFREEMAP=1` and choose **Online detailed map** in the browser. The browser only contacts OpenFreeMap after this explicit opt-in; see [detailed context, terms and privacy](docs/local-basemap.md#optional-online-detailed-map).
 
 ### Optional one-off flow import (operator only)
 
