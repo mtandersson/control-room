@@ -114,11 +114,10 @@ day-ahead NTC; for LT–LV and LT–PL, Litgrid's (CC BY 4.0) through the Grid A
 The connections EE–LV and GB–NO2 have neither; there, with `ENTSOE`, it is the
 capacity offered to the day-ahead auction. The measures are not comparable.
 PL–UA has none, and without `ENTSOE` more are missing.
-Türkiye and Bosnia and Herzegovina have no day-ahead price in any source read
-here, and Cyprus and Ukraine have one only with `ENTSOE`. No exchange was found
-that publishes one for Bosnia and Herzegovina, and Türkiye's shows its prices only to
-registered accounts. Great Britain, Ukraine and Moldova have their own sections
-below.
+Bosnia and Herzegovina has no day-ahead price: no exchange was found that
+publishes one. Cyprus and Ukraine have one only with `ENTSOE`, and Türkiye only
+with an EPİAŞ account. Great Britain, Ukraine, Moldova and Türkiye have their own
+sections below.
 
 ENTSO-E leaves a point out when its value equals the one before
 ([curve type A03](https://eepublicdownloads.entsoe.eu/clean-documents/EDI/Library/Introduction_of_different_time_series_v1.4.1.pdf),
@@ -129,8 +128,8 @@ carried past the end of the period ENTSO-E published. Within a period, a value
 that was never reported cannot be told apart from a repeated one.
 
 The first read of each series after a start reaches seven days back, except
-Great Britain's flows (12 hours), market index (24 hours) and exchange rate (the
-latest only).
+Great Britain's flows (12 hours), market index (24 hours) and exchange rate, and
+Türkiye's exchange rate (the latest only).
 The server reads one series at a time and only while the page is open, plus
 ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
@@ -176,6 +175,26 @@ its date are shown with it. The whole chart uses the same rate.
 
 OPEM states a price for hours in which nothing was traded too, set by its rules.
 Those hours are left out.
+
+## Türkiye
+
+The exchange EPİAŞ shows its prices to registered accounts only. Register on its
+[transparency platform](https://seffaflik.epias.com.tr/), follow the link in the
+activation mail, and set `EPIAS_USERNAME` and `EPIAS_PASSWORD`. In `.env`, put a
+password that contains `$`, `#` or spaces in single quotes. In a container, pass
+them through with `-e EPIAS_USERNAME -e EPIAS_PASSWORD`; Docker's `--env-file`
+would send the quotes as part of the password. Both are sent to
+`giris.epias.com.tr` only, which answers with a ticket for
+`seffaflik.epias.com.tr`. If EPİAŞ rejects them, the server says so in its log
+and does not try again until it is restarted.
+
+| Shown | Source | Notes |
+| --- | --- | --- |
+| Day-ahead price | EPİAŞ, market clearing price | TRY, Turkish time |
+| TRY to EUR | ECB daily reference rate | The original price, the rate and its date are shown with the price |
+
+No terms of use for the data were found on EPİAŞ' sites, so it is for private
+use only.
 
 ## Production and frequency
 

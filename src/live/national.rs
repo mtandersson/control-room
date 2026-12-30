@@ -3,14 +3,16 @@
 //!
 //! - Ukraine: the hryvnia price ENTSO-E publishes, needs its token
 //! - Moldova: the leu price of the exchange OPEM, no key
+//! - Türkiye: the lira price of the exchange EPİAŞ, needs an account (`epias`)
 //!
-//! Each is converted with the country's own central bank rate.
+//! Each is converted with a central bank rate.
+use super::epias;
 use super::europe::PRICE;
-use super::gb::Point;
-use super::service::{Fetch, url};
+use super::gb::{self, Point};
+use super::service::{Fetch, Post, url};
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::{
-    Europe::{Chisinau, Kyiv},
+    Europe::{Chisinau, Istanbul, Kyiv},
     Tz,
 };
 use roxmltree::{Document, Node};
@@ -24,6 +26,8 @@ const BNM: &str = "https://www.bnm.md/en/official_exchange_rates";
 const OPEM_PRICE: &str = "opem.day_ahead";
 const NBU_RATE: &str = "nbu.eur_per_uah";
 const BNM_RATE: &str = "bnm.eur_per_mdl";
+const EPIAS_PRICE: &str = "epias.day_ahead";
+const TRY_RATE: &str = "ecb.eur_per_try";
 
 pub(super) struct National {
     /// Zone id, which is also the entity of its series in the cache.
@@ -45,9 +49,17 @@ impl National {
     pub fn needs_entsoe(&self) -> bool {
         self.price.0 == PRICE
     }
+    /// Whether the price can be read with the credentials there are.
+    pub fn readable(&self, entsoe: bool, epias: bool) -> bool {
+        match self.price.0 {
+            PRICE => entsoe,
+            EPIAS_PRICE => epias,
+            _ => true,
+        }
+    }
 }
 
-pub(super) const ZONES: [National; 2] = [
+pub(super) const ZONES: [National; 3] = [
     National {
         zone: "UA",
         currency: "UAH",
@@ -70,12 +82,24 @@ pub(super) const ZONES: [National; 2] = [
         bank: "National Bank of Moldova",
         time: Chisinau,
     },
+    National {
+        zone: "TR",
+        currency: "TRY",
+        price: (EPIAS_PRICE, "epias"),
+        price_unit: "TRY/MWh",
+        rate: (TRY_RATE, "ecb"),
+        rate_unit: "EUR/TRY",
+        measure: "Turkish day-ahead from EPİAŞ",
+        bank: "European Central Bank",
+        time: Istanbul,
+    },
 ];
 
 /// Reads a series that is neither the Grid API's nor ENTSO-E's; the outer
 /// `None` says that `name` is not one of these.
 pub(super) async fn read(
     fetch: &Fetch,
+    epias: Option<&Post>,
     name: &str,
     back: Duration,
     now: DateTime<Utc>,
@@ -84,6 +108,11 @@ pub(super) async fn read(
         OPEM_PRICE => opem(fetch, now - back, now).await,
         NBU_RATE => nbu(fetch, now - back, now).await,
         BNM_RATE => bnm(fetch, now - back, now).await,
+        TRY_RATE => gb::rate(fetch, "TRY", now).await,
+        EPIAS_PRICE => match epias {
+            Some(post) => epias::day_ahead(post, now - back, now).await,
+            None => None,
+        },
         _ => return None,
     })
 }
@@ -94,7 +123,7 @@ fn text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 }
 
 /// Local midnights at the start and the end of a day.
-fn bounds(day: NaiveDate, zone: Tz) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+pub(super) fn bounds(day: NaiveDate, zone: Tz) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
     let midnight = |day: NaiveDate| {
         let local = zone.from_local_datetime(&day.and_time(NaiveTime::MIN));
         Some(local.single()?.with_timezone(&Utc))
@@ -370,7 +399,7 @@ mod tests {
         let (now, back) = (Utc::now(), Duration::days(7));
         for name in [OPEM_PRICE, BNM_RATE] {
             let count = async |fetch: Fetch| {
-                let points = read(&fetch, name, back, now).await.unwrap()?;
+                let points = read(&fetch, None, name, back, now).await.unwrap()?;
                 assert!(points.is_sorted_by_key(|p| p.0));
                 Some(points.len())
             };

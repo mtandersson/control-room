@@ -225,24 +225,25 @@ pub(super) async fn market_index(fetch: &Fetch, now: DateTime<Utc>) -> Option<Ve
     ))
 }
 
-/// EUR per GBP and the day the ECB set it.
-pub(super) async fn rate(fetch: &Fetch, now: DateTime<Utc>) -> Option<Vec<Point>> {
+/// EUR per unit of `currency` and the day the ECB set it.
+pub(super) async fn rate(fetch: &Fetch, currency: &str, now: DateTime<Utc>) -> Option<Vec<Point>> {
     let body = fetch(url(ECB, &[])).await?;
-    let (date, pounds) = parse_rate(std::str::from_utf8(&body).ok()?)?;
+    let (date, per_euro) = parse_rate(std::str::from_utf8(&body).ok()?, currency)?;
     let start = date.and_time(NaiveTime::MIN).and_utc();
     (now - start < Duration::days(RATE_DAYS))
-        .then(|| vec![(start, start + Duration::days(1), 1.0 / pounds)])
+        .then(|| vec![(start, start + Duration::days(1), 1.0 / per_euro)])
 }
 
-/// The quoted rate is pounds per euro.
-fn parse_rate(xml: &str) -> Option<(NaiveDate, f64)> {
-    let after = |text: &'static str, from: &str| {
+/// The quoted rate is units of the currency per euro.
+fn parse_rate(xml: &str, currency: &str) -> Option<(NaiveDate, f64)> {
+    let after = |text: &str, from: &str| {
         let rest = &from[from.find(text)? + text.len()..];
         Some(rest[..rest.find('\'')?].to_owned())
     };
     let date = after("time='", xml)?.parse().ok()?;
-    let pounds: f64 = after("currency='GBP' rate='", xml)?.parse().ok()?;
-    (pounds > 0.0 && pounds.is_finite()).then_some((date, pounds))
+    let quoted = format!("currency='{currency}' rate='");
+    let per_euro: f64 = after(&quoted, xml)?.parse().ok()?;
+    (per_euro > 0.0 && per_euro.is_finite()).then_some((date, per_euro))
 }
 
 /// Invented answers in the sources' own shapes.
@@ -255,7 +256,7 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
         "www.ecb.europa.eu" => {
             return Some(
                 format!(
-                    "<Cube time='{}'><Cube currency='GBP' rate='0.8'/></Cube>",
+                    "<Cube time='{}'><Cube currency='GBP' rate='0.8'/><Cube currency='TRY' rate='50'/></Cube>",
                     now.date_naive()
                 )
                 .into_bytes(),
@@ -338,7 +339,10 @@ mod tests {
     #[test]
     fn rate_is_read_from_the_ecb_document() {
         let xml = "<Cube time='2030-01-02'><Cube currency='USD' rate='1.1'/><Cube currency='GBP' rate='0.8'/></Cube>";
-        assert_eq!(parse_rate(xml), Some(("2030-01-02".parse().unwrap(), 0.8)));
-        assert_eq!(parse_rate("<html>"), None);
+        assert_eq!(
+            parse_rate(xml, "GBP"),
+            Some(("2030-01-02".parse().unwrap(), 0.8))
+        );
+        assert_eq!(parse_rate("<html>", "GBP"), None);
     }
 }
