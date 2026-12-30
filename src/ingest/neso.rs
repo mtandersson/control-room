@@ -23,7 +23,7 @@ use tokio::{
 
 const SPACING: Duration = Duration::from_secs(5);
 const MAX_LOOKBACK_DAYS: i64 = 7;
-const PUBLICATION_LAG: TimeDelta = TimeDelta::hours(3);
+const PUBLICATION_ALLOWANCE: TimeDelta = TimeDelta::hours(9);
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum NesoScheduleError {
@@ -33,13 +33,15 @@ pub enum NesoScheduleError {
     Unavailable,
 }
 
-/// The latest eligible boundary is London midnight with three hours' delay.
-/// This is only a conservative request horizon, not a publication guarantee.
+/// Latest eligible London settlement midnight after the usual 08:30 UTC
+/// daily update plus a half-hour allowance. The date comes from UTC, not
+/// local wall time: BST midnight can precede the UTC publication day.
+/// This is a conservative request horizon, not a publication guarantee.
 fn horizon(pilot: NesoPilot, now: DateTime<Utc>) -> Result<DateTime<Utc>, NesoScheduleError> {
     let delay = now
-        .checked_sub_signed(PUBLICATION_LAG)
+        .checked_sub_signed(PUBLICATION_ALLOWANCE)
         .ok_or(NesoScheduleError::Window)?;
-    let date = delay.with_timezone(&London).date_naive();
+    let date = delay.date_naive();
     Ok(day(pilot, date)?.start())
 }
 fn day(pilot: NesoPilot, date: NaiveDate) -> Result<crate::domain::Interval, NesoScheduleError> {
@@ -357,8 +359,8 @@ mod tests {
     fn correct_dst_and_contiguous_restarts() {
         let p = pilot();
         for (now, start, periods) in [
-            ("2026-03-30T06:00:00Z", "2026-03-29T00:00:00Z", 46),
-            ("2026-10-26T06:00:00Z", "2026-10-24T23:00:00Z", 50),
+            ("2026-03-30T10:00:00Z", "2026-03-29T00:00:00Z", 46),
+            ("2026-10-26T10:00:00Z", "2026-10-24T23:00:00Z", 50),
         ] {
             let now = utc(now);
             let start = utc(start);
@@ -384,6 +386,15 @@ mod tests {
         let now = utc("2026-12-29T02:00:00Z");
         let h = horizon(p, now).unwrap();
         assert_eq!(h, utc("2026-12-28T00:00:00Z"));
+        // Daily update remains UTC in summer. The next local midnight must
+        // not become eligible just because the date already rolled in BST.
+        for (now, boundary) in [
+            ("2026-07-14T08:59:59Z", "2026-07-12T23:00:00Z"),
+            ("2026-07-14T09:00:00Z", "2026-07-13T23:00:00Z"),
+            ("2026-07-14T23:30:00Z", "2026-07-13T23:00:00Z"),
+        ] {
+            assert_eq!(horizon(p, utc(now)).unwrap(), utc(boundary));
+        }
         let plan = CalendarPlan::prepare(p, None, now).unwrap();
         let first = plan.next(None, h).unwrap().unwrap();
         assert_eq!(first.interval().start(), utc("2026-12-26T00:00:00Z"));
