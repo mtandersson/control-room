@@ -130,11 +130,15 @@ that was never reported cannot be told apart from a repeated one.
 The first read of each series after a start reaches seven days back, except
 Great Britain's flows (12 hours), market index (24 hours) and exchange rate, and
 Türkiye's exchange rate (the latest only).
-The server reads one series at a time and only while the page is open, plus
-ten minutes. With `REBASE_GRID` it sends about 200 requests a minute and fills
+The server reads one series at a time, around the clock, whether the page is
+open or not. With `REBASE_GRID` it sends about 200 requests a minute and fills
 in a couple of minutes. Without it, about 11 a minute, which leaves room for the
 Swedish view within the open tier and takes about half an hour. Prices are read
 again after an hour, flows after half an hour and capacity after six hours.
+From 12:45 to 15:00 Central European time, a zone that lacks tomorrow's prices
+is asked every ten minutes until it has them. Great Britain, Moldova and Türkiye
+keep to the hour.
+After a restart, a saved series is read again only once it is that old.
 With `ENTSOE` it starts at most 100 series a minute (a flow takes two requests)
 and fills in about five minutes; without `REBASE_GRID` the JAO series still
 follow the open tier's pace. The token allows 400 requests a minute in total,
@@ -302,8 +306,12 @@ memory if it cannot open the file. The public history API uses separate storage.
 
 ## Behaviour and limits
 
-- The first request after a restart reuses the saved values. After five minutes
-  the page shows cached data while one background task refreshes it. Without a
+- The server reads the SE1–SE4 view every five minutes and the Europe view as
+  described above from the moment it starts, also when nobody has the page open.
+  Production, frequency and History are read only when asked for.
+- After a restart the saved values are reused, and the SE1–SE4 sources are not
+  contacted until those values are five minutes old. While a refresh runs, the
+  page shows the values from before. Without a
   snapshot the first request waits for the sources on the map, at most three
   seconds, and the page reads again every other second until all have answered.
 - The Europe view keeps seven days of prices, flows and capacity; newer reads

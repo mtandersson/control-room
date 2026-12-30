@@ -8,6 +8,10 @@ use std::{
 fn command(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_control-room"));
     command.current_dir(dir).stderr(Stdio::piped());
+    // The private view reads its sources from the start. Nothing listens here.
+    command.env("HTTPS_PROXY", "http://127.0.0.1:9");
+    command.env_remove("NO_PROXY").env_remove("no_proxy");
+    command.env_remove("https_proxy");
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
         if name.starts_with("CONTROL_ROOM_") || name == "FINGRID" || name == "ENTSOE" {
