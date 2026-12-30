@@ -6,7 +6,9 @@
   import DayPrices from './DayPrices.svelte';
   import TrendView from './TrendView.svelte';
   import { capacityOf, gridArea, loadLevel, priceScale, shortZone } from './price-scale';
-  import { DARK, watchTheme } from './theme';
+  import { pastFrames } from './past-frames';
+  import { DARK, nextMode, themeFor, watchTheme } from './theme';
+  import type { ThemeMode } from './theme';
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
   import { netImport } from './balance';
@@ -51,7 +53,8 @@
   let panel = $state(false);
   let panelTitle = $state<HTMLElement>();
   let allFlows = $state(false);
-  let theme = $state(DARK);
+  let system = $state.raw(DARK), mode = $state<ThemeMode>('auto');
+  let theme = $derived(themeFor(mode, system));
   const HOUR = 3_600_000;
   const KEPT_HOURS = 7 * 24;
   // The earlier hour shown on the map; null follows the present.
@@ -206,7 +209,7 @@
     if (initial) { zone = initial; panel = view === 'map'; }
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } chosenLink = null; void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
-    const stopTheme = watchTheme(next => theme = next);
+    const stopTheme = watchTheme(next => system = next);
     const power = new AbortController();
     let powerTimer: ReturnType<typeof setTimeout>;
     async function pollFrequency() {
@@ -277,7 +280,7 @@
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta">{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if when === null}<FrequencyChip {frequency} area="NSA"/>{/if}</div>
+    <div class="top-meta"><button type="button" class="theme-choice" title="Colour theme. Auto follows your device." onclick={() => mode = nextMode(mode, system)}>Theme: {mode[0].toUpperCase() + mode.slice(1)}</button>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if when === null}<FrequencyChip {frequency} area="NSA"/>{/if}</div>
   </header>
   {#if error}<p role="alert" class="error">{error}{snapshot ? ` Showing values fetched ${formatInstant(snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
