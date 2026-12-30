@@ -18,7 +18,7 @@
   import WallPanel from './WallPanel.svelte';
   import { displayScale } from './wall-model';
   import EuropeFlows from './EuropeFlows.svelte';
-  import { capacityName, withEurope, zoneConnections } from './europe-model';
+  import { capacityName, expired, withEurope, zoneConnections } from './europe-model';
   import type { EuropeSnapshot } from './europe-model';
   import { QUARTER, direction, formatInstant, formatValue, getJson } from './model';
   import { at, latest, liveMap, liveZone, geometryZone, priceSource, maximumInFlowDirection, settledDays, spotValuePerHour, suspectLatest } from './live-model';
@@ -44,7 +44,8 @@
   let mapData = $derived(withEurope(liveMap(anchors, snapshot, now), europe, now));
   let zoneLabel = $derived(anchors.find(a => a.id === geometryZone(zone))?.label ?? zone);
   // Zones outside Sweden are described by the Europe overview.
-  let abroad = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
+  let abroadZone = $derived(snapshot && !snapshot.zones.some(z => z.id === zone) ? europe?.zones.find(z => z.id === geometryZone(zone)) ?? null : null);
+  let abroad = $derived(abroadZone && expired(abroadZone, now) ? { ...abroadZone, price: null } : abroadZone);
   let abroadBorders = $derived(abroad && europe ? zoneConnections(europe, mapData, abroad.id) : []);
   // Never chart the previous zone's prices while the next ones are on the way.
   let abroadSeries = $derived((europe && europe.series_zone === geometryZone(zone) ? europe.series : []).map(p => ({ ...p, unit: 'EUR/MWh', source: europe?.series_source ?? 'entsoe', quality: 'reported' })));
@@ -239,7 +240,7 @@
       .catch(() => { if (!controller.signal.aborted) { mapError = true; zonesTimer = setTimeout(readZones, POLL_MS); } });
     void readZones();
     // A new delivery interval must show even when no poll has finished.
-    const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(now / QUARTER)) now = Date.now(); }, 5000);
+    const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(now / QUARTER)) { now = Date.now(); refetchEurope(); } }, 5000);
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
@@ -279,7 +280,7 @@
   {#if view === 'map'}
     <section class="map-page" aria-label="Prices and physical flows">
       <h2 class="sr-only">Day-ahead prices and physical flows</h2>
-      <div class={['map-stage', panel && 'with-panel']}>
+      <div class={['map-stage', panel && 'with-panel', when !== null && 'with-past']}>
         <EnergyMap live {theme} {display} {allFlows} snapshot={shown} selected={geometryZone(zone)} initialRegion="nordic" onSelect={selectZone}
           onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} showPrice showFlow panelOpen={panel}
           covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
@@ -520,16 +521,17 @@
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
-  .past-note { position: absolute; z-index: 6; top: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; white-space: nowrap; font-size: 14px; background: var(--card); border: 2px solid var(--map-warn); border-radius: 999px; box-shadow: 0 6px 24px #0004; }
+  .past-note { position: absolute; z-index: 5; top: 56px; left: 10px; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; white-space: nowrap; font-size: 14px; background: var(--card); border: 2px solid var(--map-warn); border-radius: 999px; box-shadow: 0 6px 24px #0004; }
   .past-note strong { color: var(--map-warn); }
   .past-note button { border-radius: 999px; min-height: 34px; }
-  .with-panel .past-note { left: calc(50% - 210px * var(--s, 1)); }
+  .with-past .link-card { top: 108px; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
   @media (max-width: 680px) {
-    .past-note, .with-panel .past-note { top: 108px; left: 8px; right: 8px; transform: none; justify-content: space-between; font-size: 12px; }
+    .past-note { top: 108px; left: 8px; right: 8px; justify-content: space-between; font-size: 12px; }
+    .with-past .link-card { top: 158px; }
     .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
   }

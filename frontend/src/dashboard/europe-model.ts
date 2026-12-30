@@ -56,13 +56,17 @@ export function zoneConnections(europe: EuropeSnapshot, map: MapSnapshot, zone: 
 /** Adds the rest of Europe to the Swedish map. A Swedish reading, which is
  * more detailed, wins over the overview for the same zone or connection.
  * Connections without a measured flow are left off, not drawn as zero. */
+/** Elexon's index arrives after its half hour, and the server keeps the newest
+ * for three hours; every other price stands for the interval it names. */
+export const expired = (zone: EuropeZone, now: number) =>
+  !!zone.price && Date.parse(zone.price.end) + (zone.source === 'elexon' ? 3 * 3600_000 : 0) <= now;
 export function withEurope(map: MapSnapshot, europe: EuropeSnapshot | null, now?: number): MapSnapshot {
   if (!europe) return map;
   // Read from ENTSO-E or through Rebase; the source list says which.
   const source = 'entsoe';
   // Shown as the present, a price whose interval has ended is not one: the
   // overview may be old, since its last refresh failed or the page slept.
-  const prices = new Map(europe.zones.flatMap(z => z.price && !(now !== undefined && Date.parse(z.price.end) <= now) ? [[z.id, { ...z.price, unit: 'EUR/MWh', source: z.source ?? source, quality: z.status }]] : []));
+  const prices = new Map(europe.zones.flatMap(z => z.price && !(now !== undefined && expired(z, now)) ? [[z.id, { ...z.price, unit: 'EUR/MWh', source: z.source ?? source, quality: z.status }]] : []));
   const pair = (a: string, b: string) => [a, b].sort().join('|');
   const measured = new Set(map.borders.filter(b => b.flow.value !== null).map(b => pair(b.a, b.b)));
   const added = europe.borders.flatMap(b => b.flow && !measured.has(pair(b.a, b.b)) ? [{ id: `${b.a}-${b.b}`, a: b.a, b: b.b,

@@ -77,6 +77,9 @@ test('an expired overview price is not shown as the present one', () => {
   assert.equal(withEurope(map, europe, Date.parse('2026-01-01T00:30:00Z')).zones[0].price.value, 4);
   assert.equal(withEurope(map, europe, Date.parse('2026-01-01T01:00:00Z')).zones[0].price, undefined);
   assert.equal(withEurope(map, europe).zones[0].price.value, 4);
+  europe.zones[0].source = 'elexon';
+  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T03:59:00Z')).zones[0].price.value, 4);
+  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T04:00:00Z')).zones[0].price, undefined);
 });
 test('the theme button starts from auto and its first press changes the look', () => {
   assert.equal(themeFor('auto', LIGHT), LIGHT);
