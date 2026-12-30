@@ -1,26 +1,26 @@
 import type { Capacity } from './model';
+import { DARK } from './theme.ts';
+import type { Theme } from './theme.ts';
 
-// Cheapest to most expensive. The order also differs in lightness, so it does
-// not rely on hue alone.
-const COLORS = ['#1f5f8b', '#3f83ad', '#8fb6c9', '#e8d9b0', '#e2a15a', '#b4472f'];
-export const NO_PRICE = '#233240';
 export type PriceScale = { color: (value: number|null|undefined) => string; bins: { color: string; label: string }[] };
 
 /** Colour steps placed at the quantiles of the prices on screen, so that small
  * differences stay visible on a flat day. The legend shows the limits. */
-export function priceScale(values: number[]): PriceScale {
+export function priceScale(values: number[], theme: Pick<Theme, 'prices'|'noPrice'> = DARK): PriceScale {
+  // Cheapest to most expensive.
+  const all = theme.prices;
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   // Compare whole euros, as the tags on the map show them.
   const whole = sorted.map(Math.round);
-  let limits = [...new Set(COLORS.slice(1).map((_, i) => whole[Math.floor((i + 1) * whole.length / COLORS.length)]))]
+  let limits = [...new Set(all.slice(1).map((_, i) => whole[Math.floor((i + 1) * whole.length / all.length)]))]
     .filter(limit => limit > whole[0]);
   // Most zones on one price must not hide the ones that differ.
-  if (!limits.length) limits = [...new Set(whole)].slice(1, COLORS.length);
+  if (!limits.length) limits = [...new Set(whole)].slice(1, all.length);
   // With fewer limits than colours, keep the ends of the scale.
-  const colors = limits.length === 0 ? [COLORS[2]]
-    : Array.from({ length: limits.length + 1 }, (_, i) => COLORS[Math.round(i * (COLORS.length - 1) / limits.length)]);
+  const colors = limits.length === 0 ? [all[2]]
+    : Array.from({ length: limits.length + 1 }, (_, i) => all[Math.round(i * (all.length - 1) / limits.length)]);
   const color = (value: number|null|undefined) =>
-    value == null ? NO_PRICE : colors[limits.filter(limit => Math.round(value) >= limit).length];
+    value == null ? theme.noPrice : colors[limits.filter(limit => Math.round(value) >= limit).length];
   const label = (i: number) => limits.length === 0 ? 'All prices'
     : i === 0 ? `under ${limits[0]}` : i === limits.length ? `${limits[i - 1]}+` : `${limits[i - 1]}–${limits[i]}`;
   return { color, bins: sorted.length ? colors.map((c, i) => ({ color: c, label: label(i) })) : [] };
@@ -33,4 +33,15 @@ export function capacityOf(flow: { mw: number }|null, maximum: number|null, kind
     ? { mw: maximum, kind, share: Math.round(Math.abs(flow.mw) / maximum * 100) }
     : undefined;
 }
-export const loadColor = (share: number) => share >= 90 ? '#ff8a6b' : share >= 70 ? '#f2c14e' : '#9fd0f2';
+/** How full a connection is: the arrow takes its colour from this. */
+export const loadLevel = (share: number|undefined): 'normal'|'warn'|'full' =>
+  share === undefined || share < 70 ? 'normal' : share < 90 ? 'warn' : 'full';
+/** SE_1 to SE1, DE_LU to DE, IT_NORD to IT N. */
+export const shortZone = (id: string) => id.replace(/^(SE|NO|DK)_/, '$1').replace('DE_LU', 'DE').replace('IE_SEM', 'IE').replace('IT_', 'IT ');
+/** The synchronous area a zone's frequency comes from. */
+export const gridArea = (zone: string) =>
+  /^(SE|NO|DK2|FI)/.test(zone) ? 'NSA' : zone === 'GB' ? 'GBSA' : zone === 'IE_SEM' ? 'ISA' : 'CESA';
+/** Arrows left out of the zoomed-out overview unless all flows are asked for. */
+export const LARGE_FLOW_MW = 700;
+export const isMinorFlow = (mw: number|null, share: number|undefined) =>
+  mw === null || Math.abs(mw) < LARGE_FLOW_MW && !(share !== undefined && share >= 70 && Math.abs(mw) > 50);

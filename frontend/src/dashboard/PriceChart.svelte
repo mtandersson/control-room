@@ -8,7 +8,7 @@
   import type { Reading } from './model';
   import { chartTick, formatValue, stepPoints } from './model';
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
-  let { readings, from, to, reference, referenceLabel = 'Demo now', colorFor }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string } = $props();
+  let { readings, from, to, reference, referenceLabel = 'Demo now', colorFor, ink, height = 230 }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
   onMount(() => {
@@ -21,14 +21,14 @@
     const data = stepPoints(readings);
     const referenceInstant = Date.parse(reference);
     const fromInstant = Date.parse(from), toInstant = Date.parse(to);
-    const markLine = { silent: true, symbol: 'none', label: { color: '#f4d28e' }, data: referenceInstant >= fromInstant && referenceInstant <= toInstant ? [{ name: referenceLabel, xAxis: referenceInstant, lineStyle: { color: '#f4d28e' }, label: { formatter: referenceLabel } }] : [] };
+    const markLine = { silent: true, symbol: 'none', label: { color: ink ? ink.axis : '#f4d28e' }, data: referenceInstant >= fromInstant && referenceInstant <= toInstant ? [{ name: referenceLabel, xAxis: referenceInstant, lineStyle: { color: ink ? ink.axis : '#f4d28e' }, label: { formatter: referenceLabel } }] : [] };
     chart?.setOption({
       animation: false,
       grid: { top: 24, left: 44, right: 12, bottom: 42 },
-      textStyle: { fontFamily: 'system-ui, sans-serif', color: '#b2c4d2' },
+      textStyle: { fontFamily: 'system-ui, sans-serif', color: ink?.axis ?? '#b2c4d2' },
       tooltip: { trigger: colorFor ? 'item' : 'axis', renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8' }, confine: true },
-      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: chartTick } },
-      yAxis: { type: 'value', axisLabel: { fontSize: 10, color: '#a3bbc9' }, splitLine: { lineStyle: { color: '#263a48' } } },
+      xAxis: { type: 'time', min: fromInstant, max: toInstant, splitNumber: 3, axisLabel: { color: ink?.axis ?? '#a3bbc9', hideOverlap: true, fontSize: 10, formatter: chartTick } },
+      yAxis: { type: 'value', axisLabel: { fontSize: 10, color: ink?.axis ?? '#a3bbc9' }, splitLine: { lineStyle: { color: ink?.grid ?? '#263a48' } } },
       series: [colorFor
         // One bar per delivery interval, coloured by its own price.
         ? { type: 'custom', markLine,
@@ -38,9 +38,9 @@
             const [x0, y] = api.coord([api.value(0), value]), [x1, zero] = api.coord([api.value(2), 0]);
             return { type: 'rect', shape: { x: x0, y: Math.min(y, zero), width: Math.max(1, x1 - x0 - 0.5), height: Math.abs(zero - y) }, style: { fill: colorFor(value) } };
           } }
-        : { type: 'line', data, symbol: 'none', connectNulls: false, lineStyle: { color: '#73e0d1', width: 2 }, markLine }],
+        : { type: 'line', data, symbol: 'none', connectNulls: false, lineStyle: { color: ink ? ink.axis : '#73e0d1', width: 2 }, markLine }],
     }, { notMerge: true });
   });
 </script>
-<div class="chart" bind:this={container} aria-hidden="true"></div>
-<style>.chart { width:100%; min-width:0; height:230px; }</style>
+<div class="chart" bind:this={container} style:height={`${height}px`} aria-hidden="true"></div>
+<style>.chart { width:100%; min-width:0; }</style>

@@ -1,0 +1,28 @@
+/* The live view follows the system's light or dark setting. The map layers and
+ * charts take the matching colours from theme.ts. */
+.live { --track:#1a2d3f; --card:#101e2c; --map-ink:#fff; --map-warn:#ffb347; --map-full:#ff6464;
+  --map-halo:0 0 3px #08121d,0 0 3px #08121d,0 0 2px #08121d,0 0 2px #08121d; }
+@media (prefers-color-scheme: light) {
+  :root:has(.live) { color-scheme:light; color:#14202b; background:#f4f7fa; --muted:#52677a; --line:#d5dee7; --accent:#0f7a6c; }
+  .live { --track:#e7eef4; --card:#fff; --map-ink:#14202b; --map-warn:#9a4d00; --map-full:#b00e1c;
+    --map-halo:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff,0 0 2px #fff; }
+  .live .panel { background:#fff; }
+  .live button, .live select { color:#14202b; background:#fff; border-color:#b9c7d3; }
+  .live button:hover:not(:disabled), .live button[aria-pressed=true] { background:#e7eef4; border-color:#0f7a6c; }
+  .live a { color:#0b6b5f; }
+  .live thead th { color:#52677a; }
+  .live th, .live td { border-color:#d5dee7; }
+  .live .plain-link { color:#0b6b5f; background:transparent; }
+  .live .brand h1 span { color:#0f7a6c; }
+  .live .brand-mark { background:#e2f2ef; color:#0f7a6c; }
+  .live .chart-head strong { color:#0b6b5f; }
+  .live .notice, .live .sort, .live .toggle-list { color:#52677a; }
+  .live .error, .live .warn { color:#a3360f; }
+  .live .demo-chip { color:#6d4a0c; background:#fbefd6; border-color:#d9bd85; }
+  .live .map-wrap { background:#cfe0ef; }
+  .live .map-wrap .map-fallback { color:#14202b; }
+  .live div.online-choice, .live div.context-credit { color:var(--muted); }
+  .live .map-buttons button, .live .context-label, .live .map-reference { background:#fff; color:#14202b; }
+}
+.live .map-reference { left:auto; right:10px; bottom:34px; }
+.live .context-label { display:none; }

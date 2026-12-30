@@ -8,10 +8,17 @@ CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
 
 ## Views
 
-The first page is the map alone: day-ahead prices as colour, measured flows in
-MW, and the share of capacity where a maximum exists for the time of the flow.
-Selecting a flow shows which measure the share is based on. Area, Links,
-History and Sources hold the rest.
+The first page is the map alone, in the system's light or dark theme: day-ahead
+price as colour, and measured flows as arrows with the figure in MW. An arrow
+turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
+the time of the flow. Borders under 700 MW and under 70 % are hidden until the
+map is zoomed in, or with "All flows". Arrows are placed by hand, see
+[flow-arrows.md](flow-arrows.md).
+
+Selecting a zone opens a panel with today's prices, its connections, production
+by type and, for zones in a synchronous area that is read, the grid frequency.
+Selecting a flow shows which measure its share is based on. Areas, Links and
+History hold the rest; Sources is linked from the legend.
 
 ## Settings in `.env`
 
@@ -89,7 +96,7 @@ connections is fixed in `src/live/europe_catalog.json`.
 
 ## Production and frequency
 
-Two routes without a page of their own yet, both from the Rebase Grid API.
+Two routes behind the zone panel and the Areas view, both from the Rebase Grid API.
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
 as SE1–SE4) and returns, in MW,
