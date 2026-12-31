@@ -698,6 +698,60 @@ try {
   await until("document.querySelector('.explorer td.missing')");
   assert.equal(await text('.explorer [role=alert]'),null);
 
+  // Capacity bars split about a common 0; each half is 100% of the measured
+  // direction's own maximum (NOT a common MW scale). Use invented readings
+  // exercising both canonical endpoints, reversal, measured zero, a missing
+  // maximum, an incomparable trade limit and a share greater than 100%.
+  answers = { ...normal, '/api/v1/live/europe': query => {
+    const data = europe(query.get('zone'));
+    return { body: { ...data, borders: [flow('SE3', 'SE4', 120, 200), flow('DE_LU', 'SE4', -75, 100),
+      flow('SE4', 'LT', 45, 30), flow('DK2', 'SE4', 0, 100), flow('PL', 'SE4', 15, 0),
+      flow('SE4', 'NO_2', 20, 100, 'ntc'), flow('SE4', 'FI', -100, 200), flow('SE4', 'GB', -0.4, 0.5)] } };
+  } };
+  const connectionRows = () => evaluate(`Object.fromEntries([...document.querySelectorAll('.zone-panel .connections li')].map(row => {
+    const track = row.querySelector('.capacity-track'), fill = track.querySelector('i');
+    const t = track.getBoundingClientRect(), f = fill?.getBoundingClientRect();
+    return [row.firstElementChild.textContent.trim(), { direction:track.dataset.direction, mw:row.querySelector('.mw').textContent,
+      share:row.querySelector('.share').textContent.trim(), title:row.querySelector('.share').title,
+      side:f ? (f.right<=t.left+t.width/2+1 ? 'left' : f.left>=t.left+t.width/2-1 ? 'right' : 'crosses') : null,
+      percent:f ? f.width/t.width*100 : 0, colour:fill && getComputedStyle(fill).backgroundColor,
+      decorative:track.getAttribute('aria-hidden') === 'true' && track.tabIndex === -1 }];
+  }))`);
+  const expectBars = async () => {
+    const rows = await connectionRows();
+    assert.equal(rows['from SE3'].direction, 'import'); assert.equal(rows['from SE3'].mw, '120');
+    assert.equal(rows['from SE3'].share, '60 %'); assert.equal(rows['from SE3'].side, 'left');
+    assert.ok(Math.abs(rows['from SE3'].percent-30)<0.2);
+    assert.equal(rows['from FI'].side,'left'); assert.ok(Math.abs(rows['from FI'].percent-25)<0.2);
+    assert.equal(rows['to DE'].direction, 'export'); assert.equal(rows['to DE'].side,'right');
+    assert.match(rows['to DE'].share,/75 %.*High capacity share/); assert.ok(Math.abs(rows['to DE'].percent-37.5)<0.2);
+    assert.equal(rows['to LT'].side,'right'); assert.match(rows['to LT'].share,/150 %.*Near or above capacity/);
+    assert.ok(Math.abs(rows['to LT'].percent-50)<0.2, 'over-limit share is printed, only visual width is capped');
+    assert.equal(rows['with DK2'].direction,'zero'); assert.equal(rows['with DK2'].mw,'0');
+    assert.equal(rows['with DK2'].share,'0 %'); assert.equal(rows['with DK2'].side,null);
+    assert.equal(rows['from PL'].share,'–'); assert.equal(rows['from PL'].side,null);
+    assert.equal(rows['to NO2'].share,'–'); assert.equal(rows['to NO2'].side,null);
+    assert.match(rows['to NO2'].title,/Trading limit.*not comparable/);
+    assert.equal(rows['from GB'].mw,'0.4', 'sub-MW measurement is not displayed as zero');
+    assert.equal(rows['from GB'].direction,'import'); assert.equal(rows['from GB'].side,'left');
+    assert.match(rows['from GB'].share,/80 %.*High capacity share/);
+    assert.ok(Math.abs(rows['from GB'].percent-40)<0.2);
+    assert.notEqual(rows['from SE3'].colour,rows['to DE'].colour);
+    assert.ok(Object.values(rows).every(row=>row.decorative), 'readable direction/share text, decorative non-focusable bars');
+    return rows;
+  };
+  await theme('dark'); await screen(1440,900); await open('/?zone=SE4');
+  await until("document.querySelectorAll('.zone-panel .capacity-track').length===8");
+  const darkBars = await expectBars();
+  await screen(320,800,true); await theme('light');
+  await until("document.querySelector('main.live')?.dataset.theme==='light' && document.querySelector('.zone-panel')?.clientWidth<=320");
+  const lightBars = await expectBars();
+  assert.notEqual(lightBars['from SE3'].colour,darkBars['from SE3'].colour);
+  assert.notEqual(lightBars['to DE'].colour,darkBars['to DE'].colour);
+  assert.ok(await evaluate(`(()=>{const e=document.querySelector('.zone-panel'), t=e.querySelector('.capacity-track').getBoundingClientRect(),
+    [i,z,o]=[...e.querySelectorAll('.capacity-legend span')].map(s=>s.getBoundingClientRect());
+    return e.scrollWidth<=e.clientWidth+1 && i.right<=z.left && z.right<=o.left && Math.abs((z.left+z.right)/2-(t.left+t.right)/2)<1;})()`), 'narrow panel has no horizontal overflow and a legible aligned zero');
+
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');
 } finally { ws.close(); }
