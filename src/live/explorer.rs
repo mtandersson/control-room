@@ -166,9 +166,13 @@ impl Window {
         if self.ids.is_empty() || self.ids.len() > 4096 {
             return Err(ApiError::invalid("Choose 1 to 4096 series."));
         }
+        // Validate order and both bounds before subtracting untrusted times.
+        // The ordered endpoints are then non-negative and bounded, so the
+        // difference cannot overflow even for malicious i64 inputs.
         let in_range = self.from >= 0
             && self.to <= 253402300799
-            && (1..=86400).contains(&(self.to - self.from));
+            && self.from < self.to
+            && self.to - self.from <= 86400;
         in_range
             .then_some(())
             .ok_or(ApiError::invalid("Choose a time span of at most 24 hours."))
@@ -553,6 +557,83 @@ mod tests {
         req.search = Some("' OR 1=1 --".into());
         assert_eq!(observations(&store, &req).await.unwrap()["rows"], json!([]));
     }
+    #[tokio::test]
+    async fn both_http_endpoints_reject_extreme_windows_before_subtraction() {
+        let app = router(fixture().await);
+        const LAST_SECOND: i64 = 253402300799;
+        let invalid = [
+            // In release, these previously wrapped to a small positive span.
+            (i64::MAX, i64::MIN),
+            (i64::MAX, i64::MIN + 86399),
+            (i64::MAX, 0),
+            (0, i64::MAX),
+            (i64::MIN, 0),
+            (-1, 1),
+            (0, 0),
+            (2, 1),
+            (0, 86401),
+            (LAST_SECOND, LAST_SECOND + 1),
+        ];
+        let valid = [
+            (0, 1),
+            (0, 86400),
+            (LAST_SECOND - 86400, LAST_SECOND),
+            (LAST_SECOND - 1, LAST_SECOND),
+        ];
+        for path in ["/api/v1/live/data", "/api/v1/live/data/chart"] {
+            for (from, to, accepted) in invalid
+                .into_iter()
+                .map(|(from, to)| (from, to, false))
+                .chain(valid.into_iter().map(|(from, to)| (from, to, true)))
+            {
+                // An absent series is allowed; it gives an empty, valid result.
+                let mut body = json!({"ids":[999],"from":from,"to":to});
+                if path == "/api/v1/live/data" {
+                    body["sort"] = json!("start");
+                    body["desc"] = json!(false);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Http::builder()
+                            .method("POST")
+                            .uri(path)
+                            .header("host", "localhost")
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    if accepted {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    },
+                    "{path}, {from}..{to}"
+                );
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let response: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 4096)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let expected = if !accepted {
+                    json!({"code":"invalid_request","message":"Choose a time span of at most 24 hours."})
+                } else if path == "/api/v1/live/data" {
+                    json!({"rows":[],"next":null})
+                } else {
+                    json!({"covered":0,"count":0,"points":[]})
+                };
+                assert_eq!(response, expected, "{path}, {from}..{to}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_private_reads() {
         let app = router(fixture().await);
