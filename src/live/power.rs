@@ -16,8 +16,11 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::{Mutex, Semaphore, watch};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex as SyncMutex},
+};
+use tokio::sync::{Mutex, watch};
 
 /// How far back a zone's hours are read and shown.
 pub(super) fn generation_hours(zone: &str) -> i64 {
@@ -35,6 +38,10 @@ const FREQUENCY_TTL: Duration = Duration::minutes(1);
 const PRODUCTION_RETRY: Duration = Duration::minutes(5);
 /// Poll for a due or cold reading, never a zero-delay HTTP loop.
 const REFRESH_POLL: Duration = Duration::seconds(5);
+/// Bound a selected origin even if it involves multiple provider pages.
+const SELECTED_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// Do not busy-loop when a zone has another collector holding its lock.
+const SELECTED_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 pub(super) const GENERATION_HOURS: i64 = 30;
 /// Albania and North Macedonia report a whole day at a time, during the next
@@ -299,6 +306,23 @@ fn national(data: &[TypeSeries]) -> Vec<(&str, DateTime<Utc>)> {
         .collect()
 }
 
+type Listings = BTreeMap<String, Option<Vec<(String, String)>>>;
+
+struct SelectedJob {
+    entity: String,
+    // Reuse listing results for this visit, even across fair queue turns.
+    listed: Listings,
+}
+
+/// Canonical entities are bounded by the map catalog. One queued or active
+/// entry per entity; a turn that needs more work goes to the back of the FIFO.
+#[derive(Default)]
+struct SelectedQueue {
+    pending: VecDeque<SelectedJob>,
+    active: Option<String>,
+    running: bool,
+}
+
 pub(super) struct Power {
     fetch: Fetch,
     post: Post,
@@ -306,8 +330,8 @@ pub(super) struct Power {
     /// read holds up only its own zone.
     reading: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     foreground: watch::Sender<usize>,
-    /// A bounded targeted refresh. Many browser requests cannot flood providers.
-    selected: Arc<Semaphore>,
+    /// Coalesced targeted refresh queue; at most one provider origin per turn.
+    selected: Arc<SyncMutex<SelectedQueue>>,
     batch_limit: usize,
     /// One lock per area, so a hanging source holds up only its own.
     frequency: [Mutex<Samples>; AREAS.len()],
@@ -355,7 +379,7 @@ impl Power {
             post,
             reading: Arc::default(),
             foreground: watch::Sender::default(),
-            selected: Arc::new(Semaphore::new(1)),
+            selected: Arc::default(),
             batch_limit: usize::MAX,
             frequency: Default::default(),
             store,
@@ -449,7 +473,7 @@ impl Power {
             tokio::select! {
                 biased;
                 _ = foreground.wait_for(|count| *count != 0) => {},
-                result = self.refresh_parts(zone, Utc::now()) => result?,
+                result = self.refresh_parts(zone, Utc::now(), false) => { result?; },
             }
         }
         Ok(true)
@@ -634,7 +658,8 @@ impl Power {
         None
     }
 
-    /// Reads the datasets of the zone that are due and stores the answers.
+    /// Read all due datasets as a fixture helper. Production uses fair turns.
+    #[cfg(test)]
     async fn refresh(&self, entity: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
         let zone = zone_id(entity).unwrap_or(entity);
         let mut listed = BTreeMap::new();
@@ -649,15 +674,20 @@ impl Power {
             let read = self
                 .read_origin(entity, origin, &mut listed, from, to)
                 .await;
-            self.keep(origin, zone, read, now).await;
+            self.keep(origin, zone, read, Utc::now()).await;
         }
         Ok(())
     }
 
     /// Compute the newest stored national values for the operator fallback.
-    async fn refresh_parts(&self, zone: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    async fn refresh_parts(
+        &self,
+        zone: &str,
+        now: DateTime<Utc>,
+        one: bool,
+    ) -> Result<bool, sqlx::Error> {
         if zone != parts::ZONE {
-            return Ok(());
+            return Ok(false);
         }
         let mut generation = Part::default();
         let from = now - Duration::hours(generation_hours(zone));
@@ -666,49 +696,106 @@ impl Power {
             generation.add(origin, found);
         }
         if generation.read.is_some_and(|r| r.succeeded.is_some()) || !generation.data.is_empty() {
-            self.parts.refresh(&national(&generation.data), now).await?;
+            let national = national(&generation.data);
+            if one {
+                return self.parts.refresh_one(&national, now).await;
+            }
+            self.parts.refresh(&national, now).await?;
         }
-        Ok(())
+        Ok(false)
     }
 
-    /// At most one selected-zone refresh across all callers. No HTTP caller
-    /// joins it or waits for its zone's lock. With broad prefetch paused this
-    /// preserves targeted refresh of the zone that someone is viewing.
+    /// Queue a due zone without waiting on provider work. Repeated polls of
+    /// an active or queued zone coalesce, and a different zone gets a fair turn.
     fn schedule_refresh(self: &Arc<Self>, entity: String) {
         if self.store.is_read_only() {
             return;
         }
-        let Ok(permit) = self.selected.clone().try_acquire_owned() else {
+        let mut queue = self.selected.lock().expect("only short queue operations");
+        if queue.active.as_ref() == Some(&entity)
+            || queue.pending.iter().any(|job| job.entity == entity)
+        {
             return;
-        };
-        let service = self.clone();
-        tokio::spawn(async move {
-            let _slot = permit;
-            let lock = service.zone_lock(&entity).await;
-            // Do not cancel a useful refresh already running for this zone;
-            // the next response will see its changes and pick up remaining work.
-            let Ok(_only) = lock.try_lock() else {
-                return;
-            };
-            let _foreground = service.foreground();
-            let now = Utc::now();
-            let result = async {
-                service.refresh(&entity, now).await?;
-                let zone = zone_id(&entity).unwrap_or(&entity);
-                service.refresh_parts(zone, Utc::now()).await
-            }
-            .await;
-            if let Err(error) = result {
-                eprintln!("Selected-zone refresh: cannot read local state: {error}");
-            }
+        }
+        queue.pending.push_back(SelectedJob {
+            entity,
+            listed: Listings::new(),
         });
+        if !queue.running {
+            queue.running = true;
+            let service = self.clone();
+            tokio::spawn(service.run_selected());
+        }
     }
 
-    async fn read_origin<'a>(
+    async fn run_selected(self: Arc<Self>) {
+        loop {
+            let mut job = {
+                let mut queue = self.selected.lock().expect("only short queue operations");
+                let Some(job) = queue.pending.pop_front() else {
+                    queue.running = false;
+                    return;
+                };
+                queue.active = Some(job.entity.clone());
+                job
+            };
+            let more = match self.selected_turn(&mut job).await {
+                Ok(more) => more,
+                Err(error) => {
+                    eprintln!("Selected-zone refresh: cannot read local state: {error}");
+                    false
+                }
+            };
+            {
+                let mut queue = self.selected.lock().expect("only short queue operations");
+                queue.active = None;
+                if more {
+                    queue.pending.push_back(job);
+                }
+            }
+            tokio::time::sleep(SELECTED_PAUSE).await;
+        }
+    }
+
+    /// At most one origin or one German fuel's operator group per turn. The
+    /// selected reader has the existing interactive Grid pacing priority, but
+    /// it does not cancel other zones' unattended jobs: nobody is waiting on
+    /// this network work to receive an HTTP response.
+    async fn selected_turn(&self, job: &mut SelectedJob) -> Result<bool, sqlx::Error> {
+        let lock = self.zone_lock(&job.entity).await;
+        let Ok(_only) = lock.try_lock() else {
+            return Ok(true);
+        };
+        let now = Utc::now();
+        let zone = zone_id(&job.entity).unwrap_or(&job.entity);
+        for origin in origins(zone) {
+            if allowed(origin.source, origin.rights).is_none() {
+                continue;
+            }
+            let previous = self.store.fetched(&origin.job(zone)).await?;
+            if !Fetched::due(previous, now, PRODUCTION_TTL, PRODUCTION_RETRY) {
+                continue;
+            }
+            let (from, to) = refresh_range(zone, origin.kind, now);
+            let result = tokio::time::timeout(
+                SELECTED_LIMIT,
+                self.read_origin(&job.entity, origin, &mut job.listed, from, to),
+            )
+            .await
+            .unwrap_or(None);
+            if allowed(origin.source, origin.rights).is_some() {
+                self.keep(origin, zone, result, Utc::now()).await;
+            }
+            return Ok(true);
+        }
+        self.refresh_parts(zone, now, true).await
+    }
+
+    async fn read_origin(
         &self,
-        entity: &'a str,
+        entity: &str,
         origin: &Origin,
-        listed: &mut BTreeMap<&'a str, Option<Vec<(String, String)>>>,
+        listed: &mut Listings,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Option<Read> {
@@ -719,18 +806,18 @@ impl Power {
     }
 
     /// Every entity of an origin, each listed at most once.
-    async fn listed<'a>(
+    async fn listed(
         &self,
-        entity: &'a str,
+        entity: &str,
         origin: &Origin,
-        listed: &mut BTreeMap<&'a str, Option<Vec<(String, String)>>>,
+        listed: &mut Listings,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Option<Read> {
         let mut parts = Vec::new();
         for entity in origin.entities(entity) {
             if !listed.contains_key(entity) {
-                listed.insert(entity, listing(&self.fetch, entity).await);
+                listed.insert(entity.to_owned(), listing(&self.fetch, entity).await);
             }
             let names = listed.get(entity)?.as_ref()?;
             parts.push(self.many(entity, origin, names, from, to).await?);
@@ -1571,10 +1658,14 @@ mod tests {
         let hanging = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Notify::new());
         let gate = Arc::new(Notify::new());
+        let b_started = Arc::new(Notify::new());
+        let b_gate = Arc::new(Notify::new());
         let (fetch, post) = fake(calls.clone());
         let counted = calls.clone();
         let (flag, entered, release) = (hanging.clone(), started.clone(), gate.clone());
+        let (b_entered, b_release) = (b_started.clone(), b_gate.clone());
         let fetch: Fetch = Arc::new(move |url| {
+            let (b_entered, b_release) = (b_entered.clone(), b_release.clone());
             let (flag, entered, release, counted, fetch) = (
                 flag.clone(),
                 entered.clone(),
@@ -1583,7 +1674,12 @@ mod tests {
                 fetch.clone(),
             );
             Box::pin(async move {
-                if flag.load(Ordering::SeqCst) {
+                let entity = url.path().split('/').nth(4).unwrap_or_default();
+                if entity == "FR" {
+                    b_entered.notify_one();
+                    b_release.notified().await;
+                }
+                if entity == "SE-SE3" && flag.load(Ordering::SeqCst) {
                     counted.fetch_add(1, Ordering::SeqCst);
                     entered.notify_one();
                     release.notified().await;
@@ -1617,16 +1713,73 @@ mod tests {
             1,
             "one bounded target and no duplicate in-flight read"
         );
+        // The unattended worker may make useful progress while A is hung.
+        let origin = origins("BE")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let deferred = AtomicBool::new(false);
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                power.background_origin("BE", "BE", origin, &deferred)
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        );
+        assert!(!deferred.load(Ordering::SeqCst));
+        // B is already queued. Releasing A's failed first origin must give B
+        // the next turn, not continue A's remaining origins or duplicate A.
+        let release_time = Utc::now();
         hanging.store(false, Ordering::SeqCst);
         gate.notify_one();
-        let _finished = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            power.selected.clone().acquire_owned(),
-        )
+        tokio::time::timeout(std::time::Duration::from_secs(1), b_started.notified())
+            .await
+            .unwrap();
+        let a_gen = origins("SE3")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let a_load = origins("SE3")
+            .iter()
+            .find(|o| o.kind == Kind::Consumption)
+            .unwrap();
+        let failed = store.fetched(&a_gen.job("SE3")).await.unwrap().unwrap();
+        assert!(failed.failed && failed.attempted >= release_time - Duration::seconds(1));
+        assert!(
+            failed.left(Utc::now(), PRODUCTION_TTL, PRODUCTION_RETRY)
+                > PRODUCTION_RETRY - Duration::seconds(2)
+        );
+        assert!(
+            store.fetched(&a_load.job("SE3")).await.unwrap().is_none(),
+            "B gets the next turn before A's remaining origins"
+        );
+        for _ in 0..4 {
+            assert_eq!(fast(SE3).await.0, StatusCode::OK);
+        }
+        b_gate.notify_one();
+        // Wait for the fair worker to drain both coalesced visits.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while power.selected.lock().unwrap().running {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .unwrap()
         .unwrap();
-        drop(_finished);
+        let b_gen = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        assert!(
+            store
+                .fetched(&b_gen.job("FR"))
+                .await
+                .unwrap()
+                .unwrap()
+                .succeeded
+                .is_some()
+        );
         // Force a due refresh, then prime a known cached frame.
         store.age(PRODUCTION_RETRY).await;
         power.refresh("SE-SE3", Utc::now()).await.unwrap();
