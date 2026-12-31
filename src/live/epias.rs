@@ -3,8 +3,8 @@
 //! sent with each query.
 use super::gb::Point;
 use super::national::bounds;
+use super::net::{Post, body_of, url};
 use super::reach::{Failure, REACH};
-use super::service::{Post, body_of, url};
 use crate::rights::Confidential;
 use chrono::{DateTime, Days, Duration, NaiveDate, SecondsFormat, Utc};
 use chrono_tz::Europe::Istanbul;
@@ -202,7 +202,7 @@ pub(super) fn fake() -> Post {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::service::iso;
+    use crate::live::net::iso;
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()

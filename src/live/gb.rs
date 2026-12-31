@@ -7,7 +7,7 @@
 //! - flows and generation per fuel: Elexon Insights `FUELINST`
 //!
 //! None of them needs a key.
-use super::service::{Fetch, iso, url};
+use super::net::{Fetch, iso, url};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
 use std::collections::BTreeMap;

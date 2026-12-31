@@ -1,0 +1,198 @@
+//! The one way out to the sources, and what every view's route has in common.
+use super::grid;
+use super::reach::{Failure, REACH};
+use crate::rights::{Confidential, Credit, Operation, RightsKey, Viewer, private_live_registry};
+use axum::http::{HeaderMap, header};
+use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
+use chrono_tz::Europe::Stockholm;
+use futures_util::future::BoxFuture;
+use reqwest::{Client, Url, redirect::Policy};
+use std::sync::Arc;
+
+pub(super) const ELPRISET: &str = "www.elprisetjustnu.se";
+const MAX_BODY: usize = 4 * 1024 * 1024;
+
+/// GET one fixed HTTPS URL. Injected so tests never touch the network.
+pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+/// POST a JSON query to one fixed HTTPS URL. Only the Rebase Grid API's
+/// many-series read needs it.
+pub type Post = Arc<dyn Fn(Url, Vec<u8>) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+/// Sources that never answer, for a server that must contact none.
+pub(super) fn no_fetch() -> Fetch {
+    Arc::new(|_| Box::pin(async { None }))
+}
+
+pub(super) fn no_post() -> Post {
+    Arc::new(|_, _| Box::pin(async { None }))
+}
+
+pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
+    async fn read(client: &Client, request: reqwest::Request) -> Result<Vec<u8>, Failure> {
+        let failure = |error| Failure::of(&error);
+        let mut response = client.execute(request).await.map_err(failure)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Failure::Status(response.status().as_u16()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(failure)? {
+            if body.len() + chunk.len() > MAX_BODY {
+                return Err(Failure::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+    let (client, request) = request.build_split();
+    let request = request.ok()?;
+    let host = request.url().host_str()?.to_owned();
+    let body = read(&client, request).await;
+    REACH.log(&host, reached(&host, &body));
+    body.ok()
+}
+
+/// What a request says of its source.
+fn reached(host: &str, body: &Result<Vec<u8>, Failure>) -> Result<(), Failure> {
+    match body {
+        // A day whose prices are not out yet has no file.
+        Err(Failure::Status(404)) if host == ELPRISET => Ok(()),
+        Err(failure) => Err(*failure),
+        Ok(_) => Ok(()),
+    }
+}
+
+pub(super) fn network(
+    grid_key: Option<Confidential<String>>,
+    fingrid_key: Option<Confidential<String>>,
+    entsoe_key: Option<Confidential<String>>,
+    epias: Option<super::epias::Login>,
+) -> Result<(Fetch, Post, Option<Post>), reqwest::Error> {
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent("control-room")
+        .build()?;
+    let epias = epias.map(|login| super::epias::post(client.clone(), login));
+    let key = grid_key.map(Arc::new);
+    let fingrid_key = fingrid_key.map(Arc::new);
+    let entsoe_key = entsoe_key.map(Arc::new);
+    let (poster, post_key) = (client.clone(), key.clone());
+    let post: Post = Arc::new(move |url: Url, json: Vec<u8>| {
+        let mut request = poster
+            .post(url.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(json);
+        if let (Some(grid::HOST), Some(key)) = (url.host_str(), post_key.as_ref()) {
+            request = request.header("X-API-Key", key.expose_to_transport());
+        }
+        Box::pin(body_of(request))
+    });
+    let fetch: Fetch = Arc::new(move |url: Url| {
+        let mut request = client.get(url.clone());
+        // Each key goes to its own origin only.
+        if let (Some(grid::HOST), Some(key)) = (url.host_str(), key.as_ref()) {
+            request = request.header("X-API-Key", key.expose_to_transport());
+        }
+        if let (Some("data.fingrid.fi"), Some(key)) = (url.host_str(), fingrid_key.as_ref()) {
+            request = request.header("x-api-key", key.expose_to_transport());
+        }
+        if let (Some(super::entsoe::HOST), Some(key)) = (url.host_str(), entsoe_key.as_ref()) {
+            request = request
+                .header("SECURITY_TOKEN", key.expose_to_transport())
+                // The platform often takes tens of seconds.
+                .timeout(std::time::Duration::from_secs(90));
+        }
+        Box::pin(body_of(request))
+    });
+    Ok((fetch, post, epias))
+}
+
+pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Credit> {
+    private_live_registry()
+        .authorize(
+            RightsKey {
+                provider,
+                series,
+                scope,
+            },
+            &Viewer::local_owner(),
+            Operation::ReadApi,
+            |credit| credit,
+        )
+        .ok()
+}
+
+pub(super) fn url(base: &str, query: &[(&str, &str)]) -> Url {
+    let mut url = Url::parse(base).expect("static public URL");
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    url
+}
+pub(super) fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// The start of a Swedish market day.
+pub(super) fn midnight(date: NaiveDate) -> DateTime<Utc> {
+    Stockholm
+        .from_local_datetime(&date.and_time(NaiveTime::MIN))
+        .earliest()
+        .expect("Stockholm midnight exists")
+        .with_timezone(&Utc)
+}
+
+/// Guards against another website reaching a loopback server by DNS rebinding.
+pub(super) fn loopback_host(headers: &HeaderMap) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "::1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::StatusCode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_day_without_prices_is_not_a_failure() {
+        let missing = Err(Failure::Status(404));
+        assert_eq!(reached(ELPRISET, &missing), Ok(()));
+        assert_eq!(reached("api.example", &missing), Err(Failure::Status(404)));
+        let down = Err(Failure::Status(503));
+        assert_eq!(reached(ELPRISET, &down), Err(Failure::Status(503)));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_fails_is_counted_until_the_source_answers() {
+        let answers = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(move || {
+            let earlier = answers.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match earlier {
+                    0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                    _ => (StatusCode::OK, "values"),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = Client::builder().no_proxy().build().unwrap();
+        for down in [0, 0, 1] {
+            assert_eq!(body_of(client.get(&address)).await, None);
+            assert_eq!(super::super::failing_sources(), down);
+        }
+        let body = body_of(client.get(&address)).await;
+        assert_eq!(body.unwrap(), b"values");
+        assert_eq!(super::super::failing_sources(), 0);
+    }
+}

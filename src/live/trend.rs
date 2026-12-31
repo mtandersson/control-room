@@ -2,9 +2,9 @@
 //! the Rebase Grid API. Read when asked for; the daily figures are worked out
 //! from the stored values. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
-use super::europe::{grid_entity, zone_id};
+use super::catalog::{grid_entity, zone_id};
 use super::grid;
-use super::service::{Fetch, allowed_in, loopback_host, midnight};
+use super::net::{Fetch, allowed_in, loopback_host, midnight};
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
 use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
@@ -274,7 +274,7 @@ pub(super) fn router(service: Trend) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::super::service::iso;
+    use super::super::net::iso;
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

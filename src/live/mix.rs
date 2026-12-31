@@ -1,8 +1,8 @@
 //! Monthly electricity production per type: eSett's settled values for the
 //! Nordic bidding zones, Eurostat's official statistics for whole countries.
 //! Energy over a month, kept apart from the momentary power in `power`.
-use super::europe::{grid_entity, zone_id};
-use super::service::{Fetch, allowed_in, loopback_host, midnight, url};
+use super::catalog::{grid_entity, zone_id};
+use super::net::{Fetch, allowed_in, loopback_host, midnight, url};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Store, Value};

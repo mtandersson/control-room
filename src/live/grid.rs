@@ -1,7 +1,7 @@
 //! The Rebase Grid API: one strict reader of its pages and one pace that all
 //! views share, since the limit counts every request from here.
+use super::net::{Fetch, Post, iso, url};
 use super::parse::steps;
-use super::service::{Fetch, Post, iso, url};
 use crate::store::Value;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;

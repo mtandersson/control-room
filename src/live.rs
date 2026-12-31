@@ -1,5 +1,6 @@
 //! Private real values, kept in a local SQLite database: SE1–SE4 in detail,
 //! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
+mod catalog;
 mod entsoe;
 mod epias;
 mod europe;
@@ -7,6 +8,7 @@ mod gb;
 mod grid;
 mod mix;
 mod national;
+mod net;
 mod parse;
 mod power;
 mod reach;
@@ -14,7 +16,8 @@ mod service;
 mod trend;
 
 pub use epias::Login;
-pub use service::{Fetch, Post, Service};
+pub use net::{Fetch, Post};
+pub use service::Service;
 
 use crate::{
     rights::{Confidential, private_live::can_cache_live},
@@ -88,9 +91,9 @@ pub async fn router(
     let entsoe = entsoe_key.is_some();
     // One shared client; each key still goes to its own origin only.
     let (fetch, post, epias) = if offline {
-        (service::no_fetch(), service::no_post(), None)
+        (net::no_fetch(), net::no_post(), None)
     } else {
-        service::network(grid_key, fingrid_key, entsoe_key, epias)?
+        net::network(grid_key, fingrid_key, entsoe_key, epias)?
     };
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();
