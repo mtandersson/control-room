@@ -273,7 +273,13 @@ fn map_plans(keys: Keys) -> Vec<Plan> {
                 continue;
             }
             let source = spec.source(direct);
-            let Some(credit) = map_derivative(source, spec.group.rights()) else {
+            // The direct Nordic JAO publication has a distinct registry
+            // series name, just as choice::credits uses on the map.
+            let rights = match (source, spec.group) {
+                ("jao", series::Group::Capacity) => "nordic-max-exchange",
+                _ => spec.group.rights(),
+            };
+            let Some(credit) = map_derivative(source, rights) else {
                 continue;
             };
             plans.push(Plan {
@@ -919,6 +925,46 @@ mod tests {
         assert_eq!(
             source(&b.reverse_capacity, cap.source).series[0].days[6].covered_seconds,
             DAY / 2
+        );
+    }
+
+    #[tokio::test]
+    async fn nordic_jao_capacity_uses_its_distinct_derivative_grant() {
+        let store = Store::in_memory().await.unwrap();
+        let now = DateTime::from_timestamp(1798732800, 0).unwrap();
+        let from = now.timestamp().div_euclid(3600) * 3600 - 7 * DAY;
+        let t = |s| DateTime::from_timestamp(s, 0).unwrap();
+        assert!(map_derivative("jao", "nordic-max-exchange").is_some());
+        assert!(map_derivative("jao", "transfer-capacity").is_none());
+        let keys = [("SE3", "SE4", 3600), ("SE4", "SE3", 1800)]
+            .into_iter()
+            .map(|(a, b, seconds)| {
+                (
+                    Key {
+                        measure: Measure::TransferCapacity,
+                        area: Area::Border(a.into(), b.into()),
+                        variant: "nordic".into(),
+                        source: "jao",
+                        unit: "MW",
+                    },
+                    vec![Value::new(t(from), t(from + seconds), 0.0)],
+                )
+            })
+            .collect();
+        store.save(Answer::new("fixture", keys), now).await;
+        let audit = audit(&store, Keys::default(), config(), now).await.unwrap();
+        let border = audit
+            .borders
+            .iter()
+            .find(|b| b.a == "SE3" && b.b == "SE4")
+            .unwrap();
+        assert_eq!(
+            source(&border.forward_capacity, "jao").series[0].days[0].covered_seconds,
+            3600
+        );
+        assert_eq!(
+            source(&border.reverse_capacity, "jao").series[0].days[0].covered_seconds,
+            1800
         );
     }
 
