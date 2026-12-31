@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.7.0](https://github.com/mtandersson/control-room/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### New features
+
+* **api:** query stored intervals and coverage for the private data explorer ([80111aa](https://github.com/mtandersson/control-room/commit/80111aaf631d1c61b8e21bbd8495cf293c0b9beb))
+* **dashboard:** compare stored series and inspect observations in the Data tab ([971d6d6](https://github.com/mtandersson/control-room/commit/971d6d68e26ac5807b45ba59551f9988c6afdd72))
+* **live:** convert prices with the exchange rate of their own day ([1cfee9f](https://github.com/mtandersson/control-room/commit/1cfee9fa9c100ef374822cfc8353e7cc27265a63)), refs [#223](https://github.com/mtandersson/control-room/issues/223)
+* **live:** fill in production and consumption that ENTSO-E lacks ([b298a0e](https://github.com/mtandersson/control-room/commit/b298a0ef09688ae705142dcc487d56b37eec780c)), refs [#230](https://github.com/mtandersson/control-room/issues/230) [#231](https://github.com/mtandersson/control-room/issues/231) [#233](https://github.com/mtandersson/control-room/issues/233)
+* **live:** show German wind and solar without the operators that do not report ([9366134](https://github.com/mtandersson/control-room/commit/93661349f720d3fb20b41dce6efe536268b9fd84)), refs [#226](https://github.com/mtandersson/control-room/issues/226)
+* **live:** show Iceland's day-ahead price, with history ([2d6b6b1](https://github.com/mtandersson/control-room/commit/2d6b6b15eb37f6297d8d37e838ee265ad0ca30bb)), refs [#224](https://github.com/mtandersson/control-room/issues/224)
+* **live:** show new values as soon as the server has read them ([5c5ac1b](https://github.com/mtandersson/control-room/commit/5c5ac1bc61c98a850600a9c36e585cf2a4f71774)), refs [#245](https://github.com/mtandersson/control-room/issues/245)
+* **map:** reveal flows and zone balances as the map zooms in ([ca2d23d](https://github.com/mtandersson/control-room/commit/ca2d23d574becaa9d1cdfdd07e0121bcb77cbe49))
+
+
+### Bug fixes
+
+* **live:** keep the latest day of zones that report the day after ([9ed8c0f](https://github.com/mtandersson/control-room/commit/9ed8c0ffe5ebd0706c30dca2e0d0d4d7408d6600)), refs [#232](https://github.com/mtandersson/control-room/issues/232)
+* **live:** show consumption up to the last whole hour ([434ce6a](https://github.com/mtandersson/control-room/commit/434ce6a2c6076f6422b64b8333a7e3116168e291)), refs [#228](https://github.com/mtandersson/control-room/issues/228)
+* **map:** keep zone labels on their place when zooming ([a6bcdef](https://github.com/mtandersson/control-room/commit/a6bcdef90ff7fcabf08564d0bde6b2aa01ec83d0)), refs [#241](https://github.com/mtandersson/control-room/issues/241)
+* **map:** show no share of a capacity that only limits trade ([4c776f2](https://github.com/mtandersson/control-room/commit/4c776f2fe331b82503108ba8b584b39f12c44800)), refs [#242](https://github.com/mtandersson/control-room/issues/242)
+* refine dashboard flow arrow coordinates ([2e868f0](https://github.com/mtandersson/control-room/commit/2e868f04cb28ad221ad0dbd09cb1f85137f340d3))
+
 ## [0.6.0](https://github.com/mtandersson/control-room/compare/v0.5.0...v0.6.0) (2026-12-31)
 
 
