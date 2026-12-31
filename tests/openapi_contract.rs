@@ -506,7 +506,15 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
         (15,'settled_generation','zone','SE4','','nuclear','rebase-esett','MW'),
         (16,'generation','zone','DE_50HERTZ','','wind_offshore','entsoe','MW'),
         (17,'generation','zone','NL','','solar','rebase-entsoe','MW'),
-        (18,'load','zone','NL','','','rebase-entsoe','MW')",
+        (18,'load','zone','NL','','','rebase-entsoe','MW'),
+        (19,'generation','zone','GB','','gas','elexon','MW'),
+        (20,'load','zone','GB','','','elexon','MW'),
+        (21,'physical_flow','border','BE','GB','','entsoe','MW'),
+        (22,'physical_flow','border','DK_1','GB','','entsoe','MW'),
+        (23,'physical_flow','border','FR','GB','','entsoe','MW'),
+        (24,'physical_flow','border','GB','IE_SEM','','entsoe','MW'),
+        (25,'physical_flow','border','GB','NL','','entsoe','MW'),
+        (26,'physical_flow','border','GB','NO_2','','entsoe','MW')",
     )
     .execute(&f.db)
     .await
@@ -573,6 +581,11 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
     row(&f.db, 16, last, at, 11.0, false).await; // German control area only
     row(&f.db, 17, last, at, 20.0, false).await; // Dutch fallback lacks small plants
     row(&f.db, 18, last, at, 90.0, false).await;
+    row(&f.db, 19, last, at, 120.0, false).await;
+    row(&f.db, 20, last, at, 120.0, false).await;
+    for id in 21..=26 {
+        row(&f.db, id, last, at, 0.0, false).await;
+    }
     let uri = "/api/v1/live/zone-history?zone=SE4&at=2025-10-26T02%3A00%3A00Z";
     let frame = success(&f.app, uri, None).await;
     assert_eq!(frame["mode"], "private-live-zone-history");
@@ -644,6 +657,30 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
         json!(["most small plants"])
     );
     assert_eq!(dutch["hours"][23]["comparable"], false);
+    let british = success(
+        &f.app,
+        "/api/v1/live/zone-history?zone=GB&at=2025-10-26T02%3A00%3A00Z",
+        None,
+    )
+    .await;
+    let hour = &british["hours"][23];
+    let excluded = json!(["Small plants on local distribution grids"]);
+    assert_eq!(hour["generation"][0]["mw"], 120.0);
+    assert_eq!(hour["generation"][0]["missing"], excluded);
+    assert_eq!(hour["load"]["mw"], 120.0);
+    assert_eq!(hour["load"]["missing"], excluded);
+    assert!(
+        hour["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|flow| flow["mw"] == 0.0)
+    );
+    assert_eq!(hour["missing"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        hour["comparable"], false,
+        "even a numerically balanced and fully aligned transmission-grid hour is not whole-zone coverage"
+    );
     // Historical reads are independent of freshness metadata and never write it.
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fetches")

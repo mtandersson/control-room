@@ -522,7 +522,7 @@ mean requires contiguous sub-hourly or hourly intervals covering the full hour;
 intervals ending after the selected instant and daily/monthly figures are not
 used. Each reported value has its own source credit and estimated flag. Zero
 is data; missing hours stay null. Missing contributors, including the scope
-of incomplete Dutch, Turkish, Irish or German readings, are named. In this
+of incomplete Dutch, Turkish, Irish, German or British transmission-grid readings, are named. In this
 mode a later unsuccessful source refresh does not erase historical readings;
 the data are stored observations as revised, not a reconstruction of what a
 viewer knew at the time.
