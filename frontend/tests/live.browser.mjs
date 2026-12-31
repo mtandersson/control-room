@@ -100,7 +100,7 @@ async function answer({ requestId, request }) {
   requests.push(url.pathname + url.search);
   const respond = answers[url.pathname];
   if (!respond) unanswered.push(url.pathname);
-  const { status = 200, body } = respond ? await respond(url.searchParams) : { status: 404 };
+  const { status = 200, body } = respond ? await respond(url.searchParams, request) : { status: 404 };
   // The page may have moved on and dropped the request.
   await call('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
     ...(body && { body: Buffer.from(JSON.stringify(body)).toString('base64') }) }).catch(() => {});
@@ -365,6 +365,44 @@ try {
   assert.notEqual(await evaluate(`getComputedStyle(document.querySelector('.live-table td')).userSelect`), 'none', 'readings can be copied');
   await click('nav button', 'Areas'); await until(`document.querySelector('.inspector svg')!==null`);
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  // The explorer sends a fresh query for each sort/filter and uses the
+  // server cursor only when extending the same result.
+  const calls = [];
+  const catalog = ['a','b'].map((source,i) => ({ id:i+1, measure:'physical_flow', area_kind:'border',
+    area:'SE3', to_area:'SE4', source, variant:'', unit:'MW' }));
+  answers = { ...normal,
+    '/api/v1/live/data/chart': () => ({body:{covered:0,count:0,points:[]}}),
+    '/api/v1/live/data': (_,request) => {
+      if (request.method === 'GET') return {body:catalog};
+      const q=JSON.parse(request.postData);
+      calls.push(q);
+      const rows=Array.from({length:q.after?1:100},(_,i)=>{
+        const start=q.from+(q.after?100:i)*60;
+        return [1,start,start+60,q.status?null:i,q.status?null:0,q.status?null:start];
+      });
+      return {body:{rows,next:q.after?null:{key:99,series_id:1,start_s:q.from+99*60}}};
+    },
+  };
+  await click('nav button','Data');
+  await until("document.querySelectorAll('.explorer tbody tr').length===100");
+  assert.deepEqual(calls.at(-1).ids,[1,2]);
+  await click('.explorer summary','Sources');
+  await click('.explorer details[open] label','b');
+  await until("document.querySelectorAll('.explorer tbody tr').length===100");
+  assert.deepEqual(calls.at(-1).ids,[1]);
+  await click('.explorer th button','Value');
+  await until("document.querySelectorAll('.explorer tbody tr').length===100");
+  assert.equal(calls.at(-1).sort,'value');
+  await evaluate("document.querySelector('.explorer .scroll').scrollTop=99999");
+  await until("document.querySelectorAll('.explorer tbody tr').length===101");
+  assert.equal(calls.at(-1).after.key,99);
+  await evaluate("(()=>{const s=document.querySelector('.explorer section select');s.value='Missing';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await until("document.querySelector('.explorer td.missing')");
+  assert.equal(calls.at(-1).after,null);
+  await click('.explorer tbody button');
+  await until("document.querySelector('.explorer dialog[open] pre')?.textContent.includes('null')");
+  await click('.explorer dialog button','Close');
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');
