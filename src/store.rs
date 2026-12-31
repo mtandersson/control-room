@@ -4,7 +4,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::{
-    Connection, SqliteConnection, SqlitePool,
+    AssertSqlSafe, Connection, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{
@@ -473,7 +473,7 @@ impl Store {
 async fn prepare(
     connection: &mut SqliteConnection,
     path: &Path,
-    migrations: &[&str],
+    migrations: &[&'static str],
 ) -> Result<(), OpenError> {
     let newest = migrations.len() as i64;
     let not_ours = |error: sqlx::Error| match error {
@@ -509,7 +509,7 @@ async fn prepare(
     // a table that others refer to. They are checked before it is kept.
     let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
     for sql in &migrations[version as usize..] {
-        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
     }
     if newest >= LISTED_FROM {
         for applied in version + 1..=newest {
@@ -532,9 +532,10 @@ async fn prepare(
     {
         return Err(sqlx::Error::Protocol("a migration broke a reference".into()).into());
     }
-    sqlx::raw_sql(&format!(
+    // Constants only; a pragma takes no bound values.
+    sqlx::raw_sql(AssertSqlSafe(format!(
         "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={newest};"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -942,7 +943,7 @@ mod tests {
     async fn ranges_are_read_by_key() {
         let store = Store::in_memory().await.unwrap();
         let plan: Vec<(i64, i64, i64, String)> =
-            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {VALUES}"))
+            sqlx::query_as(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {VALUES}")))
                 .bind(1)
                 .bind(2)
                 .bind(3)
