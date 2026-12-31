@@ -1,4 +1,4 @@
-import type { HistoryHour, HistoryReading, ZoneHistory } from '../api/generated/types.gen';
+import type { Credit, HistoryHour, HistoryReading, ZoneHistory } from '../api/generated/types.gen';
 import type { HistoryKey } from './history-frames';
 import type { Reading } from './model';
 import type { Balance } from './balance';
@@ -66,6 +66,18 @@ export function historicalHour(zone: string, hour: HistoryHour) {
     comparable, productionComplete, loadComplete, estimated, reasons, exchangeKnown };
 }
 
+/** Deduplicate full attribution + source + terms, not just provider name.
+ * A source belongs only to a measured component (including measured zero). */
+export function uniqueCredits(credits: Credit[]): Credit[] {
+  return [...new Map(credits.map(c => [JSON.stringify([c.attribution,c.source,c.terms]),c])).values()];
+}
+function measuredCredits(readings: {mw:number|null;source:Credit|null}[]): Credit[] {
+  return uniqueCredits(readings.flatMap(r => finite(r.mw) && r.source ? [r.source] : []));
+}
+function hourCredits(hour: HistoryHour, flows=true): Credit[] {
+  return measuredCredits([...hour.generation,...hour.storage,...(hour.load ? [hour.load] : []),...(flows ? hour.flows : [])]);
+}
+
 /** Reuse the live operator presentation, but permit totals/residual only for
  * a comparable stored hour. Known complete border exchange is independent of
  * gaps in production/load and is never derived from a production surplus. */
@@ -85,19 +97,25 @@ export function historicalBalance(history: ZoneHistory) {
   const netStatus = shown.net !== null ? shown.net > 0 ? 'Net exporter' : shown.net < 0 ? 'Net importer' : 'Balanced exchange'
     : hour.flows.length ? 'Incomplete flow readings' : 'No catalog connections';
   return { ...shown, hour, day, panel:{ ...parts, net:shown.net, netStatus },
-    dayEstimated: all.some(h=>h.comparable && h.estimated) };
+    dayEstimated: all.some(h=>h.comparable && h.estimated),
+    selectedSources: hourCredits(hour,shown.exchangeKnown),
+    dailySources: uniqueCredits(history.hours.flatMap((h,i) => all[i].comparable ? hourCredits(h) : [])),
+  };
 }
 
 export type HistoryMetric = 'generation'|'load'|'exchange';
 /** A chart point is one actual completed UTC hour. Incomplete known scope
  * is a gap; measured zero is retained, and border exchange is signed. */
-export function historicalReadings(history: ZoneHistory, metric: HistoryMetric): Reading[] {
+export function historicalReadings(history: ZoneHistory, metric: HistoryMetric): (Reading & {sources:Credit[]})[] {
   return history.hours.map(hour=>{
     const f = historicalHour(history.zone,hour);
     const value = metric === 'generation' ? (f.productionComplete ? f.production : null)
       : metric === 'load' ? (f.loadComplete ? f.load : null) : f.net;
     const estimated = metric === 'generation' ? hour.generation.some(r=>r.estimated)
       : metric === 'load' ? !!hour.load?.estimated : hour.flows.some(r=>r.estimated);
-    return {start:hour.start,end:hour.end,value,unit:'MW',source:'',quality:value===null?'missing':estimated?'estimated':'reported'};
+    const sources = value===null ? [] : measuredCredits(metric==='generation' ? hour.generation
+      : metric==='load' ? hour.load ? [hour.load] : [] : hour.flows);
+    return {start:hour.start,end:hour.end,value,unit:'MW',source:sources.map(c=>c.attribution).join(', '),sources,
+      quality:value===null?'missing':estimated?'estimated':'reported'};
   });
 }
