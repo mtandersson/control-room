@@ -416,9 +416,35 @@ are verified against stored duration after gap-only writes, within the same
 transaction. A complete returned interval range is not evidence that
 every source can report every type; views compute actual stored coverage.
 Partial/failed chunks are retried after seven days; empty answered chunks
-after thirty days. Historical results fill gaps only: previously stored
-observations are not overwritten or shortened. Missing readings stay
-missing; no zeros or instantaneous data are synthesized from daily figures.
+after thirty days. An already complete, actual scalar series from the exact
+source, area, variant and unit needs no redundant bulk request. The ordinary
+retry can narrow a read to an evidenced gap; it alternates with the full
+chunk retry when the gap remains, so unseen types and edges still get a turn.
+
+At most one of three historical opportunities audits previously completed
+chunks for lost intervals (up to eight local chunks per audit, sharing the
+same worker and rate budget). Only windows ending at least two completed
+UTC days ago are eligible for this repair, leaving recent publications to
+the existing collectors. For a known scalar or a fixed set of components
+previously verified complete (the five Danish generation classes, GB or
+combined Irish total load), the stored coverage can reveal missing edges or
+wholly absent components. For other, possibly intermittent production or
+storage types, two consecutive actual observations of the same native
+cadence on either side provide evidence of an interior candidate only, not a
+guarantee that the source can supply it. Absent or unsupported types are not
+invented. A repair's delivery window is the enclosing missing window
+(rounded to whole UTC hours for direct ENTSO-E), never beyond the
+original source-specific chunk. Elexon's existing settlement-day or
+publication-time request bounds still apply; surrounding delivery rows
+are discarded. Repair attempts have separate persisted per-chunk
+markers and a seven-day cooldown even on an empty or failed response; both
+the ordinary and audit cursors resume after their respective latest attempt.
+No extra repair quota or frequency archive requests are introduced.
+
+Historical results fill gaps only: previously stored observations, including
+measured zeros and any estimates, are not overwritten or shortened. Missing
+readings stay missing; no zeros or instantaneous data are synthesized from
+daily figures.
 Existing owner-only access, attribution and rights expiration rules apply.
 A target is not a guarantee of full coverage nor a promise of how quickly
 the finite shared quota can fill it.

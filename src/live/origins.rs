@@ -278,6 +278,16 @@ impl Origin {
             parts => parts.to_vec(),
         }
     }
+    /// The Danish reader requires these simultaneous classes before it can
+    /// return a shaped production interval. Other origins do not promise a
+    /// fixed set of fuel types.
+    pub(super) fn required_generation_types(&self) -> &'static [&'static str] {
+        if self.prefix == DANISH_GENERATION {
+            &DANISH_CLASSES
+        } else {
+            &[]
+        }
+    }
     /// Only readers that retain storage components support a storage audit.
     /// Elexon reads total demand only; combined multi-entity reads retain
     /// only the aligned total load.

@@ -16,8 +16,22 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod gaps;
+use gaps::{local_gap, scalar_complete};
+
 pub(super) const HISTORY_DAYS: &str = "CONTROL_ROOM_HISTORY_DAYS";
 pub(super) const FLOW_DAYS: &str = "CONTROL_ROOM_HISTORY_FLOW_DAYS";
+
+// Gap repair shares the existing history reservation, never a new network
+// worker. It may inspect at most this many local chunks per opportunity.
+const LOCAL_CHECKS: usize = 8;
+const REPAIR_PREFIX: &str = "backfill/repair/";
+const REPAIR_RETRY: Duration = Duration::days(7);
+// Some sources publish a whole previous local day late. Audit only older
+// completed UTC days; normal rolling/bulk collection still handles the recent
+// window. This is a conservative repair eligibility rule, not a promise of
+// source completeness.
+const PUBLICATION_GRACE: Duration = Duration::days(2);
 
 #[derive(Clone, Copy)]
 pub(super) struct Config {
@@ -107,6 +121,44 @@ struct Work {
     read: ReadAt,
     job: String,
     range: Range,
+}
+
+impl Work {
+    fn repair_job(&self) -> String {
+        format!("{REPAIR_PREFIX}{}", self.job)
+    }
+
+    fn repair(&self, range: Range) -> Self {
+        Self {
+            job: self.repair_job(),
+            read: self.read,
+            range,
+        }
+    }
+
+    fn allowed(&self, collector: &Collector) -> bool {
+        match self.read {
+            ReadAt::Power { origin, .. } => {
+                super::power::allowed(origin.source, origin.rights).is_some()
+            }
+            ReadAt::Grid { index, direct } => {
+                let spec = &collector.specs[index];
+                allowed(spec.source(direct), spec.group.rights()).is_some()
+            }
+            ReadAt::BritishFlow { index } => {
+                let spec = &collector.specs[index];
+                allowed(spec.source(false), spec.group.rights()).is_some()
+            }
+        }
+    }
+
+    fn scalar_key(&self, collector: &Collector) -> Option<Key> {
+        match self.read {
+            ReadAt::Grid { index, direct } => Some(collector.specs[index].key(direct)),
+            ReadAt::BritishFlow { index } => Some(collector.specs[index].key(false)),
+            ReadAt::Power { .. } => None,
+        }
+    }
 }
 
 fn work(job: &str, read: ReadAt, range: Range) -> Work {
@@ -262,6 +314,49 @@ fn due(state: Option<Fetched>, now: DateTime<Utc>) -> bool {
     }
 }
 
+fn old_enough(range: Range, now: DateTime<Utc>) -> bool {
+    let cutoff = (now - PUBLICATION_GRACE)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc();
+    range.to <= cutoff
+}
+
+fn resume_cursor(
+    jobs: &[Work],
+    next: Option<&Work>,
+    states: &BTreeMap<String, Fetched>,
+    repair: bool,
+) -> usize {
+    if jobs.is_empty() {
+        return 0;
+    }
+    if let Some(next) = next {
+        // Keep the absolute position if today's partial block changes.
+        return jobs.partition_point(|job| order(job, next).is_lt()) % jobs.len();
+    }
+    states
+        .iter()
+        .filter_map(|(key, state)| {
+            let original = match (repair, key.strip_prefix(REPAIR_PREFIX)) {
+                (true, Some(original)) => original,
+                (false, None) => key,
+                _ => return None,
+            };
+            let end = original.rsplit_once('/')?.1.parse::<NaiveDate>().ok()?;
+            Some((state.attempted, end, original))
+        })
+        .max()
+        .map_or(0, |(_, end, key)| {
+            jobs.partition_point(|job| {
+                end.cmp(&job.range.to.date_naive())
+                    .then(job.job.as_str().cmp(key))
+                    .is_le()
+            }) % jobs.len()
+        })
+}
+
 pub(super) struct Backfill {
     config: Config,
     fetch: Fetch,
@@ -270,6 +365,8 @@ pub(super) struct Backfill {
     jobs: Vec<Work>,
     states: BTreeMap<String, Fetched>,
     cursor: usize,
+    audit_cursor: usize,
+    audit_turn: u8,
 }
 
 impl Backfill {
@@ -282,38 +379,115 @@ impl Backfill {
             jobs: Vec::new(),
             states: BTreeMap::new(),
             cursor: 0,
+            audit_cursor: 0,
+            audit_turn: 0,
         }
     }
 
     fn replace_plan(&mut self, jobs: Vec<Work>, day: NaiveDate) {
-        self.cursor = if jobs.is_empty() {
-            0
-        } else if let Some(next) = self.jobs.get(self.cursor) {
-            // Keep the position in absolute delivery time, even if the
-            // next job aged out or today's partial block changed its key.
-            jobs.partition_point(|job| order(job, next).is_lt()) % jobs.len()
-        } else {
-            // Include even expired/replaced chunks when recovering the last
-            // persisted position: the newest partial block's end date can
-            // change at midnight. A cursor based only on matching keys would
-            // restart the newest work each time that happened.
-            self.states
-                .iter()
-                .filter_map(|(key, state)| {
-                    let end = key.rsplit_once('/')?.1.parse::<NaiveDate>().ok()?;
-                    Some((state.attempted, end, key))
-                })
-                .max()
-                .map_or(0, |(_, end, key)| {
-                    jobs.partition_point(|job| {
-                        end.cmp(&job.range.to.date_naive())
-                            .then(job.job.cmp(key))
-                            .is_le()
-                    }) % jobs.len()
-                })
-        };
+        self.cursor = resume_cursor(&jobs, self.jobs.get(self.cursor), &self.states, false);
+        self.audit_cursor =
+            resume_cursor(&jobs, self.jobs.get(self.audit_cursor), &self.states, true);
         self.jobs = jobs;
         self.day = Some(day);
+    }
+
+    /// A repair marker has its own cooldown so that changing hole boundaries
+    /// or a source returning no rows cannot trigger more reads after restart.
+    fn last_repair(&self, task: &Work) -> Option<Fetched> {
+        self.states.get(&task.repair_job()).copied()
+    }
+
+    fn repair_due(&self, task: &Work, now: DateTime<Utc>) -> bool {
+        Fetched::due(self.last_repair(task), now, REPAIR_RETRY, REPAIR_RETRY)
+    }
+
+    // Alternate a targeted repair with the normal bulk retry so that
+    // possible unseen types/edge gaps cannot be starved by an interior hole
+    // that the source never fills.
+    fn prefer_repair(&self, task: &Work, state: Fetched, now: DateTime<Utc>) -> bool {
+        state.succeeded.is_some()
+            && old_enough(task.range, now)
+            && self
+                .last_repair(task)
+                .is_none_or(|last| last.attempted <= state.attempted)
+    }
+
+    async fn audit(
+        &mut self,
+        collector: &Collector,
+        reader: &Power,
+        deferred: &AtomicBool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let mut checked = 0;
+        for _ in 0..self.jobs.len().min(256) {
+            let task = &self.jobs[self.audit_cursor];
+            self.audit_cursor = (self.audit_cursor + 1) % self.jobs.len();
+            // Focus the extra local audit on completed chunks that the
+            // ordinary sweep would otherwise never revisit.
+            let Some(state) = self.states.get(&task.job).copied() else {
+                continue;
+            };
+            if !old_enough(task.range, now)
+                || state.succeeded.is_none()
+                || state.failed
+                || state.covered.is_none()
+                || !self.repair_due(task, now)
+                || !Fetched::due(Some(state), now, REPAIR_RETRY, REPAIR_RETRY)
+                || !task.allowed(collector)
+            {
+                continue;
+            }
+            // Foreground work need not wait for a local diagnostic either.
+            if *reader.foreground_interest().borrow() != 0 {
+                deferred.store(true, Ordering::Relaxed);
+                return Ok(false);
+            }
+            checked += 1;
+            if let Some(gap) = local_gap(&self.store, collector, task, state).await? {
+                let repair = task.repair(gap);
+                if self.read_task(collector, reader, &repair, deferred).await? {
+                    if let Some(state) = self.store.fetched(&repair.job).await? {
+                        self.states.insert(repair.job, state);
+                    }
+                    return Ok(true);
+                }
+                if deferred.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+            }
+            if checked >= LOCAL_CHECKS {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    async fn read_task(
+        &self,
+        collector: &Collector,
+        reader: &Power,
+        task: &Work,
+        deferred: &AtomicBool,
+    ) -> Result<bool, sqlx::Error> {
+        if !task.allowed(collector) {
+            return Ok(false);
+        }
+        match task.read {
+            ReadAt::Power {
+                zone,
+                entity,
+                origin,
+            } => {
+                reader
+                    .historical_origin(entity, zone, origin, &task.job, task.range, deferred)
+                    .await
+            }
+            ReadAt::Grid { index, .. } | ReadAt::BritishFlow { index } => Ok(self
+                .map(collector, reader, task, &collector.specs[index], deferred)
+                .await),
+        }
     }
 
     /// At most one network chunk per step. A boot/day change reconstructs
@@ -336,45 +510,61 @@ impl Backfill {
                 now.date_naive(),
             );
         }
+        // A third of historical turns may repair known gaps; if no hole
+        // warrants a network request, use the turn for the ordinary sweep.
+        self.audit_turn = (self.audit_turn + 1) % 3;
+        if self.audit_turn == 0 {
+            if self.audit(collector, reader, deferred, now).await? {
+                return Ok(true);
+            }
+            if deferred.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+        }
+        let mut checked = 0;
         for _ in 0..self.jobs.len().min(256) {
             let task = &self.jobs[self.cursor];
             self.cursor = (self.cursor + 1) % self.jobs.len();
-            if !due(self.states.get(&task.job).copied(), now) {
+            let state = self.states.get(&task.job).copied();
+            if !due(state, now) || !self.repair_due(task, now) || !task.allowed(collector) {
                 continue;
             }
-            let done = match task.read {
-                ReadAt::Power {
-                    zone,
-                    entity,
-                    origin,
-                } => {
-                    reader
-                        .historical_origin(entity, zone, origin, &task.job, task.range, deferred)
-                        .await?
-                }
-                ReadAt::Grid { index, direct } => {
-                    let spec = &collector.specs[index];
-                    if allowed(spec.source(direct), spec.group.rights()).is_none() {
-                        continue;
+            if *reader.foreground_interest().borrow() != 0 {
+                deferred.store(true, Ordering::Relaxed);
+                return Ok(false);
+            }
+            if let Some(key) = task.scalar_key(collector) {
+                checked += 1;
+                // The live/selected collectors may already have populated
+                // the entire exact series. No bulk read or fake fetch mark.
+                if scalar_complete(&self.store, &key, task.range).await? {
+                    if checked >= LOCAL_CHECKS {
+                        break;
                     }
-                    self.map(collector, reader, task, spec, deferred).await
+                    continue;
                 }
-                ReadAt::BritishFlow { index } => {
-                    let spec = &collector.specs[index];
-                    if allowed(spec.source(false), spec.group.rights()).is_none() {
-                        continue;
-                    }
-                    self.map(collector, reader, task, spec, deferred).await
+            }
+            let mut repair = None;
+            if let Some(state) = state.filter(|&s| self.prefer_repair(task, s, now)) {
+                if task.scalar_key(collector).is_none() {
+                    checked += 1;
                 }
-            };
-            if done {
-                if let Some(state) = self.store.fetched(&task.job).await? {
-                    self.states.insert(task.job.clone(), state);
+                repair = local_gap(&self.store, collector, task, state)
+                    .await?
+                    .map(|gap| task.repair(gap));
+            }
+            let read = repair.as_ref().unwrap_or(task);
+            if self.read_task(collector, reader, read, deferred).await? {
+                if let Some(state) = self.store.fetched(&read.job).await? {
+                    self.states.insert(read.job.clone(), state);
                 }
                 return Ok(true);
             }
             if deferred.load(Ordering::Relaxed) {
                 return Ok(false);
+            }
+            if checked >= LOCAL_CHECKS {
+                break;
             }
         }
         Ok(false)
@@ -450,6 +640,9 @@ impl Backfill {
 }
 
 #[cfg(test)]
+mod repair_tests;
+
+#[cfg(test)]
 mod tests {
     use super::super::{grid, net, series};
     use super::*;
@@ -457,10 +650,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
 
-    fn at(hour: i64) -> DateTime<Utc> {
+    pub(super) fn at(hour: i64) -> DateTime<Utc> {
         "2026-01-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap() + Duration::hours(hour)
     }
-    fn value(a: i64, b: i64, mw: f64) -> Value {
+    pub(super) fn value(a: i64, b: i64, mw: f64) -> Value {
         Value::new(at(a), at(b), mw)
     }
     fn load() -> Key {
@@ -472,7 +665,7 @@ mod tests {
             unit: "MW",
         }
     }
-    async fn collector(store: Store, keys: Keys) -> Collector {
+    pub(super) async fn collector(store: Store, keys: Keys) -> Collector {
         Collector::new(
             net::no_fetch(),
             Default::default(),

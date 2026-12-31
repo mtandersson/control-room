@@ -65,7 +65,7 @@ const PAGES: usize = 5;
 
 use super::frequency_history::{self, AREAS};
 
-fn allowed(provider: &str, series: &str) -> Option<Credit> {
+pub(super) fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, provider, series)
 }
 
