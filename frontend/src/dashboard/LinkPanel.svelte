@@ -1,7 +1,7 @@
 <script lang="ts">
+  import CapacityFillBar from './CapacityFillBar.svelte';
   import MapDetailPanel from './MapDetailPanel.svelte';
-  import PriceChart from './PriceChart.svelte';
-  import PriceTable from './PriceTable.svelte';
+  import SeriesChart from './SeriesChart.svelte';
   import type { EuropeSnapshot } from '../api/generated/types.gen';
   import type { LinkIdentity } from './link-model';
   import type { Theme } from './theme';
@@ -9,7 +9,7 @@
   import { capacityName, ENTSOE } from './europe-model';
   import { formatInstant, formatValue, iso } from './model';
   import { note, provider } from './live-text';
-  import { loadLevel, shortZone } from './price-scale';
+  import { shortZone } from './price-scale';
 
   let { link, frame, when, now, loading, error, theme, onClose }: {
     link: LinkIdentity; frame: EuropeSnapshot|null; when: number|null; now: number; loading: boolean;
@@ -36,9 +36,9 @@
     <div class="section-head"><h3>Physical flow history</h3><span class="range">24 h · MW</span></div>
     <p class="convention">Positive {a} → {b} · Negative {b} → {a}</p>
     {#if history?.length}
-      <PriceChart readings={history} from={iso(from)} to={iso(end)} reference={iso(end)} referenceLabel={when === null ? 'Now' : 'Shown'} ink={theme} height={180} zeroLine/>
-      <p class="notice">Measured intervals. Gaps are unknown, not zero.</p>
-      <PriceTable readings={history} from={iso(from)} to={iso(end)} {provider} name="Flow" unit="MW (signed)" periodLabel="Interval"/>
+      <SeriesChart readings={history} from={iso(from)} to={iso(end)} reference={iso(end)} referenceLabel={when === null ? 'Now' : 'Shown'} ink={theme} height={180} zeroLine {provider} name="Flow" unit="MW (signed)" periodLabel="Interval">
+        {#snippet between()}<p class="notice">Measured intervals. Gaps are unknown, not zero.</p>{/snippet}
+      </SeriesChart>
     {:else if pending}
       <p class="empty" role="status">Reading connection history…</p>
     {:else}
@@ -58,7 +58,7 @@
     {#if measures.maximum !== null}
       {#if measures.share !== null}
         <p class="capacity-line"><strong>{measures.share} % of {mw(measures.maximum)}</strong></p>
-        <div class="track" aria-hidden="true"><i class={loadLevel(measures.share)} style:width={`${Math.min(100, measures.share)}%`}></i></div>
+        <CapacityFillBar share={measures.share} element="div" decorative/>
       {:else}
         <p class="capacity-line"><strong>{mw(measures.maximum)}</strong>{measures.tradeLimit ? ' · limits trade, not physical flow' : ' · share unavailable'}</p>
       {/if}
@@ -95,10 +95,6 @@
   .reading-line small { font-size:14px; color:var(--muted); }
   .reading-line span { font-size:13px; }
   .capacity-line { font-size:12px; margin:4px 0; font-variant-numeric:tabular-nums; }
-  .track { height:7px; background:var(--track); border-radius:4px; overflow:hidden; }
-  .track i { display:block; height:100%; background:var(--accent); }
-  .track .warn { background:var(--map-warn); }
-  .track .full { background:var(--map-full); }
   dl { margin:4px 0; }
   dl > div { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:4px 0; border-top:1px solid var(--line); }
   dt { color:var(--muted); font-size:12px; }

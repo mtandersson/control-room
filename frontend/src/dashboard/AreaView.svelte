@@ -1,13 +1,15 @@
 <script lang="ts">
+  import ColourLegend from './ColourLegend.svelte';
+  import ZoneSelect from './ZoneSelect.svelte';
+  import ScrollRegion from './ScrollRegion.svelte';
   import ConnectionTable from './ConnectionTable.svelte';
   import NetLine from './NetLine.svelte';
-  import PriceChart from './PriceChart.svelte';
-  import PriceTable from './PriceTable.svelte';
+  import SeriesChart from './SeriesChart.svelte';
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
   import type { PriceScale } from './price-scale';
   import type { Theme } from './theme';
-  import { formatInstant, formatValue, zoneChoices } from './model';
+  import { formatInstant, formatValue } from './model';
   import { ENTSOE } from './europe-model';
   import { at, latest, spotValuePerHour } from './live-model';
   import { note, provider, readings, rounded } from './live-text';
@@ -17,9 +19,7 @@
 
 <aside id="zone-details" class="panel inspector" aria-label="Selected zone details">
   <div class="section-header"><h2>{data.zoneLabel}</h2>
-    <select aria-label="Select bidding zone" value={data.zoneId} onchange={e => onSelect(e.currentTarget.value)}>
-      {#each zoneChoices(data.anchors) as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
-    </select>
+    <ZoneSelect anchors={data.anchors} value={data.zoneId} label="Select bidding zone" {onSelect} maxWidth="75%" minWidth="0"/>
   </div>
   {#if !data.place}
     <p class="notice">{data.europeError || 'Loading observations…'}</p>
@@ -31,10 +31,9 @@
     {:else}
       <p class="notice">{data.place.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
     {/if}
-    <p class="chart-scale">€/MWh {#each scale.bins as bin (bin.label)}<span class="key"><i style:background={bin.color}></i>{bin.label}</span>{/each}</p>
+    <ColourLegend variant="area" bins={scale.bins}/>
     {#if data.series.length}
-      <PriceChart readings={data.series} from={data.series[0].start} to={data.series.at(-1)!.end} reference={new Date(data.now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme}/>
-      <PriceTable readings={data.series} from={data.series[0].start} to={data.series.at(-1)!.end} {provider}/>
+      <SeriesChart readings={data.series} from={data.series[0].start} to={data.series.at(-1)!.end} reference={new Date(data.now).toISOString()} referenceLabel="Now" colorFor={scale.color} ink={theme} {provider}/>
     {/if}
     {#if data.swedish && latest(data.swedish.load)}
       <p class="notice">Consumption · {rounded(latest(data.swedish.load)?.value)} MW · {formatInstant(latest(data.swedish.load)!.start)} {note(data.swedish.load.status)}</p>
@@ -53,29 +52,24 @@
 {#if data.snapshot && data.swedish}
   <div class="live-charts">
     <section class="panel"><h2>{data.zoneLabel} consumption since yesterday · MW</h2>
-      {#if data.swedish.load.points.length}<PriceChart readings={readings(data.swedish.load, 'MW')} from={data.swedish.load.points[0].start} to={data.swedish.load.points.at(-1)!.end} reference={new Date(data.now).toISOString()} referenceLabel="Now" ink={theme}/>
-        <PriceTable name="Consumption" unit="MW" readings={readings(data.swedish.load, 'MW')} from={data.swedish.load.points[0].start} to={data.swedish.load.points.at(-1)!.end} {provider}/>{:else}<p class="notice">No consumption values.</p>{/if}
+      {#if data.swedish.load.points.length}<SeriesChart name="Consumption" unit="MW" readings={readings(data.swedish.load, 'MW')} from={data.swedish.load.points[0].start} to={data.swedish.load.points.at(-1)!.end} reference={new Date(data.now).toISOString()} referenceLabel="Now" ink={theme} {provider}/>{:else}<p class="notice">No consumption values.</p>{/if}
     </section>
   </div>
 <section class="panel" aria-labelledby="zones-title">
   <h2 id="zones-title">Zones</h2>
-  <div class="table-scroll"><table class="live-table"><thead><tr><th>Zone</th><th>Price now<small>EUR/MWh</small></th><th>Consumption<small>MW</small></th><th>Spot value of that load<small>EUR per hour</small></th></tr></thead>
+  <ScrollRegion><table class="live-table"><thead><tr><th>Zone</th><th>Price now<small>EUR/MWh</small></th><th>Consumption<small>MW</small></th><th>Spot value of that load<small>EUR per hour</small></th></tr></thead>
     <tbody>{#each data.snapshot.zones as z (z.id)}
       <tr><th scope="row"><button type="button" class="plain-link" aria-pressed={data.zone === z.id} onclick={() => onSelect(z.id)}>{z.id}</button></th>
         <td>{formatValue(at(z.price, data.now)?.value)}<small>{note(z.price.status) || (at(z.price, data.now) ? provider(at(z.price, data.now)!.source ?? z.price.source) : '')}</small></td>
         <td>{rounded(latest(z.load)?.value)}<small>{note(z.load.status)} {latest(z.load) ? `at ${formatInstant(latest(z.load)!.start)}` : ''}</small></td>
         <td>{rounded(spotValuePerHour(z.price, z.load))}</td></tr>
-    {/each}</tbody></table></div>
+    {/each}</tbody></table></ScrollRegion>
   <p class="notice">Spot value is wholesale price times consumption in the same quarter. It is not a household cost: taxes, grid fees and supplier margins are not included. Consumption is shown up to the last whole hour, because the source first gives newer quarters incomplete.</p>
 </section>
 {/if}
 
 <style>
   .inspector { margin: 14px 0; }
-  .inspector select { min-width: 0; max-width: 75%; }
   section { margin-bottom: 14px; }
   .live-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; }
-  .chart-scale { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 8px 0 0; }
-  .key { display: inline-flex; align-items: center; gap: 5px; }
-  .key i { width: 18px; height: 10px; border-radius: 2px; }
 </style>

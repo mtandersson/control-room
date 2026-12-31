@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SourceCredit from './SourceCredit.svelte';
   import type { Credit } from '../api/generated/types.gen';
   import { formatValue } from './model';
   import { fromNed } from './live-power';
@@ -14,7 +15,7 @@
     {:else}
       {#if reading.estimated}<small class="note">Estimated / provisional</small>{/if}
       {#if reading.missing?.length}<small class="note">Incomplete scope: {reading.missing.join(', ')}</small>{/if}
-      {#if reading.source}<small><a href={reading.source.source} rel="noreferrer" target="_blank">{reading.source.attribution}</a> (<a href={reading.source.terms} rel="noreferrer" target="_blank">terms</a>)</small>{:else}<small>Source not stated.</small>{/if}
+      {#if reading.source}<small><SourceCredit credit={reading.source}/></small>{:else}<small>Source not stated.</small>{/if}
       {#if reading.source && fromNed([reading.source])}<div><NedCredit/></div>{/if}
     {/if}
   </dd>

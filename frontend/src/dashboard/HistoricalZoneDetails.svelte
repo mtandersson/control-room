@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChoiceGroup from './ChoiceGroup.svelte';
   import { onDestroy } from 'svelte';
   import type { ZoneHistory } from '../api/generated/types.gen';
   import { getZoneHistory } from '../api/generated/sdk.gen';
@@ -15,6 +16,7 @@
   import BalanceOperator from './BalanceOperator.svelte';
   import HistoricalReadingRow from './HistoricalReadingRow.svelte';
   import PriceChart from './PriceChart.svelte';
+  import ValuesDisclosure from './ValuesDisclosure.svelte';
   import HistoricalCredits from './HistoricalCredits.svelte';
 
   let { zone, at, theme }: {zone:string; at:number; theme:Theme} = $props();
@@ -105,22 +107,17 @@
       </section>
       <section aria-label="Historical hourly chart">
         <div class="chart-head"><h3>Hourly history</h3><span>24 h · MW</span></div>
-        <div class="choices" role="group" aria-label="Historical measure">
-          {#each metrics as [id,label] (id)}<button type="button" aria-pressed={metric===id} onclick={()=>metric=id}>{label}</button>{/each}
-        </div>
+        <ChoiceGroup variant="history" label="Historical measure" choices={metrics.map(([value,label])=>({value,label}))} value={metric} onchoose={choice=>metric=choice}/>
         {#if frame && readings.some(r=>r.value!==null)}
           <PriceChart {readings} from={iso(from)} to={iso(at)} reference={iso(at)} referenceLabel="Shown" ink={theme} height={160}/>
         {:else}<p class="empty">{frame ? 'No comparable readings for this measure.' : unavailable}</p>{/if}
         <HistoricalCredits label="Plotted sources" sources={chartSources}/>
         <p class="notice">{metric==='exchange'?'Positive export, negative import. Complete incident border coverage required.':'Totals of known reported components; incomplete generation or load scope remains a gap.'} Missing intervals are not zero.</p>
         {#if frame}
-          <details class="history-table"><summary>Hourly values as a table (24)</summary>
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
-            <div class="scroll" role="region" aria-label="Historical hourly values" tabindex="0"><table>
+          <ValuesDisclosure className="history-table" title="Hourly values as a table (24)" scrollClass="scroll" label="Historical hourly values" maxHeight="240px" fontSize="12px"><table>
               <thead><tr><th scope="col">Interval, Swedish time</th><th scope="col">MW</th><th scope="col">Status</th><th scope="col">Sources</th></tr></thead>
               <tbody>{#each readings as r (r.start)}<tr><th scope="row">{period(r)}</th><td>{r.value===null?'—':metric==='exchange'?signed(r.value):formatValue(r.value)}</td><td>{r.value===null?'Unavailable':r.quality==='estimated'?'Estimated':'Reported'}</td><td>{#if r.value!==null && !r.sources.length}Not stated{:else}<HistoricalCredits sources={r.sources} compact/>{/if}</td></tr>{/each}</tbody>
-            </table></div>
-          </details>
+            </table></ValuesDisclosure>
         {/if}
       </section>
       <section aria-label="Historical consumption and storage">
@@ -155,15 +152,11 @@
   .coverage { width:80px; height:5px; background:var(--track); border-radius:3px; overflow:hidden; }
   .coverage i { display:block; height:100%; background:var(--accent); }
   .chart-head span { font-size:11px; color:var(--muted); }
-  .choices { display:flex; flex-wrap:wrap; gap:4px; }
-  .choices button { font-size:11px; padding:4px 7px; min-height:30px; }
-  .choices button[aria-pressed=true] { border-color:var(--accent); }
   .empty { margin:10px 0; }
   summary { cursor:pointer; font-size:12px; min-height:28px; }
   .more-history { border-top:1px solid var(--line); margin-top:12px; padding-top:7px; }
   .more-history > summary { min-height:34px; padding:7px 0; font-weight:650; }
   .more-history > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:3px; }
-  .scroll { max-height:240px; overflow:auto; }
   table { width:100%; border-collapse:collapse; font-size:11px; font-variant-numeric:tabular-nums; }
   th,td { text-align:left; font-weight:400; padding:5px 5px 5px 0; border-bottom:1px solid var(--line); }
   thead th { position:sticky; top:0; background:var(--card); font-weight:600; }

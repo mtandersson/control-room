@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SourceCredit from './SourceCredit.svelte';
   import type { Credit } from '../api/generated/types.gen';
   import { fromNed } from './live-power';
   import NedCredit from './NedCredit.svelte';
@@ -8,7 +9,7 @@
   <div class="historical-credits" aria-label={label}>
     {#if !compact}<span>{label}: </span>{/if}
     {#each sources as source,i (JSON.stringify([source.attribution,source.source,source.terms]))}
-      {#if i>0}<span> · </span>{/if}<a href={source.source} rel="noreferrer" target="_blank">{source.attribution}</a> (<a href={source.terms} rel="noreferrer" target="_blank">terms</a>)
+      {#if i>0}<span> · </span>{/if}<SourceCredit credit={source}/>
     {/each}
     {#if !compact && fromNed(sources)}<div class="ned-credit"><NedCredit/></div>{/if}
   </div>

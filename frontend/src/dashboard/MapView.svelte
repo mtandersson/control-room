@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ColourLegend from './ColourLegend.svelte';
+  import ChoiceGroup from './ChoiceGroup.svelte';
   import EnergyMap from './EnergyMap.svelte';
   import LinkPanel from './LinkPanel.svelte';
   import ZonePanel from './ZonePanel.svelte';
@@ -36,14 +38,11 @@
             <button type="button" onclick={() => data.chosen = null}>Back to now</button>
           </div>
         {/if}
-        <div class="flow-choice" role="group" aria-label="Which flows to draw">
-          <button type="button" aria-pressed={!allFlows} onclick={() => allFlows = false}>Largest flows</button>
-          <button type="button" aria-pressed={allFlows} onclick={() => allFlows = true}>All flows</button>
-        </div>
+        <ChoiceGroup variant="flow" label="Which flows to draw" choices={[{value:false,label:'Largest flows'},{value:true,label:'All flows'}]} value={allFlows} onchoose={choice => allFlows=choice}/>
         <div class={['legend', legendOpen && 'open']}>
           <strong>{data.when === null || data.drawnAt === data.now ? 'Price now' : `Price ${formatInstant(new Date(data.drawnAt).toISOString())}`}, €/MWh</strong>
           <button type="button" class="plain-link more" aria-expanded={legendOpen} onclick={() => legendOpen = !legendOpen}>{legendOpen ? 'Less' : 'More'}</button>
-          <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
+          <ColourLegend variant="map" bins={scale.bins} missing={theme.noPrice}/>
           <div class="scale-row"><ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
@@ -76,7 +75,7 @@
   /* Beside the map the panel would leave a corner of the zoom buttons. */
   @media (min-width: 681px) { .with-panel :global(.maplibregl-ctrl-top-right) { display: none; } }
   /* On a very large window the bars and cards grow with the map's text. */
-  .time-bar, .flow-choice, .past-note, .legend { zoom: var(--s, 1); }
+  .time-bar, .map-stage :global(.flow-choice), .past-note, .legend { zoom: var(--s, 1); }
   .map-page { flex: 1; min-height: 0; margin: 8px 0 0; display: flex; flex-direction: column; }
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
@@ -92,15 +91,10 @@
     .time-bar { flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
   }
-  .flow-choice, .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
-  .flow-choice { left: 210px; top: 8px; display: flex; gap: 3px; padding: 3px; border-radius: 10px; }
-  .flow-choice button { border: 0; background: transparent; font-size: 13px; }
-  .flow-choice button[aria-pressed=true] { background: #d8e8f5; color: #0b1521; }
+  .map-stage :global(.flow-choice), .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
+  .map-stage :global(.flow-choice) { left: 210px; top: 8px; }
   .legend { left: 10px; bottom: 10px; width: min(440px, calc(100% - 20px)); padding: 10px 12px; border-radius: 12px; font-size: 11px; }
   .legend .more { display: none; position: absolute; top: 2px; right: 6px; min-height: 28px; padding: 4px 8px; font-size: 11px; }
-  .legend .scale { display: flex; flex-wrap: wrap; margin-top: 5px; }
-  .legend .scale span { flex: 1; min-width: 52px; text-align: center; }
-  .legend .scale i { display: block; height: 10px; margin-bottom: 3px; }
   .legend .scale-row { margin-top: 8px; }
   .legend .keys { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 8px; }
   .legend .keys b { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 5px; }
@@ -108,13 +102,11 @@
   .legend p { margin: 4px 0 0; color: var(--muted); }
   .legend p.error { color: var(--map-full); }
   @media (max-width: 680px) {
-    .flow-choice { left: 8px; top: 56px; }
+    .map-stage :global(.flow-choice) { left: 8px; top: 56px; }
     .legend { padding: 8px 10px; bottom: 44px; }
     .legend .more { display: block; }
-    .legend .scale { flex-wrap: nowrap; }
-    .legend .scale span { min-width: 0; font-size: 10px; }
     .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
     .map-stage :global(.map-reference) { display: none; }
-    .with-panel .legend, .with-panel .flow-choice { display: none; }
+    .with-panel .legend, .with-panel :global(.flow-choice) { display: none; }
   }
 </style>

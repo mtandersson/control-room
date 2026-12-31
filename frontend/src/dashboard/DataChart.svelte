@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { mountSvgChart } from './chart-lifecycle';
   import * as echarts from 'echarts/core';
   import { LineChart } from 'echarts/charts';
   import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
@@ -13,17 +14,13 @@
   } = $props();
   let container: HTMLDivElement;
   let chart = $state.raw<echarts.EChartsType>();
-  onMount(()=>{
-    const instance=echarts.init(container,undefined,{renderer:'svg'});
+  onMount(() => mountSvgChart(container, instance => {
     chart=instance;
-    const observer=new ResizeObserver(()=>instance.resize());
-    observer.observe(container);
     instance.on('click', event=>{
       const row=(event.data as {row?:Observation})?.row;
       if(row) inspect(row);
     });
-    return ()=>{ observer.disconnect(); instance.dispose(); };
-  });
+  }));
   $effect(()=>{
     chart?.setOption({
       animation:false, useUTC:true, color:[theme.dark?'#72e3cf':'#087b70',theme.mix.hydro,theme.warn,theme.mix.nuclear,theme.mix.burned,theme.mix.solar,theme.full,theme.axis],

@@ -1,4 +1,9 @@
 <script lang="ts">
+  import ColourLegend from './ColourLegend.svelte';
+  import ChoiceGroup from './ChoiceGroup.svelte';
+  import RetryNotice from './RetryNotice.svelte';
+  import SourceCredit from './SourceCredit.svelte';
+  import ScrollRegion from './ScrollRegion.svelte';
   import { dashboardData, reasonOf } from '../api/client';
   import { getMix } from '../api/generated/sdk.gen';
   import type { Mix, ZoneAnchor } from '../api/generated/types.gen';
@@ -107,14 +112,8 @@
     <select bind:this={adder} aria-label="Add country or bidding zone" value="" onchange={e => { const area = e.currentTarget.value; e.currentTarget.value = ''; if (area) add(area); }}>
       <option value="">+ Add area</option>{@render options(areas)}
     </select>
-    <div class="group" role="group" aria-label="Years or months">
-      <button type="button" aria-pressed={by === 'year'} onclick={() => by = 'year'}>Years</button>
-      <button type="button" aria-pressed={by === 'month'} onclick={() => by = 'month'}>Months</button>
-    </div>
-    <div class="group" role="group" aria-label="Share or energy">
-      <button type="button" aria-pressed={asShare} onclick={() => asShare = true}>Share</button>
-      <button type="button" aria-pressed={!asShare} onclick={() => asShare = false}>Energy</button>
-    </div>
+    <ChoiceGroup label="Years or months" choices={[{value:'year',label:'Years'},{value:'month',label:'Months'}]} value={by} onchoose={choice => by=choice}/>
+    <ChoiceGroup label="Share or energy" choices={[{value:true,label:'Share'},{value:false,label:'Energy'}]} value={asShare} onchoose={choice => asShare=choice}/>
     {#if by === 'month' && mixes}
       <select aria-label="Select months" value={year ?? ''} onchange={e => year = e.currentTarget.value || null}>
         <option value="">Latest 24 months</option>
@@ -123,16 +122,16 @@
     {/if}
   </div>
   {#if error || silent.length}
-    <p class="error" role="alert">{error || `The source did not answer for ${list(silent)}. It is asked again after five minutes at the earliest.`} <button type="button" onclick={() => attempt++}>Try again</button></p>
+    <RetryNotice message={error || `The source did not answer for ${list(silent)}. It is asked again after five minutes at the earliest.`} retry={() => attempt++}/>
   {:else if !mixes}
     <p role="status">Reading production… The first time can take half a minute.</p>
   {:else if !months.length}
     <p class="notice">{empty.length ? `There are no monthly figures for ${list(empty)}.` : `No month has figures for all of ${name}.`}</p>
   {:else}
     <h3>{asShare ? `Share of production per ${by}` : `Production per ${by}, TWh`}</h3>
-    <div class="legend">{#each groups as g (g.id)}<span><i style:background={theme.mix[g.id]}></i>{g.name}</span>{/each}</div>
+    <ColourLegend variant="mix" bins={groups.map(g=>({label:g.name,color:theme.mix[g.id]}))}/>
     <MixChart {periods} {asShare} {theme}/>
-    <div class="table-scroll"><table>
+    <ScrollRegion maxHeight="480px" marginTop="12px"><table>
       <caption class="sr-only">Production mix in {name} per {by}</caption>
       <thead>
         {#if fuels.length}<tr><td colspan={groups.length + 1}></td><th colspan={fuels.length} scope="colgroup" class="split">Burned fuels, split</th><td></td></tr>{/if}
@@ -141,7 +140,7 @@
       <tbody>{#each [...periods].reverse() as p (p.id)}
         <tr><th scope="row">{p.id}{partial(p) ? '*' : ''}{p.estimated ? ' e' : ''}</th>{#each groups as g (g.id)}<td>{cell(p, p.groups[g.id], g.id)}</td>{/each}{#each fuels as [id], i (id)}<td class={{ split: i === 0 }}>{cell(p, p.types[id], id)}</td>{/each}<td>{p.months ? (p.total / 1000).toFixed(by === 'year' ? 1 : 2) : '–'}</td></tr>
       {/each}</tbody>
-    </table></div>
+    </table></ScrollRegion>
     {#if span}<p class="span">Only months that every chosen area has figures for: {span.first} to {span.last}.{span.starts.length ? ` Latest to start: ${list(span.starts)}.` : ''}{span.ends.length ? ` First to end: ${list(span.ends)}.` : ''}</p>{/if}
     <p class="notice">
       {#if short.length}* Not a whole year: {short.join(', ')}.{/if}
@@ -152,7 +151,7 @@
       {#if parts.length === 1 && country !== null && zoneName !== name}The figures are for the whole country.{/if}
       Newest month: {months.at(-1)?.month}.
       {#if parts.some(p => p.status === 'stale')}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
-      {#each sources as s (s.provider)}<a href={s.source} rel="noreferrer" target="_blank">{s.attribution}</a> (<a href={s.terms} rel="noreferrer" target="_blank">terms</a>){' '}{/each}
+      {#each sources as s (s.provider)}<SourceCredit credit={s}/>{' '}{/each}
     </p>
   {/if}
 </section>
@@ -160,16 +159,8 @@
   section { margin:14px 0; }
   .choices { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 14px; font-size:13px; }
   select { max-width:100%; }
-  .group { display:flex; }
-  .group button { border-radius:0; margin-left:-1px; position:relative; }
-  .group button:first-child { border-radius:7px 0 0 7px; margin-left:0; }
-  .group button:last-child { border-radius:0 7px 7px 0; }
-  .group button[aria-pressed=true] { font-weight:650; z-index:1; }
   h3 { font-size:14px; }
   .span { font-size:13px; }
-  .legend { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; margin:8px 0; }
-  .legend i { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
-  .table-scroll { overflow:auto; max-height:480px; margin-top:12px; }
   th, td { text-align:right; white-space:nowrap; padding:7px 10px; }
   th:first-child { text-align:left; }
   thead th { text-transform:none; letter-spacing:0; font-size:12px; }
