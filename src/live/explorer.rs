@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{AssertSqlSafe, Row};
 
 pub(super) fn router(store: Store) -> Router {
@@ -288,12 +288,57 @@ impl Sort {
         }
     }
 }
+/// A cursor keeps JSON scalar wire values without conflating a mismatched
+/// sort key with SQL NULL. Invalid JSON shapes survive body decoding only
+/// so the cursor validation can return the same typed HTTP 400 as other
+/// invalid sort keys (rather than an extractor's HTTP 422).
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum CursorKey {
+    Integer(i64),
+    Number(f64),
+    Text(String),
+    Null,
+    #[serde(skip_serializing)]
+    Invalid(serde::de::IgnoredAny),
+}
+
+/// A validated bind parameter. None is only a real nullable cursor key or
+/// the absence of a cursor, never a type mismatch.
+enum BoundKey<'a> {
+    Integer(Option<i64>),
+    Number(Option<f64>),
+    Text(Option<&'a str>),
+}
+impl Sort {
+    fn bind_key<'a>(&self, cursor: Option<&'a Cursor>) -> Result<BoundKey<'a>, ApiError> {
+        use BoundKey::{Integer, Number, Text};
+        use CursorKey as K;
+        match (self, cursor.map(|c| &c.key)) {
+            (Self::Start | Self::Written, None) | (Self::Written, Some(K::Null)) => {
+                Ok(Integer(None))
+            }
+            (Self::Start | Self::Written, Some(K::Integer(value))) => Ok(Integer(Some(*value))),
+            (Self::Value, None | Some(K::Null)) => Ok(Number(None)),
+            (Self::Value, Some(K::Integer(value))) => Ok(Number(Some(*value as f64))),
+            (Self::Value, Some(K::Number(value))) if value.is_finite() => Ok(Number(Some(*value))),
+            (Self::Area | Self::Source | Self::Variant | Self::Status, None) => Ok(Text(None)),
+            (Self::Area | Self::Source | Self::Variant | Self::Status, Some(K::Text(value))) => {
+                Ok(Text(Some(value)))
+            }
+            _ => Err(ApiError::invalid(
+                "The pagination cursor key does not match the selected sort.",
+            )),
+        }
+    }
+}
+
 /// The last row of a page, which the next one continues after.
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Cursor {
     #[cfg_attr(test, schema(schema_with = super::api::cursor_key))]
-    key: Value,
+    key: CursorKey,
     /// Series of the last row.
     series_id: i64,
     /// Beginning of the last row, in Unix seconds.
@@ -377,7 +422,8 @@ edges AS (
  CASE estimated WHEN 0 THEN 'Recorded' WHEN 1 THEN 'Estimated' ELSE 'Missing' END AS status
  FROM spans JOIN selected ON selected.id=series_id
 )";
-async fn observations(store: &Store, q: &Request) -> Result<Page, sqlx::Error> {
+async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
+    let cursor = q.sort.bind_key(q.after.as_ref())?;
     // Only fixed SQL fragments enter the statement. Ties use the real composite
     // primary key, including for descending order. Null keys always come last.
     let limit: usize = if q.export { 50_000 } else { 100 };
@@ -401,11 +447,10 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, sqlx::Error> {
         .bind(q.max)
         .bind(q.search.as_deref().unwrap_or(""))
         .bind(after.map(|c| c.series_id));
-    let cursor = after.map(|c| &c.key).unwrap_or(&Value::Null);
-    let query = match q.sort {
-        Sort::Start | Sort::Written => query.bind(cursor.as_i64()),
-        Sort::Value => query.bind(cursor.as_f64()),
-        _ => query.bind(cursor.as_str()),
+    let query = match cursor {
+        BoundKey::Integer(value) => query.bind(value),
+        BoundKey::Number(value) => query.bind(value),
+        BoundKey::Text(value) => query.bind(value),
     };
     let rows = query
         .bind(after.map(|c| c.start_s))
@@ -427,9 +472,13 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, sqlx::Error> {
         ));
         if items.len() == limit && rows.len() > limit {
             let key = match q.sort {
-                Sort::Start | Sort::Written => json!(r.try_get::<Option<i64>, _>(6)?),
-                Sort::Value => json!(r.try_get::<Option<f64>, _>(6)?),
-                _ => json!(r.try_get::<String, _>(6)?),
+                Sort::Start | Sort::Written => r
+                    .try_get::<Option<i64>, _>(6)?
+                    .map_or(CursorKey::Null, CursorKey::Integer),
+                Sort::Value => r
+                    .try_get::<Option<f64>, _>(6)?
+                    .map_or(CursorKey::Null, CursorKey::Number),
+                _ => CursorKey::Text(r.try_get::<String, _>(6)?),
             };
             next = Some(Cursor {
                 key,
@@ -454,13 +503,14 @@ mod tests {
     use super::*;
     use axum::http::{StatusCode, header};
     use axum::{body::Body, http::Request as Http};
+    use serde_json::Value;
     use tower::ServiceExt;
     // As the page gets them.
     async fn summary(store: &Store, w: &Window) -> Result<Value, sqlx::Error> {
         let summary = super::summary(store, w).await?;
         Ok(serde_json::to_value(summary).unwrap())
     }
-    async fn observations(store: &Store, q: &Request) -> Result<Value, sqlx::Error> {
+    async fn observations(store: &Store, q: &Request) -> Result<Value, ApiError> {
         let page = super::observations(store, q).await?;
         Ok(serde_json::to_value(page).unwrap())
     }
@@ -513,15 +563,24 @@ mod tests {
                 req.after = serde_json::from_value(first["next"].clone()).unwrap();
                 let second = observations(&store, &req).await.unwrap();
                 assert!(second["next"].is_null());
-                let rows = first["rows"]
+                let rows: Vec<_> = first["rows"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .chain(second["rows"].as_array().unwrap());
+                    .chain(second["rows"].as_array().unwrap())
+                    .cloned()
+                    .collect();
                 let keys: std::collections::BTreeSet<_> = rows
+                    .iter()
                     .map(|r| (r[0].as_i64().unwrap(), r[1].as_i64().unwrap()))
                     .collect();
                 assert_eq!(keys.len(), 106);
+                req.after = None;
+                req.export = true;
+                assert_eq!(
+                    json!(rows),
+                    observations(&store, &req).await.unwrap()["rows"]
+                );
             }
         }
     }
