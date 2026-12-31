@@ -1,9 +1,11 @@
 <script lang="ts">
   import ConnectionTable from './ConnectionTable.svelte';
   import { orderedBorders } from './europe-model';
+  import { flag, recall, remember } from './remember';
   import type { EuropeSnapshot } from './europe-model';
   let { snapshot, zone, label }: { snapshot: EuropeSnapshot; zone: string; label: string } = $props();
-  let onlyZone = $state(false);
+  let onlyZone = $state(recall('links.onlyZone', false, flag));
+  $effect(() => remember('links.onlyZone', onlyZone));
   let borders = $derived(orderedBorders(snapshot.borders, onlyZone ? zone : null));
 </script>
 

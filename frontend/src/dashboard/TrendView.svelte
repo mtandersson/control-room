@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { oneOf, recall, remember } from './remember';
   import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
   import { dayStart, formatValue, getJson, iso } from './model';
@@ -7,8 +8,9 @@
   import type { ZoneAnchor } from './live-model';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
-  let measure = $state<'price'|'load'>('price');
-  let range = $state<30|90|'year'>(30);
+  let measure = $state<'price'|'load'>(recall('history.measure', 'price', oneOf('price', 'load')));
+  let range = $state<30|90|'year'>(recall('history.range', 30, oneOf(30, 90, 'year')));
+  $effect(() => { remember('history.measure', measure); remember('history.range', range); });
   let trend = $state<Trend|null>(null);
   let error = $state('');
   let attempt = $state(0);

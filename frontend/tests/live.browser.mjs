@@ -195,7 +195,10 @@ try {
   await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*Svenska kraftnät.*95 %/s.test(r.textContent))`);
   assert.ok(await evaluate(`[...document.querySelectorAll('.live-table tr')].some(r=>/SouthWest Link.*1,200/s.test(r.textContent))`));
   assert.match(await text('section[aria-labelledby=borders-title]'), /Energinet: Last refresh failed/);
+  // The zone chosen last is remembered, and a link that names another wins.
   await open('/?view=history');
+  await until(`document.querySelector('#trend-title')?.textContent.includes('SE2')`);
+  await open('/?view=history&zone=SE3');
   await until(`/2026-01-14/.test(document.body.textContent) && /2025-11/.test(document.body.textContent)`);
 
   // Price and consumption per day: a stepped chart, and a table that states gaps.
@@ -226,6 +229,9 @@ try {
   assert.match(await mixRow(1), /^2025-01 e\s*1\.20\s*0\.40\s*0\.40\s*2\.00$/);
   await addArea('country:SE');
   await until(`document.querySelector('#mix-title')?.textContent.endsWith('· Sweden')`);
+  // Choices are still there on the next visit, until they are changed back.
+  await open('/?view=history');
+  await until(`document.querySelector('#mix-title')?.textContent.endsWith('· Sweden') && /^2025-01/.test(document.querySelector('section[aria-labelledby=mix-title] tbody tr')?.textContent.trim()) && [...document.querySelector('section[aria-labelledby=trend-title] select').options].some(o=>o.value==='SE4')`);
   // Another zone on the page replaces the country, also after going back.
   for (const [id, name] of [['SE4', 'SE4'], ['SE3', 'SE3']]) {
     await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=trend-title] select');s.value='${id}';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -288,6 +294,12 @@ try {
   assert.ok(await evaluate(`document.querySelector('.topbar').getBoundingClientRect().height`) <= 56, 'the header is one row');
   await evaluate(`document.querySelector('.legend .more').click()`);
   await until(`document.querySelector('.legend .keys').getClientRects().length===1`);
+  // A fixed scale can be chosen there, and is kept for the next visit.
+  await click('.legend .scale-choice button', 'Fixed');
+  await until(`document.querySelector('.legend .scale').textContent.includes('under 0')`);
+  await open(); await until(`document.querySelector('.legend .scale')?.textContent.includes('under 0') && document.querySelector('.legend .more')?.textContent==='Less'`);
+  await click('.legend .scale-choice button', 'Relative');
+  await evaluate(`document.querySelector('.legend .more').click()`);
 
   // The map answers to the keyboard and the mouse, and never turns: the arrows
   // would point the wrong way.

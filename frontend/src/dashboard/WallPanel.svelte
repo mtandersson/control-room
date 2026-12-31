@@ -7,11 +7,12 @@
   import type { LiveSnapshot } from './live-model';
   import type { Frequency } from './live-power';
   import { loadLevel, shortZone } from './price-scale';
-  import type { PriceScale } from './price-scale';
+  import ScaleChoice from './ScaleChoice.svelte';
+  import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
   import { fullestConnections, isOld, priceBars } from './wall-model';
-  let { snapshot, map, scale, theme, frequency, error, europeError, mapError, europeAt, onExit }: {
-    snapshot: LiveSnapshot|null; map: MapSnapshot; scale: PriceScale; theme: Theme; frequency: Frequency|null; error: string; europeError: string; mapError: boolean; europeAt: string|null; onExit: () => void;
+  let { snapshot, map, scale, theme, frequency, error, europeError, mapError, europeAt, scaleMode = $bindable(), onExit }: {
+    snapshot: LiveSnapshot|null; map: MapSnapshot; scale: PriceScale; theme: Theme; frequency: Frequency|null; scaleMode: ScaleMode; error: string; europeError: string; mapError: boolean; europeAt: string|null; onExit: () => void;
   } = $props();
   const WIDTH = 220, HEIGHT = 46;
   let clock = $state(Date.now());
@@ -76,6 +77,7 @@
     {#if hz?.latest}<FrequencyChip {frequency} area="NSA"/>{#if hz.status !== 'ok' || isOld(hz.latest.at, clock, 0.5)}<p class="old">Frequency from {hour(hz.latest.at)}</p>{/if}
     {:else if frequency}<p>Nordic grid frequency unavailable</p>{/if}
     <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}</div>
+    <ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/>
     <p>Map colours: day-ahead price, €/MWh. Arrows: MW, <b class="warn">70–90&nbsp;%</b> and <b class="full">over 90&nbsp;%</b> of capacity.</p>
   </footer>
 </aside>

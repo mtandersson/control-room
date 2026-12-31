@@ -68,3 +68,12 @@ test('the theme follows the device until the button chooses one', () => {
   assert.equal(themeFor('light', DARK), LIGHT);
   assert.equal(themeFor('dark', LIGHT), DARK);
 });
+
+test('the fixed price scale gives one price one colour whatever else is shown', () => {
+  const low = priceScale([1, 2], DARK, 'fixed'), high = priceScale([300, 400], DARK, 'fixed');
+  assert.equal(low.color(90), high.color(90));
+  assert.deepEqual(low.bins.map(b => b.label), ['under 0', '0–40', '40–80', '80–120', '120–200', '200+']);
+  assert.equal(low.color(-1), DARK.prices[0]);
+  assert.equal(low.color(200), DARK.prices[5]);
+  assert.equal(low.color(null), DARK.noPrice);
+});
