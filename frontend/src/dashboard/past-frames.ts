@@ -11,6 +11,7 @@ export function pastFrames<T extends Frame>(
   read: (wanted: Wanted, signal: AbortSignal) => Promise<T>,
   show: (frame: T|null, failure?: unknown) => void,
   latest: () => number,
+  policy?: { near: (wanted: Wanted) => boolean; wait: (wanted: Wanted, delay: number) => number },
 ) {
   const kept = new Map<string, T>();
   const key = (w: Wanted) => `${w.at} ${w.zone}`;
@@ -38,18 +39,18 @@ export function pastFrames<T extends Frame>(
         // A kept hour chosen after this request started stays on the map.
         if (at >= shown) { shown = at; show(frame); }
         if (!asked) {
-          again(waitOf(frame.next_change_ms));
+          again(policy?.wait(w, waitOf(frame.next_change_ms)) ?? waitOf(frame.next_change_ms));
         }
       } catch (failure) {
         if (signal.aborted) break;
-        if (!asked) { if (!kept.has(key(w))) show(null, failure); again(FALLBACK_MS); }
+        if (!asked) { if (!kept.has(key(w))) show(null, failure); again(policy?.wait(w, FALLBACK_MS) ?? FALLBACK_MS); }
         continue;
       }
       // Neighbours of a half-read hour would not be kept.
-      if (filled) for (const hours of NEAR) {
+      if (filled && (policy?.near(w) ?? true)) for (const hours of NEAR) {
         if (asked || signal.aborted) break;
         const next = { at: w.at + hours * HOUR, zone: w.zone };
-        if (next.at >= latest() || kept.has(key(next))) continue;
+        if (next.at >= latest() || kept.has(key(next)) || policy && !policy.near(next)) continue;
         try { keep(next, await read(next, signal)); } catch { break; }
       }
     }

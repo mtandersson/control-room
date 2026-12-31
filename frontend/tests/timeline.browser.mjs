@@ -8,7 +8,7 @@ assert.ok(target);
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok, fail) => { ws.addEventListener('open', ok, {once:true}); ws.addEventListener('error', fail, {once:true}); });
 let id = 0;
-const replies = new Map(), historical = [], foreign = [], exceptions = [];
+const replies = new Map(), historical = [], timelineProduction = [], foreign = [], exceptions = [];
 async function call(method, params = {}) {
   const key = ++id;
   const promise = new Promise((ok, fail) => {
@@ -26,11 +26,12 @@ ws.addEventListener('message', event => {
   const {requestId, request} = m.params, url = new URL(request.url);
   async function intercept() {
     if (url.origin !== app.origin) { foreign.push(url.origin); await call('Fetch.failRequest', {requestId, errorReason:'BlockedByClient'}); return; }
+    if (url.pathname === '/api/v1/live/production' && url.searchParams.get('timeline') === 'true') timelineProduction.push(url.href);
     if (url.pathname !== '/api/v1/live/europe') { await call('Fetch.continueRequest', {requestId}); return; }
     const at = url.searchParams.get('at');
     if (at) historical.push(at);
     const body = { mode:'private-live-europe', generated_at:new Date().toISOString(), next_change_ms:900000, at,
-      progress:{keyed:false,read:0,failed:0,total:0}, zones:[], borders:[], series_zone:url.searchParams.get('zone'), series:[], flow_series:[], sources:[], rates:[] };
+      progress:{keyed:true,read:0,failed:0,total:0}, zones:[], borders:[], series_zone:url.searchParams.get('zone'), series:[], flow_series:[], sources:[], rates:[] };
     await call('Fetch.fulfillRequest', {requestId, responseCode:200, responseHeaders:[{name:'Content-Type',value:'application/json'}, {name:'Cache-Control',value:'no-store'}], body:Buffer.from(JSON.stringify(body)).toString('base64')});
   }
   void intercept().catch(error => { if (!/Invalid InterceptionId|Invalid requestId/i.test(String(error))) exceptions.push(String(error)); });
@@ -115,6 +116,40 @@ try {
   await evaluate('document.querySelector("[aria-label=\\"One hour later\\"]").click()'); await assertLabel(1,'−1h');
   await evaluate('[...document.querySelectorAll(".time-bar button")].find(b=>b.textContent==="Now").click()'); await assertLabel(0,'Now');
 
+  // The range chooser permits older stored instants without altering the
+  // default week's behavior or eagerly walking the whole database.
+  const range = 'document.querySelector(".history-range select")';
+  const selectRange = days => evaluate(`(()=>{const e=${range};e.value=String(${days});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await selectRange(30);
+  await until(`Number(${input}.min)===-720`);
+  await evaluate(`${input}.focus()`);
+  await key('Home','Home',36); await assertLabel(720,'−30d');
+  assert.match(await evaluate('document.querySelector(".time-bar output").textContent'),/stored data only/);
+  const old = await evaluate(`new Date(Math.floor(Date.now()/3600000)*3600000-720*3600000).toISOString()`);
+  for(let i=0;i<100&&!historical.includes(old);i++) await delay(80);
+  assert.ok(historical.includes(old),'real map requests selected thirty-day instant');
+  await delay(200);
+  assert.ok(!historical.includes(new Date(Date.parse(old)+3600000).toISOString()),'stored-only range does not prefetch neighbors');
+  await selectRange(90); await until(`Number(${input}.min)===-2160`);
+  await key('Home','Home',36); await assertLabel(2160,'−90d');
+  const oldest = new Date(Date.parse(old)-60*24*3600000).toISOString();
+  for(let i=0;i<100&&!historical.includes(oldest);i++) await delay(80);
+  assert.ok(historical.includes(oldest),'real map requests selected ninety-day instant');
+  const beforeZoom = timelineProduction.length;
+  await until("document.querySelector('.maplibregl-ctrl-zoom-in')!==null");
+  await evaluate("[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Nordics').click()");
+  for(let i=0;i<3;i++){await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click()");await delay(400);}
+  await delay(900);
+  assert.equal(timelineProduction.length,beforeZoom,'keyed deep map zoom must not request recent production');
+  await selectRange(7); await assertLabel(168,'−7d');
+  await evaluate('[...document.querySelectorAll(".time-bar button")].find(b=>b.textContent==="Now").click()');
+  await assertLabel(0,'Now');
+  await evaluate("[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Nordics').click()");
+  for(let i=0;i<2;i++){await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click()");await delay(400);}
+  for(let i=0;i<50&&timelineProduction.length===beforeZoom;i++) await delay(100);
+  assert.ok(timelineProduction.length>beforeZoom,'keyed recent map still reads visible production');
+  await evaluate("[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Europe').click()");
+
   // A real touch drag, resized to the phone layout, with readable theme and
   // no collision with the absolute timestamp row or viewport edges.
   await screen(390,844,true); await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
@@ -127,6 +162,13 @@ try {
   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'phone does not scroll horizontally');
   await touch('touchEnd'); await until(`!document.querySelector('.time-scrubber').classList.contains('dragging')`);
   await until(`!(${visible})`);
+  await screen(320,568,true);
+  await selectRange(90);
+  assert.equal(await evaluate(`Number(${input}.min)`),-2160);
+  await evaluate(`${input}.focus()`); await key('Home','Home',36); await assertLabel(2160,'−90d'); await aligned(2160);
+  assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'deep phone range chooser and tooltip still fit');
+  await key('End','End',35); await assertLabel(0,'Now'); await aligned(0);
+  assert.ok(await evaluate('document.querySelector(\".map-stage\").getBoundingClientRect().height>150'),'small phone still has a useful map viewport');
   assert.deepEqual(foreign,[]); assert.deepEqual(exceptions,[]);
   console.log('PASS: native historical range tooltip follows pointer, keyboard, touch and endpoints; absolute time and existing reads preserved.');
 } finally { ws.close(); }
