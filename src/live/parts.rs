@@ -34,13 +34,13 @@ const OLD: Duration = Duration::hours(6);
 const ASKED: Duration = Duration::hours(1);
 
 /// Name, area in the database, and ENTSO-E's code for the control area.
-type Operator = (&'static str, &'static str, &'static str);
+pub(super) type Operator = (&'static str, &'static str, &'static str);
 const HERTZ: Operator = ("50Hertz", "DE_50HERTZ", "10YDE-VE-------2");
 const AMPRION: Operator = ("Amprion", "DE_AMPRION", "10YDE-RWENET---I");
 const TENNET: Operator = ("TenneT", "DE_TENNET", "10YDE-EON------1");
 const TRANSNET: Operator = ("TransnetBW", "DE_TRANSNETBW", "10YDE-ENBW-----N");
 /// Type, ENTSO-E's code for it, and the operators that have any.
-const TYPES: [(&str, &str, &[Operator]); 3] = [
+pub(super) const TYPES: [(&str, &str, &[Operator]); 3] = [
     ("solar", "B16", &[HERTZ, AMPRION, TENNET, TRANSNET]),
     ("wind_offshore", "B18", &[HERTZ, TENNET]),
     ("wind_onshore", "B19", &[HERTZ, AMPRION, TENNET, TRANSNET]),
@@ -72,7 +72,7 @@ pub(super) struct Parts {
     reading: Mutex<bool>,
 }
 
-fn credit() -> Option<Credit> {
+pub(super) fn credit() -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, SOURCE, "generation")
 }
 fn job(kind: &str, area: &str) -> String {

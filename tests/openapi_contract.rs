@@ -31,6 +31,7 @@ const GETS: &[&str] = &[
     "/api/v1/live/mix?zone=SE4",
     "/api/v1/live/trend?zone=SE4",
     "/api/v1/live/usual?zone=SE4",
+    "/api/v1/live/zone-history?zone=SE4&at=2024-01-02T00%3A00%3A00Z",
     PAGE,
 ];
 
@@ -477,4 +478,215 @@ async fn unknown_addresses_and_methods_have_the_same_errors() {
         schema.validate(&error).unwrap();
         assert_eq!(error["code"], code, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sources() {
+    use chrono::{DateTime, Utc};
+    let f = Fixture::new().await;
+    // The repeated Swedish fall-back hour is two distinct UTC intervals.
+    let at = "2025-10-26T02:00:00Z"
+        .parse::<DateTime<Utc>>()
+        .unwrap()
+        .timestamp();
+    sqlx::raw_sql(
+        "INSERT INTO series VALUES
+        (3,'generation','zone','SE4','','solar','rebase-entsoe','MW'),
+        (4,'generation','zone','SE4','','wind_onshore','rebase-entsoe','MW'),
+        (5,'load','zone','SE4','','','rebase-entsoe','MW'),
+        (6,'storage_load','zone','SE4','','energy_storage','rebase-entsoe','MW'),
+        (7,'physical_flow','border','SE3','SE4','','svk','MW'),
+        (8,'physical_flow','border','SE3','SE4','','entsoe','MW'),
+        (9,'physical_flow','border','DE_LU','SE4','','entsoe','MW'),
+        (10,'physical_flow','border','DK2','SE4','','entsoe','MW'),
+        (11,'physical_flow','border','LT','SE4','','entsoe','MW'),
+        (12,'physical_flow','border','PL','SE4','','entsoe','MW'),
+        (13,'generation','zone','SE4','','unapproved-invented','unapproved','MW'),
+        (14,'generation','zone','SE4','','future-only','rebase-entsoe','MW'),
+        (15,'settled_generation','zone','SE4','','nuclear','rebase-esett','MW'),
+        (16,'generation','zone','DE_50HERTZ','','wind_offshore','entsoe','MW'),
+        (17,'generation','zone','NL','','solar','rebase-entsoe','MW'),
+        (18,'load','zone','NL','','','rebase-entsoe','MW')",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    // Seed existing observations directly without a successful production job.
+    // Earlier compatible samples must still be readable after a failed live job.
+    sqlx::query("INSERT INTO fetches VALUES('production/generation/SE4',?,NULL,1,NULL,NULL)")
+        .bind(at + 86400)
+        .execute(&f.db)
+        .await
+        .unwrap();
+    async fn row(db: &sqlx::SqlitePool, id: i64, start: i64, end: i64, mw: f64, estimated: bool) {
+        sqlx::query("INSERT INTO observations VALUES(?,?,?,?,?,?)")
+            .bind(id)
+            .bind(start)
+            .bind(end)
+            .bind(mw)
+            .bind(estimated)
+            .bind(end)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+    let prev = at - 7200;
+    let last = at - 3600;
+    for (id, mw) in [
+        (3, 40.0),
+        (4, 30.0),
+        (5, 100.0),
+        (6, 0.0),
+        (7, 20.0),
+        (8, 999.0),
+        (9, 2.0),
+        (10, 0.0),
+        (11, 4.0),
+        (12, -1.0),
+    ] {
+        row(&f.db, id, prev, last, mw, false).await;
+    }
+    // Four 15-minute intervals give a magnitude of exactly 15; zero and
+    // estimated samples must not be deleted or replaced.
+    for n in 0..4 {
+        row(
+            &f.db,
+            3,
+            last + n * 900,
+            last + (n + 1) * 900,
+            n as f64 * 10.0,
+            n == 0,
+        )
+        .await;
+    }
+    row(&f.db, 4, last, last + 1800, 800.0, false).await; // half an hour, not a mean
+    row(&f.db, 5, last, at, 100.0, false).await;
+    row(&f.db, 6, last, at, 0.0, false).await;
+    row(&f.db, 7, last, at, -30.0, false).await; // signed reversal, operator wins
+    row(&f.db, 8, last, at, 999.0, false).await;
+    row(&f.db, 9, last, at, 0.0, false).await;
+    row(&f.db, 10, last, last + 1800, 10.0, false).await; // not full coverage
+    row(&f.db, 11, last, at, 4.0, false).await;
+    row(&f.db, 13, last, at, 9999.0, false).await;
+    row(&f.db, 14, at - 1800, at + 1800, 9999.0, false).await; // spans selection
+    row(&f.db, 15, prev, at, 9999.0, false).await; // settlement is not hourly production
+    row(&f.db, 16, last, at, 11.0, false).await; // German control area only
+    row(&f.db, 17, last, at, 20.0, false).await; // Dutch fallback lacks small plants
+    row(&f.db, 18, last, at, 90.0, false).await;
+    let uri = "/api/v1/live/zone-history?zone=SE4&at=2025-10-26T02%3A00%3A00Z";
+    let frame = success(&f.app, uri, None).await;
+    assert_eq!(frame["mode"], "private-live-zone-history");
+    assert_eq!(frame["zone"], "SE4");
+    assert_eq!(frame["at"], "2025-10-26T02:00:00Z");
+    let hours = frame["hours"].as_array().unwrap();
+    assert_eq!(hours.len(), 24);
+    assert_eq!(hours[22]["start"], "2025-10-26T00:00:00Z");
+    assert_eq!(hours[23]["start"], "2025-10-26T01:00:00Z");
+    assert_eq!(hours[23]["end"], frame["at"]);
+    assert_eq!(hours[22]["comparable"], true);
+    assert_eq!(hours[23]["comparable"], false);
+    assert!(hours[0]["load"].is_null());
+    assert!(
+        hours[0]["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["mw"].is_null())
+    );
+    let generation = hours[23]["generation"].as_array().unwrap();
+    assert_eq!(
+        generation.len(),
+        2,
+        "unapproved, future, settlement types excluded"
+    );
+    let solar = generation.iter().find(|r| r["type"] == "solar").unwrap();
+    assert_eq!(solar["mw"], 15.0);
+    assert_eq!(solar["estimated"], true);
+    assert!(solar["source"]["attribution"].is_string());
+    let wind = generation
+        .iter()
+        .find(|r| r["type"] == "wind_onshore")
+        .unwrap();
+    assert!(wind["mw"].is_null() && wind["source"].is_null());
+    assert_eq!(hours[23]["load"]["mw"], 100.0);
+    assert_eq!(hours[23]["storage"][0]["mw"], 0.0);
+    let flows = hours[23]["flows"].as_array().unwrap();
+    assert_eq!(flows.len(), 5);
+    let from = |a| flows.iter().find(|r| r["a"] == a).unwrap();
+    assert_eq!(from("SE3")["mw"], -30.0);
+    assert!(
+        from("SE3")["source"]["attribution"]
+            .as_str()
+            .unwrap()
+            .contains("Svenska kraftnät")
+    );
+    assert_eq!(from("DE_LU")["mw"], 0.0);
+    assert!(from("DK2")["mw"].is_null());
+    assert!(from("PL")["mw"].is_null());
+    let german = success(
+        &f.app,
+        "/api/v1/live/zone-history?zone=DE_LU&at=2025-10-26T02%3A00%3A00Z",
+        None,
+    )
+    .await;
+    let wind = &german["hours"][23]["generation"][0];
+    assert_eq!(wind["mw"], 11.0);
+    assert_eq!(wind["missing"], json!(["TenneT"]));
+    assert_eq!(german["hours"][23]["comparable"], false);
+    let dutch = success(
+        &f.app,
+        "/api/v1/live/zone-history?zone=NL&at=2025-10-26T02%3A00%3A00Z",
+        None,
+    )
+    .await;
+    assert_eq!(
+        dutch["hours"][23]["generation"][0]["missing"],
+        json!(["most small plants"])
+    );
+    assert_eq!(dutch["hours"][23]["comparable"], false);
+    // Historical reads are independent of freshness metadata and never write it.
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM fetches")
+            .fetch_one(&f.db)
+            .await
+            .unwrap(),
+        2
+    );
+    let schema = schema_at(op(uri, "get"), 200, JSON);
+    let mut broken = frame.clone();
+    broken["hours"].as_array_mut().unwrap().pop();
+    assert!(!schema.is_valid(&broken), "exactly 24 hours required");
+    for (uri, status, code) in [
+        (
+            "/api/v1/live/zone-history?zone=ZQ&at=2025-10-26T02%3A00%3A00Z",
+            404,
+            "unknown_zone",
+        ),
+        (
+            "/api/v1/live/zone-history?zone=SE4&at=2025-10-26T02%3A01%3A00Z",
+            400,
+            "invalid_request",
+        ),
+        (
+            "/api/v1/live/zone-history?zone=SE4&at=2099-01-01T00%3A00%3A00Z",
+            400,
+            "invalid_request",
+        ),
+        (
+            "/api/v1/live/zone-history?zone=SE4&at=not-a-date",
+            400,
+            "invalid_request",
+        ),
+    ] {
+        error(&f.app, uri, Some("localhost"), None, (status, code)).await;
+    }
+    error(
+        &f.app,
+        uri,
+        Some("example.invalid"),
+        None,
+        (403, "access_denied"),
+    )
+    .await;
+    error(&f.app, uri, None, None, (403, "access_denied")).await;
 }

@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { GetBasemapData, GetBasemapResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetMixData, GetMixErrors, GetMixResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
+import type { GetBasemapData, GetBasemapResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetMixData, GetMixErrors, GetMixResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -142,6 +142,15 @@ export const getTrend = <ThrowOnError extends boolean = false>(options: Options<
  * `reading` can be true and more come later.
  */
 export const getUsual = <ThrowOnError extends boolean = false>(options: Options<GetUsualData, ThrowOnError>): RequestResult<GetUsualResponses, GetUsualErrors, ThrowOnError> => (options.client ?? client).get<GetUsualResponses, GetUsualErrors, ThrowOnError>({ url: '/api/v1/live/usual', ...options });
+
+/**
+ * Get a zone's stored historical detail frame
+ *
+ * The 24 completed UTC hours before the selected exclusive boundary. Every
+ * component is aligned to a full hour and carries its own source. No network
+ * request is made; unavailable readings remain missing, never zero.
+ */
+export const getZoneHistory = <ThrowOnError extends boolean = false>(options: Options<GetZoneHistoryData, ThrowOnError>): RequestResult<GetZoneHistoryResponses, GetZoneHistoryErrors, ThrowOnError> => (options.client ?? client).get<GetZoneHistoryResponses, GetZoneHistoryErrors, ThrowOnError>({ url: '/api/v1/live/zone-history', ...options });
 
 /**
  * List the bidding zones
