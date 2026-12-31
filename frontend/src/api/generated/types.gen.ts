@@ -138,7 +138,7 @@ export type CoverageCollection = {
  */
 export type CoverageDay = {
     /**
-     * Seconds covered by stored intervals, including estimated and zero.
+     * Seconds covered by stored intervals clipped to this block, including estimated and zero.
      */
     covered_seconds: number;
     /**
@@ -177,7 +177,8 @@ export type CoverageProfile = {
 };
 
 /**
- * A single persisted series. Earlier imported intervals may have inferred
+ * A single persisted series. Known intervals may overlap the right edge;
+ * only the part inside the selected window counts. Earlier imported intervals may have inferred
  * duration through source gaps, so this is not independently validated
  * upstream completeness. Durations are not added across publishers,
  * types or directions; the calendar window is the denominator of each row.
@@ -196,7 +197,7 @@ export type CoverageSeries = {
         CoverageDay
     ];
     /**
-     * End of the latest completed stored interval, even before the window, in Unix seconds.
+     * End of the latest stored interval completed at the window end, even before the window, in Unix seconds.
      */
     latest_end: number | null;
     /**
@@ -330,7 +331,8 @@ export type DataCoverage = {
      */
     generated_at: number;
     /**
-     * Exclusive end in Unix seconds at the last completed UTC hour.
+     * Exclusive end in Unix seconds at the last completed UTC hour. Stored intervals
+     * extending beyond this boundary contribute only their elapsed intersection.
      */
     to: number;
     /**

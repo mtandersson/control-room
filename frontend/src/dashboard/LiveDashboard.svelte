@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   // Before the views, so that their own rules win a tie.
   import './dashboard.css';
   import './live.css';
@@ -40,6 +40,10 @@
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
   const data = new LiveData(() => view === 'map', () => panel || view === 'area');
+  // The audit is a separate stored-only view. It must not start or keep
+  // the normal map/frequency/SSE readers running while it is open.
+  const liveReads = $derived(view !== 'coverage');
+  $effect(() => { if (liveReads) return untrack(() => data.start()); });
   let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme, scaleMode));
   // A link that names a zone wins over the saved one. Set before the views are
   // built, so that none of them first sees the saved zone.
@@ -57,7 +61,7 @@
     history.pushState(null, '', url);
   }
   function show(next: View) {
-    address(next, false); view = next; panel = false; clearLink(); window.scrollTo(0, 0);
+    address(next, false); view = next; panel = false; clearLink(next !== 'coverage'); window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
     chosenLink = null; data.linkZone = null;
@@ -120,7 +124,7 @@
       view = viewFrom(); clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) data.zone = asked;
-      if (before !== data.seriesZone || asked) data.readEurope();
+      if (view !== 'coverage' && (before !== data.seriesZone || asked)) data.readEurope();
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
@@ -128,8 +132,7 @@
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } if (chosenLink !== null) void dismissLink(); else void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => system = next);
-    const stopData = data.start();
-    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); stopData(); };
+    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); };
   });
 </script>
 
@@ -145,9 +148,9 @@
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{/if}</div>
   </header>
-  {#if data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if view !== 'coverage' && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>

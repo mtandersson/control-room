@@ -168,6 +168,7 @@ export class LiveData {
     return () => {
       request.abort(); clearTimeout(zonesTimer); clearInterval(quarter);
       changes.stop(); frequency.stop(); sweden.stop(); europe.stop();
+      if (this.#europe === europe) this.#europe = undefined;
     };
   }
 

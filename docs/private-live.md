@@ -758,8 +758,8 @@ node frontend/tests/run-browser.mjs live
 The top-level **Coverage** view is independent of map readiness and request
 success. `GET /api/v1/live/coverage` reads only the local database, returning
 interval durations for seven consecutive 24-hour UTC blocks ending at the last
-completed hour. It returns no observation values and cannot schedule a read.
-A measured zero counts; missing intervals do not. Estimates are separately
+completed hour. It returns no observation values and cannot schedule a read. The Coverage view also suspends normal map, frequency and event-stream polling while it is open.
+A measured zero counts; missing intervals do not. Known intervals extending beyond the cutoff contribute only the elapsed portion inside the window. Estimates are separately
 counted. Day-ahead price, load, generation, storage and other types remain
 distinct; settlement and market indices never fill the gaps in another
 measure. For slider-resolution measures, intervals longer than one hour

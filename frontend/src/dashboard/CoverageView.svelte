@@ -4,6 +4,7 @@
   import type { DataCoverage, CoverageZone, CoverageMeasure } from '../api/generated/types.gen';
   import CoverageCell from './CoverageCell.svelte';
   import CoverageProfile from './CoverageProfile.svelte';
+  import NedCredit from './NedCredit.svelte';
   import { best, stamp, WINDOW } from './coverage-model';
   import { zoneDisplayName } from './zone-display';
   let report=$state.raw<DataCoverage|null>(null), loading=$state(true), error=$state(''), refresh=$state(0);
@@ -38,7 +39,7 @@
   {#if error}<p role="alert" class="error">{error}{report?' · Showing the previous audit.':''}</p>{/if}
   {#if loading && !report}<p role="status">Reading stored interval coverage…</p>{/if}
   {#if report}
-    <div class="period"><strong>Last 7 completed days</strong><span>{stamp(report.from)} – {stamp(report.to)}</span><small>Audit: {stamp(report.generated_at)}</small></div>
+    <div class="period"><strong>Last 168 completed hours</strong><span>{stamp(report.from)} – {stamp(report.to)}</span><small>Audit: {stamp(report.generated_at)}</small></div>
     <div class="coverage-cards">
       {#each primary as measure,i}
         <article><span>{['Day-ahead price','Load','Generation'][i]}</span><strong>{report.zones.filter(z=>complete(z,measure)).length}<small> / {report.zones.length} zones</small></strong><p>100% stored in the best single-source known-series view.</p></article>
@@ -46,12 +47,14 @@
       <article><span>Physical links</span><strong>{report.borders.filter(b=>best(b.flow,b.a)?.seconds===WINDOW).length}<small> / {report.borders.length} links</small></strong><p>100% stored from one source for each signed link.</p></article>
     </div>
     <div class="collector"><strong>Collection:</strong><span>{report.collection.offline?'Offline — no upstream reads':report.collection.recent_power?'Recent power enabled':'Recent power disabled'}</span><span>{report.collection.history?'Historical backfill enabled':'Historical backfill inactive'} ({report.collection.history_days} days; flow {report.collection.flow_days} days)</span><span>{report.collection.durable?'Durable storage':'In-memory storage'}</span></div>
-    <p class="caveat"><strong>How to read this:</strong> Percentages are time with a stored interval, not values reported or physical-grid completeness. Each series has a seven-day denominator. Generation uses the least-covered known type of one best source, not a simultaneous intersection or a complete fuel roster. Stored estimates count separately; zeros count as data. Earlier Grid API imports can include inferred intervals across null gaps, so stored coverage can overstate original source coverage until those records are reconciled. A configured reader is not proof of publication. “Stale” here means the latest completed stored interval is over 24 hours old, not a provider SLA.</p>
-    <div class="legend"><span><i class="recorded"></i> Stored, not marked estimated</span><span><i class="estimate"></i> Marked estimated</span><span><i class="gap"></i> No stored interval</span><small>Seven bars = seven consecutive 24-hour UTC blocks, oldest first.</small></div>
+    <p class="caveat"><strong>How to read this:</strong> Percentages are time with a stored interval clipped to the selected window, not values reported or physical-grid completeness. Each series has a seven-day denominator. Generation uses the least-covered known type of one best source, not a simultaneous intersection or a complete fuel roster. Stored estimates count separately; zeros count as data. Earlier Grid API imports can include inferred intervals across null gaps, so stored coverage can overstate original source coverage until those records are reconciled. A configured reader is not proof of publication. “Stale” here means the latest completed stored interval is over 24 hours old, not a provider SLA.</p>
+    {#if report.zones.some(z=>z.profiles.some(p=>p.sources.some(s=>s.source==='rebase-ned' && s.series.length)))}<NedCredit/>{/if}
+    <div class="legend"><span><i class="recorded"></i> Stored, not marked estimated</span><span><i class="estimate"></i> Marked estimated</span><span><i class="gap"></i> No stored interval</span><small>Seven bars = seven consecutive 24-hour blocks, oldest first. Each shows aggregate proportions, not the within-day position of gaps.</small></div>
     <div class="filters"><label>Find zone <input type="search" bind:value={search} placeholder="Sweden, SE4…"/></label><label><input type="checkbox" bind:checked={incomplete}/> Only zones with coverage gaps</label><small>{rows.length} of {report.zones.length} zones</small></div>
-    <div class="matrix-scroll">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
+    <div class="matrix-scroll" role="region" aria-label="Bidding zone coverage matrix" tabindex="0">
       <table class="matrix">
-        <thead><tr><th>Area</th><th>Day-ahead price</th><th>Load</th><th>Generation</th><th>Physical links</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Day-ahead price</th><th scope="col">Load</th><th scope="col">Generation</th><th scope="col">Physical links</th></tr></thead>
         <tbody>
           {#each rows as zone (zone.zone)}
             <tr>
