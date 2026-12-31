@@ -2,7 +2,6 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "automerge": true,
-  "platformAutomerge": false,
   "automergeStrategy": "rebase",
   "minimumReleaseAge": "14 days",
   "vulnerabilityAlerts": { "minimumReleaseAge": "14 days" },
