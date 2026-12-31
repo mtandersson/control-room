@@ -39,10 +39,9 @@
           <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
-          {#if data.snapshot?.refreshing}<p class="progress" role="status">Refreshing sources…</p>{/if}
-          {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Europe: read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
+          {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if data.europe?.progress.failed}<p>{data.europe.progress.failed} series will be retried.</p>{/if}
-          {#if data.europeError}<p class="error">Europe data: {data.europeError}</p>{/if}
+          {#if data.europeError}<p class="error">Prices and flows: {data.europeError}</p>{/if}
           {#if data.mapError}<p class="error">Zone markers unavailable.</p>{/if}
         </div>
         {#if link}

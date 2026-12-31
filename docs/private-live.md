@@ -72,17 +72,21 @@ address is refused. There is no authentication, so keep the port on loopback.
 
 ## Sources
 
+One collection reads all of Europe, Sweden included, and the server decides which
+source a value is shown from. The map, the panels and the lists therefore always
+agree. These are the sources for Sweden; the next section has the rest.
+
 | Value | Source | Notes |
 | --- | --- | --- |
-| Day-ahead price | Rebase Grid API (ENTSO-E); elprisetjustnu.se fills missing delivery intervals without replacing overlapping Rebase values | Not licensed for republication |
+| Day-ahead price | ENTSO-E, as for the rest of Europe; elprisetjustnu.se fills missing delivery intervals without replacing overlapping values, and is asked only for days that ENTSO-E's prices do not cover yet | Not licensed for republication |
 | Consumption | Rebase Grid API (ENTSO-E actual total load) | Newest quarters may be revised |
 | Physical flow | Svenska kraftnät datastore | CC BY 4.0; delayed by some hours |
 | Physical flow FI–SE1, FI–SE3 | Fingrid datasets 60 and 61 (optional, needs key) | CC BY 4.0; 15-minute values, shown instead of Svenska kraftnät when newer |
 | Physical flow DK1–SE3, DK2–SE4 | Energinet, five-minute | CC BY 4.0; preliminary; shown when newest |
-| Physical flow, any border | ENTSO-E, as read for the Europe overview | Shown when newer than the operators' own; for the same quarter they differ by less than 20 MW on average |
+| Physical flow, any border | ENTSO-E, as for the rest of Europe | Shown when newer than the operators' own; for the same quarter they differ by less than 20 MW on average |
 | Daily settled consumption | eSett Open Data | CC0; trails by days, complete days only |
 | Monthly consumption | Statistics Sweden (SCB), TAB78 | CC0; about two months behind |
-| Maximum exchange | JAO Nordic publication tool | Flow-based: per connection, not simultaneous, not additive |
+| Maximum exchange | JAO Nordic publication tool; the Grid API's copy fills in earlier and later hours | Flow-based: per connection, not simultaneous, not additive |
 
 No key is required. `REBASE_GRID` optionally sends a free Grid
 API key, to `grid.rebase.energy` only. A Rebase *platform* key is a different
@@ -103,15 +107,15 @@ answers 200, since restarting the server does not bring a source back. An answer
 that arrives but cannot be understood is not counted there; its values are
 marked stale.
 
-## Europe overview
+## Europe
 
-The private view's map and its second flow table cover Europe: day-ahead prices for 45 bidding zones, physical flows on
+The map and the Links view cover Europe: day-ahead prices for 45 bidding zones, physical flows on
 about 100 connections and, where published, their transfer capacity, from the
 Rebase Grid API (ENTSO-E and JAO data). Private use only.
 
 `ENTSOE` optionally holds a [Transparency Platform](https://transparency.entsoe.eu/)
-security token, sent in a header to `web-api.tp.entsoe.eu` only. With it, this
-view reads prices, physical flows and day-ahead NTC from ENTSO-E first and uses
+security token, sent in a header to `web-api.tp.entsoe.eu` only. With it, the
+server reads prices, physical flows and day-ahead NTC from ENTSO-E first and uses
 the Rebase Grid API when ENTSO-E fails or has nothing. It also adds a price for
 Cyprus, and NTC on connections that have no capacity measure otherwise. Flows
 are the two directions netted, only where both are reported, and can differ
@@ -144,9 +148,12 @@ from the ECB (the latest only). Later ones overlap the one before, and reach bac
 over the time the server was stopped, seven days at most.
 The server reads one series at a time, around the clock, whether the page is
 open or not. With `REBASE_GRID` it sends about 200 requests a minute and fills
-in a couple of minutes. Without it, about 11 a minute, which leaves room for the
-Swedish view within the open tier and takes about half an hour. Prices are read
+in a couple of minutes. Without it, about 11 a minute, which leaves room
+within the open tier for what a page asks for, and takes about half an hour. Prices are read
 again after an hour, flows after half an hour and capacity after six hours.
+Sweden's own sources and its consumption are read every five minutes, settled
+consumption once an hour and monthly use once a day. When more is due than there
+is time for, the Swedish zones go first, also in the queue for the Grid API.
 From 12:45 to 15:00 Central European time, a zone that lacks tomorrow's prices
 is asked every ten minutes until it has them. Great Britain, Moldova and Türkiye
 keep to the hour.
@@ -223,7 +230,7 @@ settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
 type without values is left out, and one the API cannot read keeps its earlier
 values, marked stale. Repeated ENTSO-E points are read as described under
-[Europe overview](#europe-overview).
+[Europe](#europe).
 `consumption` holds the zone's `load` for the same hours and, per type, what
 storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
 asked for, at most every 15 minutes, in four requests,
@@ -250,8 +257,8 @@ border once. The readings can be from different times, which are shown.
 The energy balance compares production and import with consumption, storage and
 export. Sources report per 5, 15, 30 or 60 minutes and with different delays,
 so everything is averaged per hour, and the newest hour that all steady series
-cover is shown. Its flows come from the Europe overview, not the Swedish view's
-faster readings, and can differ from the connections listed above it.
+cover is shown. Its flows are from the same sources as the connections listed
+above it, but for that hour.
 
 - What is left over is shown as "Not accounted for". It holds losses,
   measuring differences and production that the source does not report, such as
@@ -320,25 +327,26 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
 
 ## Behaviour and limits
 
-- The server reads the SE1–SE4 view every five minutes and the Europe view as
-  described above from the moment it starts, also when nobody has the page open.
+- The server reads everything on the map, and the Swedish figures, as described
+  above from the moment it starts, also when nobody has the page open.
   Production, frequency and History are read only when asked for.
-- After a restart the saved values are reused, and the SE1–SE4 sources are not
-  contacted until those values are five minutes old. While a refresh runs, the
-  page shows the values from before. Without a
-  snapshot the first request waits for the sources on the map, at most three
-  seconds, and the page reads again every other second until all have answered.
-- The Swedish view's prices, flows and consumption are read a week back the first time
-  and then over the time the server was stopped, a week at most. Its capacity is
-  read 12 hours back; the Europe view has it a week back, except
-  for the SouthWest Link.
+- After a restart the saved values are reused, and each is read again when its
+  own age says so. Meanwhile the page shows the values from before. No request
+  waits for a source: with nothing saved the page fills in as they answer,
+  Sweden first.
+- Prices, flows and consumption are read a week back the first time and then over
+  the time the server was stopped, a week at most. JAO's own capacity is read 12
+  hours back, and the rest is filled in from the Grid API, except for the
+  SouthWest Link. Settled consumption reaches 90 days back the first time.
 - Newer reads replace what they overlap, and the rest is kept. The slider reaches
-  seven days; `GET /api/v1/live/europe?at=` takes any earlier time. The SE1–SE4
-  view reads settled consumption from eSett once an hour, 90 days back the first
-  time, and monthly use from SCB once a day.
+  seven days; `GET /api/v1/live/europe?at=` takes any earlier time.
+- `GET /api/v1/live/europe` has the map. `GET /api/v1/live/se` has what only
+  Sweden has: consumption, settled and monthly figures, the SouthWest Link, how
+  its sources are doing, and the prices of all four zones from the start of
+  yesterday.
 - All reads from the Rebase Grid API share one pace, counted in series as the API
   does: with a key 40 at once and then 200 a minute, without one eight and then
-  eleven. What a page asks for goes before what is collected for the Europe view,
+  eleven. What a page asks for goes before what is collected,
   and is not asked for if its turn is more than 20 seconds away.
 - Each source fails on its own. An earlier value is kept and marked stale;
   made-up values are never substituted.
@@ -357,10 +365,10 @@ Chromium with software rendering on the same machine:
 | --- | --- | --- |
 | Values saved from before | cold | 0.6–0.8 s |
 | Values saved from before | warm | 0.6–0.7 s |
-| Nothing saved | cold | 1.8–2.8 s, spent waiting for the sources |
+| Nothing saved | cold | 1.3–2.3 s, spent waiting for the sources |
 
-With nothing saved, the map waits at most three seconds for slow sources and the
-rest is filled in. The browser test `live` prints the time with invented
+The last row was measured again on 2026-12-31. With nothing saved, the page asks
+every second until there is something to show. The browser test `live` prints the time with invented
 answers on every run, but does not fail on it:
 
 ```sh

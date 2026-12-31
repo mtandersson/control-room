@@ -1,5 +1,4 @@
 import { formatValue } from './model';
-import { priceSource } from './live-model';
 import type { LiveSeries } from './live-model';
 
 const sourceNames: Record<string, string> = {
@@ -12,4 +11,4 @@ export const rounded = (value: number|null|undefined) => formatValue(value == nu
 export const note = (status: LiveSeries['status']) => status === 'ok' ? '' : status === 'stale' ? 'Last refresh failed; showing earlier values.' : status === 'pending' ? 'Not read yet.' : 'Source unavailable.';
 /** The points of a series as the charts and tables take them. */
 export const readings = (series: LiveSeries, unit: string) =>
-  series.points.map(p => ({ ...p, unit, source: priceSource(series, p.start) ?? '', quality: 'reported' }));
+  series.points.map(p => ({ ...p, unit, source: p.source ?? series.source ?? '', quality: 'reported' }));
