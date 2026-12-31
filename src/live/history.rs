@@ -202,16 +202,23 @@ fn for_origin<'a>(
             } else {
                 &s.variant
             };
+            let mut missing: Vec<_> = origin
+                .without(kind)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            // Elexon's figures for GB are for the transmission grid. Both its
+            // generation and consumption exclude small plants on local grids
+            // (see origins::described); even a fully aligned hour is partial.
+            if zone == "GB" && origin.source == "elexon" {
+                missing.push("Small plants on local distribution grids".into());
+            }
             (
                 kind.to_owned(),
                 Candidate {
                     points: &s.values,
                     source,
-                    missing: origin
-                        .without(kind)
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect(),
+                    missing,
                 },
             )
         })
