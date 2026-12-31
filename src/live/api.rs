@@ -1,7 +1,7 @@
 //! The answers' types as the page sees them. `frontend/src/dashboard/api.ts` is
 //! generated from the structs that are serialized, and this test fails when it
 //! is out of date. `just types` writes it again.
-use super::{europe, explorer, mix, power, sweden, trend, usual};
+use super::{changes, europe, explorer, mix, power, sweden, trend, usual};
 use crate::places::Zone;
 use std::collections::BTreeMap;
 use ts_rs::{Config, TS, TypeVisitor};
@@ -46,6 +46,7 @@ fn generated() -> String {
     types.visit::<Zone>();
     types.visit::<europe::Snapshot>();
     types.visit::<sweden::Snapshot>();
+    types.visit::<changes::Changed>();
     types.visit::<power::Production>();
     types.visit::<power::Frequency>();
     types.visit::<usual::Body>();

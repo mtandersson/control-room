@@ -499,21 +499,38 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
 
 ## Behaviour and limits
 
-- The open page does not ask at fixed times. Every answer carries
-  `next_change_ms`, how long to wait before asking again. For the map and
-  SE1–SE4 that is until the server has read one of the shown sources next, or
-  until the next quarter begins, whichever is first. Prices for 15, 30 and 60
-  minutes all begin on a quarter, so a new one shows at once. Reads that follow
-  each other closely are waited for together, for a minute at most. While the
-  first values are read, the wait is one to five seconds.
-- Production and frequency are read when the page asks, so for them it is the
-  time until the server would read again: 15 minutes for production, five after
-  a failure, and one minute for frequency. What is usual is asked for again after
-  15 minutes, or five seconds while earlier years are being read.
+- The server tells the open page when the map or the Swedish figures have changed,
+  and the page then reads them again. It keeps a connection open for that,
+  `GET /api/v1/live/changes`, with Server-Sent Events. Each event is a list of the
+  answers that have changed: `europe`, `sweden` or both. An empty one, at least
+  every 20 seconds, shows that the connection is alive.
+- Values that arrive within a second are told of together, and then at most every
+  five seconds. A new quarter is told of at once. Prices for 15, 30 and 60 minutes
+  all begin on a quarter, so a new one shows directly.
+- Every answer also carries `next_change_ms`, how long to wait before asking again.
+  For the map and SE1–SE4 it is used only while there is no connection: until the
+  server has read one of the shown sources next, or until the next quarter begins,
+  whichever is first. While the first values are read, it is one to five seconds.
+  An earlier hour on the time slider always goes by it while it is being filled in.
+- Production and frequency are read when the page asks, so there is nothing to
+  tell of. For them it is the time until the server would read again: 15 minutes
+  for production, five after a failure, and one minute for frequency. What is
+  usual is asked for again after 15 minutes, or five seconds while earlier years
+  are being read.
+- A connection that breaks, or is silent for 50 seconds, is opened again after a
+  second, then ever more seldom up to every 30 seconds. Everything is read again
+  once it is back. After ten seconds without one the page goes by the times in the
+  answers.
+- A hidden tab gives up its connection and goes by those times too, since a
+  browser allows six connections to a server over HTTP/1.1, shared by its tabs.
+  Six windows in view at once would still fill them, unless nginx in front has
+  HTTP/2.
 - The wait is a length of time, so the clock of the computer that shows the page
   need not agree with the server's. Without an answer the page asks again after
   a minute, or as soon as the network is back. After sleep it asks within
   seconds if the time has passed.
+- nginx in front needs no settings for this: the answer turns its buffering off,
+  and is never silent for as long as the minute after which nginx gives up.
 - The server reads everything on the map, and the Swedish figures, as described
   above from the moment it starts, also when nobody has the page open.
   Production, frequency and History are read only when asked for.

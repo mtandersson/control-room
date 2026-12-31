@@ -1,5 +1,6 @@
 use control_room::{basemap::Basemap, http, live, rights::Confidential};
 use std::{net::SocketAddr, path::Path};
+use tokio::sync::watch;
 
 /// Settings from `.env` in the working directory, if present. Variables already
 /// set in the environment win. A parse error never echoes the line, which may
@@ -32,12 +33,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("control-room takes no arguments; see .env.example for its settings".into());
     }
     let bind = bind_address()?;
-    let live = live(bind).await?;
+    // Open pages hold a connection each, which the server waits for when it stops.
+    let (close, closing) = watch::channel(false);
+    let live = live(bind, closing).await?;
     let router = http::router_with_basemap(Basemap::from_environment()).merge(live);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Control Room: http://{}", listener.local_addr()?);
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            close.send_replace(true);
+        })
         .await?;
     Ok(())
 }
@@ -49,7 +55,10 @@ fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
 }
 
 /// Owner-only real values.
-async fn live(bind: SocketAddr) -> Result<axum::Router, Box<dyn std::error::Error>> {
+async fn live(
+    bind: SocketAddr,
+    closing: watch::Receiver<bool>,
+) -> Result<axum::Router, Box<dyn std::error::Error>> {
     // As text, because an error returned from main is printed by its fields.
     let flag = |name| live::flag(name, std::env::var_os(name)).map_err(|error| error.to_string());
     live::check_bind(bind, flag(live::REMOTE_OPT_IN)?).map_err(|error| error.to_string())?;
@@ -71,7 +80,7 @@ async fn live(bind: SocketAddr) -> Result<axum::Router, Box<dyn std::error::Erro
     }
     let epias = username.zip(password);
     let database = std::env::var_os(live::DATABASE);
-    let router = live::router(offline, key, fingrid, entsoe, epias, database).await;
+    let router = live::router(offline, key, fingrid, entsoe, epias, database, closing).await;
     Ok(router.map_err(|error| error.to_string())?)
 }
 

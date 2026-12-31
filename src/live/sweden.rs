@@ -3,7 +3,7 @@
 //! sources are doing.
 use super::catalog::{CATALOG, zone_id};
 use super::choice::{Maximum, Point, Price, Used, credits};
-use super::collect::{Cache, Collector, Entry};
+use super::collect::{Cache, Collector, Entry, in_sweden};
 use super::europe::credited;
 use super::net::{loopback_host, midnight};
 use super::parse::{Day, Monthly, whole_hours};
@@ -192,8 +192,7 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
         capacity_now: southwest(cache, now, &mut used),
     }];
     let refreshing = collector.specs.iter().any(|s| s.first && !read(s));
-    let shown = |s: &Spec| s.first || s.own.is_some();
-    let next = collector.next_change(cache, now, shown, refreshing, false);
+    let next = collector.next_change(cache, now, in_sweden, refreshing, false);
     Snapshot {
         next_change_ms: next.num_milliseconds(),
         mode: "private-live",

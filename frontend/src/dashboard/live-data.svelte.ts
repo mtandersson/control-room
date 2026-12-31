@@ -5,6 +5,7 @@ import { pastFrames } from './past-frames';
 import { netImport } from './balance';
 import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
 import { QUARTER, getJson } from './model';
+import { push } from './push';
 import { FALLBACK_MS, repeat } from './repeat';
 import { geometryZone } from './live-model';
 
@@ -113,8 +114,10 @@ export class LiveData {
   /** Reads the map again at once, as for a newly chosen zone. */
   readEurope() { this.#europe?.again(); }
 
-  /** Starts reading and returns what stops it. Every answer says when the
-   * server expects something new, and nothing is asked for before that. */
+  /** Starts reading and returns what stops it. The server tells when the map or
+   * the Swedish figures have changed. Every answer also says when the server
+   * expects something new, which goes for the others, and for these while there
+   * is no connection. */
   start() {
     const request = new AbortController(), { signal } = request;
     let zonesTimer: Timer;
@@ -132,23 +135,27 @@ export class LiveData {
     }, () => {
       if (this.frequency) this.frequency = { ...this.frequency, areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
     });
-    this.#europe = repeat(async signal => {
+    const changes = push(answers => {
+      if (!answers || answers.includes('europe')) europe.changed();
+      if (!answers || answers.includes('sweden')) sweden.changed();
+    }, () => { europe.lost(); sweden.lost(); });
+    const europe = this.#europe = repeat(async signal => {
       const result = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: this.zoneId }, signal);
       if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.europe = result; this.europeError = '';
       return result.next_change_ms;
-    }, failure => { this.europeError = messageOf(failure); });
+    }, failure => { this.europeError = messageOf(failure); }, () => changes.up());
     const sweden = repeat(async signal => {
       const result = await getJson<LiveSnapshot>('/api/v1/live/se', {}, signal);
       if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.snapshot = result; this.error = '';
       return result.next_change_ms;
-    }, failure => { this.now = Date.now(); this.error = messageOf(failure); });
+    }, failure => { this.now = Date.now(); this.error = messageOf(failure); }, () => changes.up());
     // A price that has ended must go even when the server does not answer.
     const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(this.now / QUARTER)) this.now = Date.now(); }, 5000);
     return () => {
       request.abort(); clearTimeout(zonesTimer); clearInterval(quarter);
-      frequency.stop(); sweden.stop(); this.#europe?.stop();
+      changes.stop(); frequency.stop(); sweden.stop(); europe.stop();
     };
   }
 

@@ -3,6 +3,7 @@
 //! progressively. It runs for as long as the server does. Everything read is
 //! kept in the database; the last days of it also in memory.
 use super::catalog::{CATALOG, Catalog, PRICE};
+use super::changes::Counts;
 use super::entsoe;
 use super::gb;
 use super::grid::{self, Pace};
@@ -20,7 +21,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Instant,
 };
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use ts_rs::TS;
 
 /// A series read from ENTSO-E takes at most two requests, so this stays under
@@ -52,6 +53,8 @@ pub(super) struct Entry {
     /// long that waits for its turn.
     pub reading: bool,
     pub requested: Option<DateTime<Utc>>,
+    /// A page shows it as pending until the read has answered.
+    pub awaited: bool,
     pub retry_gap: Option<(DateTime<Utc>, DateTime<Utc>)>,
     /// When earlier values were last asked for without getting all of them.
     pub tried: Option<DateTime<Utc>>,
@@ -77,6 +80,10 @@ impl Entry {
     pub fn answered(&self) -> bool {
         self.values.is_some() || self.failed
     }
+    /// What it adds to the progress: whether it has been answered, and failed.
+    fn standing(&self) -> (bool, bool) {
+        (self.answered(), self.failed)
+    }
     pub fn status(&self) -> Status {
         match (&self.values, self.failed) {
             (Some(v), false) if v.is_empty() => Status::Unavailable,
@@ -99,6 +106,14 @@ impl Cache {
             name: name.to_owned(),
         })
     }
+}
+
+/// Whether the series is part of the map, and of the Swedish view.
+pub(super) fn on_map(spec: &Spec) -> bool {
+    spec.group <= Group::Capacity
+}
+pub(super) fn in_sweden(spec: &Spec) -> bool {
+    spec.first || spec.own.is_some()
 }
 
 /// How far the collection has come, counted in reads.
@@ -126,6 +141,8 @@ pub(super) struct Collector {
     /// When the collection began; never in a server that contacts no source.
     pub began: OnceLock<Instant>,
     pub store: Store,
+    /// Counts the changes that the open pages are to be told of.
+    pub changes: watch::Sender<Counts>,
 }
 
 /// The grant that a value is shown under. The same provider may have one for
@@ -171,7 +188,7 @@ fn passed(spec: &Spec, due: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 }
 
 /// The shortest delivery interval. The longer ones begin with one of these.
-const INTERVAL_MS: i64 = 15 * 60 * 1000;
+pub(super) const INTERVAL_MS: i64 = 15 * 60 * 1000;
 fn until_interval(now: DateTime<Utc>) -> Duration {
     // Rounded up, so that it has begun when the time is up.
     Duration::milliseconds(INTERVAL_MS - now.timestamp_millis().rem_euclid(INTERVAL_MS))
@@ -203,6 +220,7 @@ impl Collector {
             cache: Mutex::default(),
             began: OnceLock::new(),
             store,
+            changes: watch::Sender::default(),
         }
     }
 
@@ -281,8 +299,7 @@ impl Collector {
     /// Everything on the map around an earlier time than is kept in memory.
     pub async fn past(&self, at: DateTime<Utc>) -> Result<Cache, sqlx::Error> {
         let mut cache = Cache::default();
-        let on_map = |s: &&Spec| s.group <= Group::Capacity;
-        for spec in self.specs.iter().filter(on_map) {
+        for spec in self.specs.iter().filter(|s| on_map(s)) {
             let days = match spec.measure {
                 Measure::ExchangeRate => rates::RATE_DAYS,
                 _ => 2,
@@ -451,10 +468,14 @@ impl Collector {
             // Nothing to fill in for now.
             let mut cache = self.cache.lock().await;
             let entry = cache.entries.entry(spec.id.clone()).or_default();
+            let before = entry.standing();
             entry.values.get_or_insert_default();
             entry.failed = false;
             entry.reading = false;
             entry.due = Some(asked + spec.refresh());
+            if entry.standing() != before {
+                self.tell(spec, true);
+            }
             return;
         }
         let (back, requested, tried, whole) = {
@@ -519,8 +540,13 @@ impl Collector {
             let mut cache = self.cache.lock().await;
             let entry = cache.entries.entry(spec.id.clone()).or_default();
             let retry_gap = entry.retry_gap;
+            let before = entry.standing();
+            let mut changed = std::mem::take(&mut entry.awaited);
             match stored {
-                Ok(stored) => *entry = stored,
+                Ok(stored) => {
+                    changed |= (&stored.values, &stored.sources) != (&entry.values, &entry.sources);
+                    *entry = stored;
+                }
                 Err(error) => {
                     eprintln!("Cannot read from the database: {error}");
                     entry.failed = true;
@@ -535,7 +561,20 @@ impl Collector {
             } else {
                 retry_gap
             };
+            let progress = entry.standing() != before;
+            if changed || progress {
+                self.tell(spec, progress);
+            }
         }
+    }
+
+    /// Tells the open pages that the series has changed, or how far its reads
+    /// have come (`progress`), which the map shows for every series.
+    fn tell(&self, spec: &Spec, progress: bool) {
+        self.changes.send_modify(|counts| {
+            counts.europe += u64::from(progress || on_map(spec));
+            counts.sweden += u64::from(in_sweden(spec));
+        });
     }
 
     /// Takes the next series that is due, with those that the same read gives,
@@ -677,7 +716,7 @@ impl Collector {
 pub(super) mod tests {
     use super::super::net::Post;
     use super::super::net::iso;
-    use super::super::series::{FLOW, LOAD};
+    use super::super::series::FLOW;
     use super::*;
     use chrono::DurationRound;
     use reqwest::Url;
@@ -741,11 +780,9 @@ pub(super) mod tests {
             };
             let points: Vec<Json_> = (-40..=1)
                 .map(|h| {
-                    let mut at = Utc::now() + Duration::hours(h) - Duration::minutes(1);
-                    // Only whole hours of consumption are shown.
-                    if name == LOAD {
-                        at = at.duration_trunc(Duration::hours(1)).unwrap();
-                    }
+                    // Whole hours, so that a second read answers the same.
+                    let at = Utc::now() + Duration::hours(h);
+                    let at = at.duration_trunc(Duration::hours(1)).unwrap();
                     json!({"valid_time": iso(at), "value": value})
                 })
                 .collect();
@@ -947,6 +984,39 @@ pub(super) mod tests {
         service.store.save_failure(&spec.job, now).await;
         let entry = service.stored(spec, now).await.unwrap();
         assert_eq!((entry.values().len(), entry.status()), (1, Status::Stale));
+    }
+
+    #[tokio::test]
+    async fn pages_are_told_only_of_what_has_changed_for_them() {
+        let service = service(fake(Arc::default())).await;
+        let told = async |spec: &Spec| {
+            let before = *service.changes.borrow();
+            service.refresh(spec).await;
+            let after = *service.changes.borrow();
+            (after.europe > before.europe, after.sweden > before.sweden)
+        };
+        let mut specs = service.specs.iter();
+        let load = specs.find(|s| s.group == Group::Load && in_sweden(s));
+        let load = load.unwrap();
+        // The first answer also moves the progress on the map.
+        assert_eq!(told(load).await, (true, true));
+        assert_eq!(told(load).await, (false, false));
+        let forget = async |id: &SeriesId| {
+            let mut cache = service.cache.lock().await;
+            cache.entries.get_mut(id).unwrap().values = Some(Vec::new());
+        };
+        forget(&load.id).await;
+        assert_eq!(told(load).await, (false, true));
+
+        let mut specs = service.specs.iter();
+        let flow = specs.find(|s| on_map(s) && !in_sweden(s)).unwrap();
+        assert_eq!(told(flow).await, (true, false));
+        assert_eq!(told(flow).await, (false, false));
+        // A page shows it as being read, and must hear when it is not.
+        let mut cache = service.cache.lock().await;
+        cache.entries.get_mut(&flow.id).unwrap().awaited = true;
+        drop(cache);
+        assert_eq!(told(flow).await, (true, false));
     }
 
     #[tokio::test]

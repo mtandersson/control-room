@@ -7,6 +7,11 @@
 export type CapacityKind = "nordic" | "core" | "ntc" | "offered";
 
 /**
+ * An answer that is worth asking for again.
+ */
+export type Changed = "europe" | "sweden";
+
+/**
  * Information reviewed as safe for publication, never derived from provider
  * responses. Supply the published licence/terms and any required attribution.
  */

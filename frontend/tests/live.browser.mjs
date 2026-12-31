@@ -73,6 +73,8 @@ const trend = zone => ({ mode: 'private-live-trend', zone,
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
   '/api/v1/live/se': () => ({ body: sweden }),
+  // Without a connection, the page goes by the times in the answers.
+  '/api/v1/live/changes': () => ({ status: 503 }),
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
   '/api/v1/live/usual': query => ({ body: usual(query.get('zone')) }),
@@ -103,9 +105,10 @@ async function answer({ requestId, request }) {
   requests.push(url.pathname + url.search);
   const respond = answers[url.pathname];
   if (!respond) unanswered.push(url.pathname);
-  const { status = 200, body } = respond ? await respond(url.searchParams, request) : { status: 404 };
+  const { status = 200, body, events } = respond ? await respond(url.searchParams, request) : { status: 404 };
   // The page may have moved on and dropped the request.
-  await call('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }],
+  await call('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: events ? 'text/event-stream' : 'application/json' }],
+    ...(events && { body: Buffer.from(events.map(answers => `data: ${JSON.stringify(answers)}\n\n`).join('')).toString('base64') }),
     ...(body && { body: Buffer.from(JSON.stringify(body)).toString('base64') }) }).catch(() => {});
 }
 async function call(method, params = {}) {
@@ -297,6 +300,13 @@ try {
   assert.equal(await text('.flow-marker[data-border=SE3-SE4] b'), null, 'no share before the capacity is read');
   await until(`document.querySelector('.flow-marker[data-border=SE3-SE4] b')?.textContent==='95 %' && !document.querySelector('.legend').textContent.includes('Read 4')`);
   assert.equal(reads, 2);
+
+  // A change that the server tells of is read at once, and only that.
+  let tell, price = 84; const told = new Promise(resolve => { tell = resolve; });
+  answers = { ...normal, '/api/v1/live/changes': async () => { await told; return { events: [[], ['europe']] }; },
+    '/api/v1/live/europe': query => { const all = europe(query.get('zone')); return { body: { ...all, next_change_ms: 900_000, zones: all.zones.map(z => z.id === 'SE4' ? place('SE4', price) : z) } }; } };
+  await open(); await shows('SE4', 84);
+  price = 85; tell(); await shows('SE4', 85);
 
   // The map waits for nothing but its own answer.
   answers = { ...normal, '/api/v1/live/se': never, '/api/v1/live/frequency': never };
