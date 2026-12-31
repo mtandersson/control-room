@@ -32,9 +32,9 @@ fn finite(v: f64) -> Result<f64, Invalid> {
     (v.is_finite() && v.abs() < 1e7).then_some(v).ok_or(Invalid)
 }
 
-/// The length of each interval, from the distance to its nearest neighbour:
-/// a Grid API series labelled as quarters can hold hours. `label` is used
-/// where no neighbour is close enough to tell.
+/// Infer a duration from neighbouring starts for source-specific formats
+/// that do not declare a native duration. Grid pages do declare one and
+/// must not use this heuristic to extend values through possible gaps.
 pub(super) fn steps(starts: &[DateTime<Utc>], label: Duration) -> Vec<Duration> {
     let length = |gap: Duration| [15, 30, 60].contains(&gap.num_minutes()).then_some(gap);
     (0..starts.len())

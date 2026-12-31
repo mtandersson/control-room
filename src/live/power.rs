@@ -614,7 +614,7 @@ impl Power {
                 .map(|name| serde_json::json!({"entity": entity, "name": name, "provider": provider}))
                 .collect::<Vec<_>>(),
         });
-        let mut found: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut found: BTreeMap<String, grid::Slots> = BTreeMap::new();
         let mut failed = Vec::new();
         for _ in 0..PAGES {
             let body = (self.post)(
@@ -642,7 +642,7 @@ impl Power {
                 found
                     .entry(kind)
                     .or_default()
-                    .extend(origin.values(&series)?);
+                    .extend(series.slots(origin.unit)?)?;
             }
             match page.next {
                 Some(next) => query["cursor"] = next.into(),
@@ -650,8 +650,13 @@ impl Power {
                     return Some(Read {
                         series: found
                             .into_iter()
-                            .map(|(kind, points)| TypeSeries { kind, points })
-                            .collect(),
+                            .map(|(kind, slots)| {
+                                Some(TypeSeries {
+                                    kind,
+                                    points: origin.in_mw(slots.values()?),
+                                })
+                            })
+                            .collect::<Option<_>>()?,
                         failed,
                     });
                 }
@@ -1001,7 +1006,7 @@ impl Power {
             unit: "Hz",
         };
         let from = now - Duration::minutes(FREQUENCY_MINUTES);
-        let values = grid::labelled(&self.fetch, wanted, from, now).await?;
+        let values = grid::samples(&self.fetch, wanted, from, now).await?;
         let mut steps = BTreeMap::new();
         for value in values {
             steps.insert(value.start.timestamp().div_euclid(SAMPLE_SECONDS), value);
@@ -2184,22 +2189,123 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hours_labelled_as_quarters_are_stored_as_hours() {
+    async fn paged_grid_nulls_leave_history_and_backfill_incomplete() {
+        let start = "2026-01-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = start + Duration::hours(1);
+        let post: Post =
+            Arc::new(move |_, request| {
+                let query: Json_ = serde_json::from_slice(&request).unwrap();
+                let second = query.get("cursor").is_some();
+                let mut answer = query["series"][0].clone();
+                answer["unit"] = json!("MW");
+                answer["resolution"] = json!("PT15M");
+                // Include the null boundary on both pages; it is one slot, not a
+                // measurement. The second page has another explicit null.
+                let rows = if second {
+                    vec![(15, None), (30, Some(200.0)), (45, None)]
+                } else {
+                    vec![(0, Some(100.0)), (15, None)]
+                };
+                answer["points"] =
+                    json!(rows.into_iter().map(|(minutes, value)| json!({
+                "valid_time": iso(start + Duration::minutes(minutes)), "value":value,
+            })).collect::<Vec<_>>());
+                let next = if second { None } else { Some("second") };
+                let body = json!({"series":[answer],"next":next});
+                Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+            });
+        let store = Store::in_memory().await.unwrap();
+        let power = Power::new(super::super::net::no_fetch(), post, store.clone(), false);
+        let origin = origins("SE3")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let name = format!("{GENERATION}nuclear");
+        let read = power
+            .many_batch("SE-SE3", origin, &[&name], start, end)
+            .await
+            .unwrap();
+        let range = super::super::backfill::Range {
+            from: start,
+            to: end,
+        };
+        let job = "backfill/invented/partial-grid";
+        super::super::backfill::save(&store, job, range, Some(power_series(origin, "SE3", read)))
+            .await;
+        let marker = store.fetched(job).await.unwrap().unwrap();
+        assert!(marker.failed && marker.covered.is_none());
+
+        // The user-facing history route must never see a complete nuclear hour.
+        let history = super::super::history::router(store.clone());
+        let (status, body) = request(
+            &history,
+            &format!("/api/v1/live/zone-history?zone=SE3&at={}", iso(end)),
+            "localhost",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let hour = body["hours"].as_array().unwrap().last().unwrap();
+        assert_eq!(hour["comparable"], false);
+        assert!(
+            hour["generation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["type"] == "nuclear" && r["mw"].is_null())
+        );
+
+        // The explorer's actual coverage endpoint reports only measured time.
+        let explorer = super::super::explorer::router(store);
+        let (status, catalogue) = request(&explorer, "/api/v1/live/data", "localhost").await;
+        assert_eq!(status, StatusCode::OK);
+        let id = catalogue.as_array().unwrap()[0]["id"].as_i64().unwrap();
+        let req = Request::post("/api/v1/live/data/chart")
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"ids":[id],"from":start.timestamp(),"to":end.timestamp()}).to_string(),
+            ))
+            .unwrap();
+        let response = explorer.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let summary: Json_ = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(summary["covered"], 1800);
+        assert_eq!(summary["count"], 2);
+    }
+
+    #[tokio::test]
+    async fn sparse_quarters_are_not_promoted_to_measured_hours() {
         let (fetch, post) = fake(Arc::default());
         let post: Post = Arc::new(move |url, request| {
             let answer = post(url, request);
             Box::pin(async move {
-                let text = String::from_utf8(answer.await?).ok()?;
-                Some(text.replace("PT1H", "PT15M").into_bytes())
+                let mut body: Json_ = serde_json::from_slice(&answer.await?).ok()?;
+                // Only the ambiguous ENTSO-E rows claim quarter-hour delivery.
+                // Keep the settlement dataset's actual native hourly label.
+                for series in body["series"].as_array_mut()? {
+                    if series["provider"] == "entsoe" && series["resolution"] == "PT1H" {
+                        series["resolution"] = json!("PT15M");
+                    }
+                }
+                serde_json::to_vec(&body).ok()
             })
         });
         let power = Power::new(fetch, post, Store::in_memory().await.unwrap(), false);
         power.refresh("SE-SE3", Utc::now()).await.unwrap();
         let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
         let body = read.unwrap();
+        assert!(!body.generation.is_empty() && !body.consumption.is_empty());
         for series in body.generation.iter().chain(&body.consumption) {
-            let mut points = series.points.iter();
-            assert!(points.all(|p| p.end - p.start == Duration::hours(1)));
+            assert!(!series.points.is_empty());
+            assert!(
+                series
+                    .points
+                    .iter()
+                    .all(|p| p.end - p.start == Duration::minutes(15))
+            );
         }
         assert_eq!(body.settled.len(), SETTLED_DAYS as usize);
     }

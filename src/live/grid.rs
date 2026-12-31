@@ -1,7 +1,6 @@
 //! The Rebase Grid API: one strict reader of its pages and one pace that all
 //! views share, since the limit counts every request from here.
 use super::net::{Fetch, Post, iso, url};
-use super::parse::steps;
 use crate::store::Value;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -38,6 +37,56 @@ struct Row {
     value: Option<f64>,
 }
 
+/// Keep the provider's declared delivery duration and every slot, including
+/// those which explicitly have no value. A missing slot is not evidence that
+/// its neighbours were measured at a coarser resolution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot {
+    end: DateTime<Utc>,
+    value: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct Slots(BTreeMap<DateTime<Utc>, Slot>);
+
+impl Slots {
+    /// Pages or adjacent request windows can repeat their boundary slot.
+    /// Identical repetitions are harmless, but a conflicting value (including
+    /// null versus measured), or conflicting duration, invalidates the read.
+    pub(super) fn extend(&mut self, other: Self) -> Option<()> {
+        for (start, slot) in other.0 {
+            if let Some(prior) = self.0.get(&start) {
+                if *prior != slot {
+                    return None;
+                }
+            } else {
+                self.0.insert(start, slot);
+            }
+        }
+        Some(())
+    }
+
+    /// The native measured intervals, oldest first. Keep null slots until
+    /// validation, so an overlapping declared interval cannot cover a null.
+    pub(super) fn values(self) -> Option<Vec<Value>> {
+        let mut end = None;
+        for (&start, slot) in &self.0 {
+            if end.is_some_and(|end| end > start) {
+                return None;
+            }
+            end = Some(slot.end);
+        }
+        Some(self.measured())
+    }
+
+    fn measured(self) -> Vec<Value> {
+        self.0
+            .into_iter()
+            .filter_map(|(start, slot)| Some(Value::new(start, slot.end, slot.value?)))
+            .collect()
+    }
+}
+
 impl Series {
     pub fn failed(&self) -> bool {
         self.error.is_some()
@@ -46,9 +95,9 @@ impl Series {
         self.points.as_ref().is_none_or(Vec::is_empty)
     }
 
-    /// The values by time, each as long as the page is labelled. Null values
-    /// are gaps. `None` if it is not what was asked for.
-    pub fn values(&self, unit: &str) -> Option<Vec<Value>> {
+    /// One declared resolution per page. The slots keep nulls, and duplicate
+    /// timestamps inside a page are invalid even if one of them is null.
+    pub fn slots(&self, unit: &str) -> Option<Slots> {
         let step = match self.resolution.as_deref()? {
             "PT1S" => Duration::seconds(1),
             "PT5S" => Duration::seconds(5),
@@ -64,37 +113,40 @@ impl Series {
         if self.unit.as_deref()? != unit {
             return None;
         }
-        let mut values = BTreeMap::new();
+        let mut slots = Slots::default();
         for row in self.points.as_ref()? {
-            let Some(value) = row.value else { continue };
-            if !value.is_finite() || value.abs() >= 1e7 {
+            if row.value.is_some_and(|v| !v.is_finite() || v.abs() >= 1e7) {
                 return None;
             }
-            let value = Value::new(row.valid_time, row.valid_time + step, value);
-            if values.insert(row.valid_time, value).is_some() {
+            let slot = Slot {
+                end: row.valid_time.checked_add_signed(step)?,
+                value: row.value,
+            };
+            if slots.0.insert(row.valid_time, slot).is_some() {
                 return None;
             }
         }
-        Some(values.into_values().collect())
+        Some(slots)
     }
 }
 
-/// The page's values, if it holds exactly the wanted series.
-fn page(body: &[u8], wanted: Wanted) -> Option<Vec<Value>> {
+/// The page's slots, if it holds exactly the wanted series.
+fn page(body: &[u8], wanted: Wanted) -> Option<Slots> {
     let series: Series = serde_json::from_slice(body).ok()?;
     let same = series.entity == wanted.entity
         && series.name == wanted.name
         && series.provider == wanted.provider;
-    (same && !series.failed()).then(|| series.values(wanted.unit))?
+    (same && !series.failed()).then(|| series.slots(wanted.unit))?
 }
 
-/// Reads one series over a range, with the lengths that the page is labelled with.
-pub(super) async fn labelled(
+/// Reads one series over a range, preserving the resolution and null slots
+/// for joining adjacent windows before any measured values are extracted.
+pub(super) async fn slots(
     fetch: &Fetch,
     wanted: Wanted<'_>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-) -> Option<Vec<Value>> {
+) -> Option<Slots> {
     let Wanted { entity, name, .. } = wanted;
     let body = fetch(url(
         &format!("{API}/entities/{entity}/timeseries/{name}/values"),
@@ -108,28 +160,29 @@ pub(super) async fn labelled(
     page(&body, wanted)
 }
 
-/// Reads one series over a range, with the lengths that the values show.
+/// Reads measured values at their declared native resolution. Repeated
+/// spacing between observations cannot establish a different resolution:
+/// for example, hourly timestamps in a quarter-hour series may mean three
+/// of every four quarters are missing. Never extend them speculatively.
 pub(super) async fn values(
     fetch: &Fetch,
     wanted: Wanted<'_>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Option<Vec<Value>> {
-    labelled(fetch, wanted, start, end).await.map(timed)
+    slots(fetch, wanted, start, end).await?.values()
 }
 
-/// The same values with the lengths that the distances between them show,
-/// because a series labelled as quarters can hold hours.
-pub(super) fn timed(mut values: Vec<Value>) -> Vec<Value> {
-    values.sort_by_key(|v| v.start);
-    let starts: Vec<_> = values.iter().map(|v| v.start).collect();
-    for (i, value) in values.iter_mut().enumerate() {
-        // Its own label stands in where the neighbours do not tell.
-        let near = i.saturating_sub(1)..(i + 2).min(starts.len());
-        let label = value.end - value.start;
-        value.end = value.start + steps(&starts[near.clone()], label)[i - near.start];
-    }
-    values
+/// Instantaneous frequency samples are bucketed by timestamp, not delivery
+/// duration. Preserve their existing sampling semantics even if the labels of
+/// adjacent samples overlap; nulls are still absent and duplicates rejected.
+pub(super) async fn samples(
+    fetch: &Fetch,
+    wanted: Wanted<'_>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Option<Vec<Value>> {
+    Some(slots(fetch, wanted, start, end).await?.measured())
 }
 
 /// What somebody waits for is not asked for at all if its turn is further away,
@@ -355,7 +408,7 @@ mod tests {
             page[field] = value;
             serde_json::to_vec(&page).unwrap()
         };
-        let read = |field: &str, value| page(&body(field, value), WANTED);
+        let read = |field: &str, value| page(&body(field, value), WANTED)?.values();
         let values = read("unit", json!("MW")).unwrap();
         assert_eq!((values.len(), values[0].value), (1, 1.5));
         for (field, wrong) in [
@@ -376,16 +429,111 @@ mod tests {
     }
 
     #[test]
-    fn a_series_labelled_as_quarters_can_hold_hours() {
+    fn nulls_and_sparse_quarters_never_become_measured_half_hours() {
         let at = |minutes| DateTime::UNIX_EPOCH + Duration::minutes(minutes);
-        let value = |minutes| Value::new(at(minutes), at(minutes + 15), 1.0);
-        let ends: Vec<_> = timed([0, 60, 120, 135].map(value).to_vec())
-            .iter()
-            .map(|v| (v.end - v.start).num_minutes())
-            .collect();
-        assert_eq!(ends, [60, 60, 15, 15]);
-        let alone = timed(vec![value(0)]);
-        assert_eq!(alone[0].end, at(15));
+        let page_of = |rows: &[(i64, Option<f64>)]| {
+            let points: Vec<_> = rows
+                .iter()
+                .map(|(minutes, value)| {
+                    json!({
+                        "valid_time": iso(at(*minutes)), "value":value,
+                    })
+                })
+                .collect();
+            let body = json!({"entity":WANTED.entity,"name":WANTED.name,"provider":WANTED.provider,
+                "unit":WANTED.unit,"resolution":"PT15M","points":points});
+            page(&serde_json::to_vec(&body).unwrap(), WANTED)
+        };
+        for rows in [
+            vec![(0, Some(100.)), (15, None), (30, Some(200.)), (45, None)],
+            vec![(0, Some(100.)), (30, Some(200.))],
+            // Even repeated hourly spacing does not prove a different cadence.
+            vec![(0, Some(100.)), (60, Some(200.)), (120, Some(0.))],
+        ] {
+            let values = page_of(&rows).unwrap().values().unwrap();
+            assert!(
+                values
+                    .iter()
+                    .all(|v| v.end - v.start == Duration::minutes(15))
+            );
+            assert_eq!(
+                values.len(),
+                rows.iter().filter(|(_, v)| v.is_some()).count()
+            );
+        }
+        let values = page_of(&[(0, Some(100.)), (15, None), (30, Some(200.)), (45, None)])
+            .unwrap()
+            .values()
+            .unwrap();
+        assert_eq!(
+            values
+                .iter()
+                .map(|v| (v.end - v.start).num_seconds())
+                .sum::<i64>(),
+            1800
+        );
+        let zero = page_of(&[(0, Some(0.)), (15, None)])
+            .unwrap()
+            .values()
+            .unwrap();
+        assert_eq!((zero.len(), zero[0].value), (1, 0.));
+        for rows in [
+            vec![(0, None), (0, Some(1.))],
+            vec![(0, Some(1.)), (0, None)],
+            vec![(0, None), (0, None)],
+        ] {
+            assert!(page_of(&rows).is_none());
+        }
+    }
+
+    #[test]
+    fn pages_keep_native_durations_nulls_and_validate_boundary_duplicates() {
+        let at = |minutes| DateTime::UNIX_EPOCH + Duration::minutes(minutes);
+        let page_of = |resolution, rows: &[(i64, Option<f64>)]| {
+            let points: Vec<_> = rows
+                .iter()
+                .map(|(minutes, value)| {
+                    json!({
+                        "valid_time": iso(at(*minutes)), "value":value,
+                    })
+                })
+                .collect();
+            let body = json!({"entity":WANTED.entity,"name":WANTED.name,"provider":WANTED.provider,
+                "unit":WANTED.unit,"resolution":resolution,"points":points});
+            page(&serde_json::to_vec(&body).unwrap(), WANTED).unwrap()
+        };
+        let mut slots = page_of("PT1H", &[(0, Some(10.)), (60, Some(20.))]);
+        // A genuine cadence transition: each page declares its own duration.
+        slots
+            .extend(page_of("PT15M", &[(120, Some(0.)), (135, None)]))
+            .unwrap();
+        slots
+            .extend(page_of("PT15M", &[(135, None), (150, Some(30.))]))
+            .unwrap();
+        let values = slots.values().unwrap();
+        assert_eq!(
+            values
+                .iter()
+                .map(|v| (v.end - v.start).num_minutes())
+                .collect::<Vec<_>>(),
+            [60, 60, 15, 15]
+        );
+        assert_eq!(values[2].value, 0.);
+        assert_eq!(values[3].start, at(150));
+        let mut slots = page_of("PT15M", &[(0, Some(100.)), (15, None)]);
+        assert!(
+            slots
+                .extend(page_of("PT15M", &[(15, Some(200.))]))
+                .is_none()
+        );
+        let mut slots = page_of("PT1H", &[(0, Some(100.))]);
+        assert!(slots.extend(page_of("PT15M", &[(0, Some(100.))])).is_none());
+        let mut slots = page_of("PT1H", &[(0, Some(100.))]);
+        slots.extend(page_of("PT15M", &[(15, None)])).unwrap();
+        assert!(
+            slots.values().is_none(),
+            "a declared hour may not cover an explicit null"
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -171,18 +171,14 @@ impl Trend {
                 provider,
                 unit,
             };
-            let mut found = BTreeMap::new();
+            let mut found = grid::Slots::default();
             for (from, to) in spans(midnight(first), end, CHUNK_DAYS) {
-                let values = grid::labelled(&self.fetch, wanted, from, to).await?;
-                found.extend(values.into_iter().map(|v| (v.start, v)));
+                found.extend(grid::slots(&self.fetch, wanted, from, to).await?)?;
             }
-            Some(found.into_values().collect::<Vec<_>>())
+            found.values()
         };
         match wanted {
-            Wanted::Price(entity) => {
-                let values = whole(entity, PRICE, "entsoe", PRICE_UNIT).await?;
-                Some(grid::timed(values))
-            }
+            Wanted::Price(entity) => whole(entity, PRICE, "entsoe", PRICE_UNIT).await,
             Wanted::Load(origin, _) if origin.provider == "elexon" => {
                 let mut found = BTreeMap::new();
                 for (from, to) in spans(midnight(first), end, BRITISH_DAYS) {
@@ -545,19 +541,69 @@ mod tests {
     #[test]
     fn a_day_follows_the_clock_changes_and_keeps_negative_and_zero() {
         for (day, whole) in [(date(3, 29), 92), (date(10, 25), 100), (date(1, 15), 96)] {
-            let days = daily(&grid::timed(quarters(day, whole, -5.0)), day, day);
+            let days = daily(&quarters(day, whole, -5.0), day, day);
             assert_eq!(
                 (days.len(), days[0].partial, days[0].mean),
                 (1, false, -5.0)
             );
-            assert!(daily(&grid::timed(quarters(day, whole - 1, 0.0)), day, day)[0].partial);
+            assert!(daily(&quarters(day, whole - 1, 0.0), day, day)[0].partial);
         }
         let mut points = quarters(date(1, 15), 2, -10.0);
         let later = midnight(date(1, 15)) + Duration::hours(1);
         points.push(Value::new(later, later + Duration::hours(1), 0.0));
-        let day = daily(&grid::timed(points), date(1, 15), date(1, 15))[0];
+        let day = daily(&points, date(1, 15), date(1, 15))[0];
         // Half an hour at -10 and an hour at 0.
         assert_eq!((day.mean, day.min, day.max), (-3.33, -10.0, 0.0));
+    }
+
+    #[tokio::test]
+    async fn adjacent_trend_windows_preserve_native_resolution_and_boundary_nulls() {
+        let first = date(5, 1);
+        let boundary = midnight(first) + Duration::days(CHUNK_DAYS);
+        let fetch: Fetch = Arc::new(move |url| {
+            let from: DateTime<Utc> = url
+                .query_pairs()
+                .find(|(k, _)| k == "start")
+                .unwrap()
+                .1
+                .parse()
+                .unwrap();
+            let first = from < boundary;
+            let (resolution, rows) = if first {
+                ("PT1H", vec![(-60, Some(5.0))])
+            } else {
+                (
+                    "PT15M",
+                    vec![(0, Some(100.0)), (15, None), (30, Some(0.0)), (45, None)],
+                )
+            };
+            let body = serde_json::json!({"entity":"SE-SE3","name":PRICE,"provider":"entsoe",
+                "unit":PRICE_UNIT,"resolution":resolution,"points":rows.into_iter().map(|(m,value)| serde_json::json!({
+                    "valid_time":iso(boundary + Duration::minutes(m)), "value":value,
+                })).collect::<Vec<_>>()});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        });
+        let service = Trend::new(fetch, Store::in_memory().await.unwrap());
+        let points = service
+            .read(
+                Wanted::Price("SE-SE3"),
+                first,
+                first + Duration::days(CHUNK_DAYS),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            points
+                .iter()
+                .map(|v| (v.end - v.start).num_minutes())
+                .collect::<Vec<_>>(),
+            [60, 15, 15]
+        );
+        assert_eq!(points[2].start, boundary + Duration::minutes(30));
+        assert_eq!(points[2].value, 0.);
+        let shown = daily(&points, local_date(boundary), local_date(boundary));
+        assert!(shown[0].partial);
+        assert_eq!(shown[0].seconds, 1800);
     }
 
     fn fake(calls: Arc<AtomicUsize>, down: Arc<AtomicBool>) -> Fetch {
@@ -730,7 +776,7 @@ mod tests {
     #[test]
     fn a_day_with_little_of_the_best_source_is_from_the_next() {
         let day = date(1, 15);
-        let of = |count, value| daily(&grid::timed(quarters(day, count, value)), day, day);
+        let of = |count, value| daily(&quarters(day, count, value), day, day);
         let mean = |best, next| filled(of(best, 1.0), of(next, 2.0))[0].mean;
         assert_eq!((mean(48, 96), mean(47, 96), mean(4, 0)), (1.0, 2.0, 1.0));
     }
