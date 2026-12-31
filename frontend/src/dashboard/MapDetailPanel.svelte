@@ -15,5 +15,5 @@
   .panel-head { display:flex; justify-content:space-between; align-items:center; gap:8px; }
   .panel-head h2 { font-size:22px; margin:0; outline:0; }
   .panel-head button { font-size:20px; min-width:40px; min-height:40px; }
-  @media (max-width:680px) { .map-detail-panel { left:0; right:0; bottom:0; top:40%; width:auto; max-width:none; border-radius:18px 18px 0 0; } }
+  @media (max-width:680px) { .map-detail-panel { left:0; right:0; bottom:0; top:40%; width:auto; max-width:none; border-radius:18px 18px 0 0; } .panel-head button { min-width:44px; min-height:44px; flex:none; } }
 </style>

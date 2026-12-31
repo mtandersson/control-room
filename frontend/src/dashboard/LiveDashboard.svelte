@@ -188,7 +188,16 @@
     nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
     nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
   }
-  @media (max-width: 340px) { .live .brand h1 { font-size: 13px; letter-spacing: 0; } .live .topbar, .live .top-meta { gap: 5px; } }
+  /* On a short phone, the optional detailed-map choice and its mandatory
+     privacy notice must not squeeze the actual map beneath its controls. */
+  @media (max-width: 680px) and (max-height: 720px) {
+    .live.map-view:has(:global(.online-choice)) { height: auto; min-height: 100svh; }
+  }
+  @media (max-width: 340px) {
+    .live .brand h1 { font-size: 13px; letter-spacing: 0; }
+    .live .topbar, .live .top-meta { gap: 5px; }
+    nav button { flex: 1 1 auto; min-width: 0; padding-inline: 2px; font-size: 12px; }
+  }
   /* On a very large window the bars grow with the map's text. */
   .map-view .topbar, .wall-side { zoom: var(--s, 1); }
   .live.wall-view { max-width: none; height: 100vh; height: 100svh; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; }

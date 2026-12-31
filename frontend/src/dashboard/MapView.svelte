@@ -98,7 +98,14 @@
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; order: 1; }
   .time-bar button:last-child { order: 2; }
   @media (max-width: 680px) {
-    .past-note { top: 108px; left: 8px; right: 8px; justify-content: space-between; font-size: 12px; }
+    /* Detailed basemap attribution can leave less height inside the map. */
+    .map-stage { --mobile-note-top: clamp(100px, calc(100% - 230px), 108px); }
+    .past-note { top: var(--mobile-note-top); left: 8px; right: 8px; justify-content: space-between; gap: 6px; padding: 1px 4px 1px 10px; white-space: normal; border-radius: 12px; font-size: 12px; }
+    .past-note span { min-width: 0; overflow-wrap: anywhere; }
+    .past-note button { flex: none; min-height: 44px; white-space: nowrap; padding: 5px 8px; }
+    /* The flow chooser is hidden behind the selected detail drawer. Use its
+       free space so the history control stays above that drawer. */
+    .with-panel .past-note { top: clamp(68px, calc(40% - 52px), 76px); }
     .time-bar { display: grid; grid-template-columns: 44px minmax(0,1fr) 44px auto; align-items: center; gap: 4px; padding: 2px 0; }
     .time-summary { grid-row: 1; grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
     .time-bar output { order: -1; flex: 1; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
@@ -123,10 +130,35 @@
   .legend p.error { color: var(--map-full); }
   @media (max-width: 680px) {
     .map-stage :global(.flow-choice) { left: 8px; top: 56px; }
-    .legend { padding: 8px 10px; bottom: 44px; }
-    .legend .more { display: block; }
+    .legend { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 6px; padding: 2px 10px 8px; bottom: 44px; }
+    /* A long localized historical timestamp may wrap, but never under More. */
+    .legend strong { overflow-wrap: anywhere; }
+    .legend .more { display: block; position: static; min-width: 44px; min-height: 44px; }
+    .legend :global(.map-scale), .legend .scale-row, .legend .keys, .legend p { grid-column: 1 / -1; }
     .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
+    /* On the shortest phones, scroll the legend instead of covering the
+       history control. Leave room for its 50px height, 4px gap and the
+       44px attribution below the legend. */
+    .with-past .legend { max-height: max(90px, calc(100% - var(--mobile-note-top) - 98px)); overflow: auto; overscroll-behavior: contain; }
     .map-stage :global(.map-reference) { display: none; }
     .with-panel .legend, .with-panel :global(.flow-choice) { display: none; }
+  }
+  /* Allow normal document scrolling only when the optional map switch and
+     privacy notice would otherwise leave too little map. Keep both attribution
+     and the compact timeline without covering controls inside the map. */
+  @media (max-width: 680px) and (max-height: 720px) {
+    .map-page:has(:global(.online-choice)), .map-stage:has(:global(.online-choice)) { min-height: auto; }
+    .map-stage:has(:global(.online-choice)) :global(.map-wrap) { flex-basis: 350px; height: 350px; min-height: 350px; }
+  }
+  /* A short phone in landscape can retain its side drawer at desktop width,
+     but the note must fit in the portion of the map that remains visible. */
+  @media (min-width: 681px) and (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse) {
+    .with-panel .past-note { top: 62px; right: 420px; gap: 6px; justify-content: space-between; padding: 3px 4px 3px 10px; white-space: normal; border-radius: 12px; font-size: 12px; }
+    .with-panel .past-note span { min-width: 0; overflow-wrap: anywhere; }
+    .with-panel .past-note button { flex: none; min-height: 44px; white-space: nowrap; padding: 5px 8px; }
+    .with-panel .legend, .with-panel :global(.flow-choice) { display: none; }
+  }
+  @media (max-width: 680px) and (max-height: 430px) and (orientation: landscape) {
+    .with-panel .past-note { top: 62px; right: 46px; }
   }
 </style>
