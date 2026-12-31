@@ -16,7 +16,10 @@ test('passes on what has changed, and nothing for a sign of life', () => {
   const { told, says, connection, sources } = page();
   assert.equal(connection.up(), false);
   says([]); assert.equal(connection.up(), true);
-  says(['europe']); assert.deepEqual(told, [['europe']]);
+  assert.deepEqual(told, [null], 'the initial connection catches up once');
+  says([]); says([]);
+  says(['europe']); assert.deepEqual(told, [null, ['europe']]);
+  says([]); assert.deepEqual(told, [null, ['europe']], 'later heartbeats do not refetch');
   connection.stop(); assert.ok(sources[0].closed);
 });
 test('a short break is not a loss, but everything is read again after it', () => {
@@ -24,7 +27,7 @@ test('a short break is not a loss, but everything is read again after it', () =>
   says([]); breaks();
   assert.ok(sources[0].closed);
   mock.timers.tick(1_000); assert.equal(sources.length, 2);
-  says([]); assert.deepEqual(told, [null]);
+  says([]); assert.deepEqual(told, [null, null]);
   mock.timers.tick(BREAK_MS);
   assert.equal(lost(), 0); assert.equal(connection.up(), true);
   connection.stop();
@@ -36,7 +39,7 @@ test('a longer break is told of once, and it keeps trying ever more seldom', () 
   assert.equal(lost(), 1); assert.equal(connection.up(), false);
   assert.ok(sources.length > 8 && sources.length < 18, `${sources.length}`);
   while (sources.at(-1).closed) mock.timers.tick(1_000);
-  says([]); assert.equal(connection.up(), true); assert.deepEqual(told, [null]);
+  says([]); assert.equal(connection.up(), true); assert.deepEqual(told, [null, null]);
   connection.stop(); const tried = sources.length;
   mock.timers.tick(100_000); assert.equal(sources.length, tried);
 });
@@ -75,4 +78,21 @@ test('malformed messages do not acknowledge a healthy connection', () => {
   assert.equal(connection.up(), true);
   assert.deepEqual(told, [null]);
   connection.stop();
+});
+
+
+test('closed connections cannot invalidate data, reconnect, or revive polling', () => {
+  const { says, breaks, sources, told, connection } = page();
+  says([]); breaks();
+  const retired = sources[0];
+  mock.timers.tick(1_000); says([]);
+  retired.onmessage({ data: '["sweden"]' }); retired.onerror();
+  assert.deepEqual(told, [null, null]); assert.equal(connection.up(), true);
+  assert.equal(sources[1].closed, undefined);
+  says(['sweden']); assert.deepEqual(told, [null, null, ['sweden']]);
+  connection.stop();
+  sources[1].onmessage({ data: '["europe"]' }); sources[1].onerror();
+  mock.timers.tick(100_000);
+  assert.equal(sources.length, 2); assert.equal(connection.up(), false);
+  assert.deepEqual(told, [null, null, ['sweden']]);
 });
