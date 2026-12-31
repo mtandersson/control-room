@@ -30,6 +30,8 @@ pub enum OpenError {
     File(#[from] std::io::Error),
     #[error("the database file is not a Control Room database; it was left as it is")]
     Foreign,
+    #[error("the database has an invalid schema version ({0}); it was left as it is")]
+    InvalidVersion(i64),
     #[error("the database was written by a newer version (schema {0}); it was left as it is")]
     Newer(i64),
     #[error("the database cannot be opened: {0}")]
@@ -665,6 +667,11 @@ async fn prepare(
     if !empty && id != APPLICATION_ID {
         return Err(OpenError::Foreign);
     }
+    // SQLite's user_version is signed. A negative version is not a valid
+    // migration index and must be rejected before backing up or modifying it.
+    if version < 0 {
+        return Err(OpenError::InvalidVersion(version));
+    }
     if version > newest {
         return Err(OpenError::Newer(version));
     }
@@ -1235,6 +1242,67 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version, rows.len() as i64);
+    }
+
+    #[tokio::test]
+    async fn negative_schema_versions_are_rejected_without_touching_the_file() {
+        for version in [-1, i64::from(i32::MIN)] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("db.sqlite");
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+            // A genuine older Control Room file, including its recorded value.
+            prepare(&mut connection, &path, &MIGRATIONS[..1])
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
+                INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+            )
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            sqlx::raw_sql(AssertSqlSafe(format!("PRAGMA user_version={version}")))
+                .execute(&mut connection)
+                .await
+                .unwrap();
+            let stored: i64 = sqlx::query_scalar("PRAGMA user_version")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+            assert_eq!(stored, version);
+            connection.close().await.unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let filenames = || {
+                let mut names: Vec<_> = std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            let before_names = filenames();
+            assert_eq!(before_names, [std::ffi::OsString::from("db.sqlite")]);
+            let error = match Store::open(&path).await {
+                Err(error) => error,
+                Ok(_) => panic!("negative schema {version} was accepted"),
+            };
+            assert!(matches!(error, OpenError::InvalidVersion(actual) if actual == version));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "the database has an invalid schema version ({version}); it was left as it is"
+                )
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(
+                filenames(),
+                before_names,
+                "no backup, journal or other file may be created"
+            );
+        }
     }
 
     #[tokio::test]
