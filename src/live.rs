@@ -15,6 +15,7 @@ mod net;
 mod parse;
 mod parts;
 mod power;
+mod rates;
 mod reach;
 mod series;
 mod sources;

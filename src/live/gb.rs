@@ -3,10 +3,9 @@
 //!
 //! - day-ahead price: Nord Pool N2EX auction as published by NESO, in GBP
 //! - fallback price: Elexon's APX market index, a within-day measure, in GBP
-//! - GBP to EUR: the European Central Bank's daily reference rate
 //! - flows and generation per fuel: Elexon Insights `FUELINST`
 //!
-//! None of them needs a key.
+//! None of them needs a key. Pounds are converted to euro in `rates`.
 use super::net::{Fetch, iso, url};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
@@ -16,14 +15,10 @@ const ELEXON: &str = "https://data.elexon.co.uk/bmrs/api/v1";
 const NESO: &str = "https://api.neso.energy/api/3/action/datastore_search";
 /// "N2EX GB Day-Ahead Price" in NESO's data portal.
 const N2EX: &str = "4f27eea5-7038-4f73-9740-e3e4ad47c26a";
-const ECB: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
-/// A rate older than this is not used; the ECB pauses at most a few days.
-pub(super) const RATE_DAYS: i64 = 7;
 
 /// Series names in the cache. Entity is `GB`, or the border for flows.
 pub(super) const DAY_AHEAD: &str = "neso.n2ex_day_ahead";
 pub(super) const INDEX: &str = "elexon.market_index";
-pub(super) const RATE: &str = "ecb.eur_per_gbp";
 pub(super) const FLOW: &str = "elexon.fuelinst_flow";
 
 pub(super) type Point = (DateTime<Utc>, DateTime<Utc>, f64);
@@ -240,27 +235,6 @@ pub(super) async fn market_index(
     ))
 }
 
-/// EUR per unit of `currency` and the day the ECB set it.
-pub(super) async fn rate(fetch: &Fetch, currency: &str, now: DateTime<Utc>) -> Option<Vec<Point>> {
-    let body = fetch(url(ECB, &[])).await?;
-    let (date, per_euro) = parse_rate(std::str::from_utf8(&body).ok()?, currency)?;
-    let start = date.and_time(NaiveTime::MIN).and_utc();
-    (now - start < Duration::days(RATE_DAYS))
-        .then(|| vec![(start, start + Duration::days(1), 1.0 / per_euro)])
-}
-
-/// The quoted rate is units of the currency per euro.
-fn parse_rate(xml: &str, currency: &str) -> Option<(NaiveDate, f64)> {
-    let after = |text: &str, from: &str| {
-        let rest = &from[from.find(text)? + text.len()..];
-        Some(rest[..rest.find('\'')?].to_owned())
-    };
-    let date = after("time='", xml)?.parse().ok()?;
-    let quoted = format!("currency='{currency}' rate='");
-    let per_euro: f64 = after(&quoted, xml)?.parse().ok()?;
-    (per_euro > 0.0 && per_euro.is_finite()).then_some((date, per_euro))
-}
-
 /// Invented answers in the sources' own shapes.
 #[cfg(test)]
 pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
@@ -268,15 +242,6 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
     let now = Utc::now();
     let recent = now - Duration::seconds(30);
     let body = match url.host_str()? {
-        "www.ecb.europa.eu" => {
-            return Some(
-                format!(
-                    "<Cube time='{}'><Cube currency='GBP' rate='0.8'/><Cube currency='TRY' rate='50'/></Cube>",
-                    now.date_naive()
-                )
-                .into_bytes(),
-            );
-        }
         "api.neso.energy" => {
             let records: Vec<_> = (-3..=3)
                 .map(|h| {
@@ -371,15 +336,5 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(iso(points[0].0), "2030-07-01T23:00:00Z");
         assert_eq!(iso(points[0].1), "2030-07-02T00:00:00Z");
-    }
-
-    #[test]
-    fn rate_is_read_from_the_ecb_document() {
-        let xml = "<Cube time='2030-01-02'><Cube currency='USD' rate='1.1'/><Cube currency='GBP' rate='0.8'/></Cube>";
-        assert_eq!(
-            parse_rate(xml, "GBP"),
-            Some(("2030-01-02".parse().unwrap(), 0.8))
-        );
-        assert_eq!(parse_rate("<html>", "GBP"), None);
     }
 }

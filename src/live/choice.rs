@@ -4,10 +4,12 @@ use super::catalog::{CatalogBorder, CatalogZone, Kind, PRICE};
 use super::collect::{Cache, Entry, SHOWN_HOURS, beside, merge};
 use super::gb;
 use super::national::{self, National};
+use super::rates::{GBP, euro, in_euro, rate_at};
 use super::series::{FLOW, Group, Keys, capacity_name, own_capacity};
 use super::sources::Source;
 use crate::store::Value;
 use chrono::{DateTime, Duration, Utc};
+use chrono_tz::{Europe::London, Tz};
 use serde::Serialize;
 
 /// Provider and series, as the rights registry names them.
@@ -119,25 +121,14 @@ impl Price {
         }
     }
 
-    /// The rate of the shown time, or the earliest one kept after it; the
-    /// note states its date. A cached rate outlives a failing source, so its
-    /// age counts here too. Without one, the zone's status says why.
-    fn rate(entry: Option<&Entry>, now: DateTime<Utc>) -> Result<Value, &'static str> {
+    /// The rate for the shown time, set or kept from before. Without one, the
+    /// zone's status says why.
+    fn rate(entry: Option<&Entry>, zone: Tz, now: DateTime<Utc>) -> Result<Value, &'static str> {
         let rates = entry.map_or(&[][..], Entry::values);
-        let rate = rates.iter().rfind(|v| v.start <= now).or(rates.first());
-        rate.copied()
-            .filter(|v| now - v.start < Duration::days(gb::RATE_DAYS))
-            .ok_or(match entry.map_or("pending", Entry::status) {
-                "pending" => "pending",
-                _ => "unavailable",
-            })
-    }
-
-    fn euro(v: Value, rate: Value) -> Value {
-        Value {
-            value: (v.value * rate.value * 100.0).round() / 100.0,
-            ..v
-        }
+        rate_at(rates, zone, now).ok_or(match entry.map_or("pending", Entry::status) {
+            "pending" => "pending",
+            _ => "unavailable",
+        })
     }
 
     /// A day-ahead price in the zone's own currency, without any fallback.
@@ -149,26 +140,27 @@ impl Price {
         if points.is_empty() {
             return own;
         }
-        let rate = match Self::rate(entry(zone.rate.0), now) {
+        let rates = entry(zone.currency.series);
+        let rate = match Self::rate(rates, zone.time, now) {
             Ok(rate) => rate,
             Err(status) => return Self::new(status),
         };
-        own.series = points.iter().map(|v| Self::euro(*v, rate).into()).collect();
+        own.series = in_euro(points, rates.map_or(&[], Entry::values), zone.time)
+            .map(Point::from)
+            .collect();
         own.source = Some(zone.price.1);
         own.series_source = own.source;
-        own.used = [zone.price.1, zone.rate.1]
-            .map(|provider| (provider, "day-ahead-price"))
-            .to_vec();
+        own.used = vec![(zone.price.1, Group::Price.rights())];
         if let Some(v) = points.iter().find(|v| v.start <= now && now < v.end) {
-            own.current = Some(Self::euro(*v, rate));
+            own.current = Some(euro(*v, rate));
             own.note = Some(format!(
                 "{} · {:.2} {currency} at {:.4} {currency}/€ ({} {})",
                 zone.measure,
                 v.value,
                 1.0 / rate.value,
-                zone.bank,
+                zone.currency.bank,
                 rate.start.with_timezone(&zone.time).date_naive(),
-                currency = zone.currency,
+                currency = zone.currency.code,
             ));
         }
         own
@@ -180,7 +172,8 @@ impl Price {
         let values = |name| entry(name).map_or(&[][..], Entry::values).to_vec();
         let state = |name| entry(name).map_or("pending", Entry::status);
         let mut british = Self::new(state(gb::DAY_AHEAD));
-        let rate = match Self::rate(entry(gb::RATE), now) {
+        let rates = entry(GBP.series);
+        let rate = match Self::rate(rates, London, now) {
             Ok(rate) => rate,
             Err(status) => return Self::new(status),
         };
@@ -215,7 +208,6 @@ impl Price {
                 )
             }
         };
-        let euro = |v: Value| Self::euro(v, rate);
         british.status = state(name);
         british.note = Some(format!(
             "{measure} · £{:.2} at {:.4} €/£ (ECB {})",
@@ -223,7 +215,7 @@ impl Price {
             rate.value,
             rate.start.date_naive()
         ));
-        british.current = Some(euro(current));
+        british.current = Some(euro(current, rate));
         // The fallback covers the running hour only; the chart keeps the
         // auction, with tomorrow's prices, whenever there is one.
         let auction = values(gb::DAY_AHEAD);
@@ -233,9 +225,11 @@ impl Price {
             (auction, "neso")
         };
         british.series_source = Some(from);
-        british.series = chart.into_iter().map(|v| euro(v).into()).collect();
+        british.series = in_euro(&chart, rates.map_or(&[], Entry::values), London)
+            .map(Point::from)
+            .collect();
         british.source = Some(provider);
-        british.used = vec![(provider, "day-ahead-price"), ("ecb", "day-ahead-price")];
+        british.used = vec![(provider, "day-ahead-price")];
         // The chart shows the auction even when the price is the index.
         if !values(gb::DAY_AHEAD).is_empty() {
             british.used.push(("neso", "day-ahead-price"));
@@ -379,6 +373,7 @@ pub(super) struct Maximum {
 #[cfg(test)]
 mod tests {
     use super::super::catalog::CATALOG;
+    use super::super::rates::RATE_DAYS;
     use super::super::series::SeriesId;
     use super::*;
 
@@ -400,11 +395,11 @@ mod tests {
         let own = Price::national(zone, &cache, now);
         assert!(own.current.is_none() && own.series.is_empty());
         assert_eq!(own.status, "pending");
-        let old = entry(now - Duration::days(gb::RATE_DAYS + 1), 0.05);
-        cache.entries.insert(id(zone.rate.0), old);
+        let old = entry(now - Duration::days(RATE_DAYS + 1), 0.05);
+        cache.entries.insert(id(zone.currency.series), old);
         assert_eq!(Price::national(zone, &cache, now).status, "unavailable");
         let fresh = entry(now - Duration::hours(20), 0.05);
-        cache.entries.insert(id(zone.rate.0), fresh);
+        cache.entries.insert(id(zone.currency.series), fresh);
         let own = Price::national(zone, &cache, now);
         assert_eq!(own.current.unwrap().value, 50.0);
     }

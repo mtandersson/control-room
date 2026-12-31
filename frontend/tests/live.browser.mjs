@@ -42,6 +42,7 @@ const europe = zone => ({
   borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), flow('SE3', 'SE4', 3800, 4000), flow('FI', 'SE3', -120, 1200),
     flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
   series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(0) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
+  rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
 // What the server sends when some sources have not answered yet.
 const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
@@ -257,6 +258,7 @@ try {
   await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
 
   assert.equal(await evaluate(`document.body.textContent.split('Invented exchange').length`), 2, 'a source is named once');
+  assert.match(await evaluate(`document.querySelector('[aria-labelledby=rates-title]').textContent`), /GBP\s*0\.8\s*2026-01-14\s*Invented bank/);
 
   // Towns are named once the map is zoomed in, and not before.
   await open(); await until(`document.querySelector('.maplibregl-ctrl-zoom-in')!==null && document.querySelector('.zone-marker')!==null`);
