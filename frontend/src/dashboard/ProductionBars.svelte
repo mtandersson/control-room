@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Production, Usual } from './api';
+  import type { Production, Usual } from '../api/generated/types.gen';
   import { formatInstant, formatTime, formatValue } from './model';
   import { fromNed, latestMix, listed } from './live-power';
   import NedCredit from './NedCredit.svelte';

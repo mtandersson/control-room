@@ -60,3 +60,19 @@ test('a hidden tab gives its connection up, and reads everything when shown', ()
   turn(false); assert.equal(sources.length, 2); says([]); assert.deepEqual(told, [null]);
   connection.stop(); turn(true); turn(false); assert.equal(sources.length, 2);
 });
+
+
+test('malformed messages do not acknowledge a healthy connection', () => {
+  const { says, sources, told, connection } = page();
+  for (const bad of ['not json', '{}', '["other"]', '[null]', 'null']) {
+    sources.at(-1).onmessage({ data: bad });
+    assert.ok(sources.at(-1).closed);
+    assert.deepEqual(told, []);
+    mock.timers.tick(30_000);
+    assert.equal(connection.up(), false);
+  }
+  says(['europe']);
+  assert.equal(connection.up(), true);
+  assert.deepEqual(told, [null]);
+  connection.stop();
+});

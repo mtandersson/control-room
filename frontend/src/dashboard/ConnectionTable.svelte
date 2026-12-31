@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EuropeBorder } from './api';
+  import type { EuropeBorder } from '../api/generated/types.gen';
   import type { Snippet } from 'svelte';
   import { formatInstant, formatValue } from './model';
   import { ENTSOE, capacityName, isTradeLimit, maximumAlongFlow, outdatedCapacity, shareOfMaximum } from './europe-model';

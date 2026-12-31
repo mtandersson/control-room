@@ -1,10 +1,12 @@
-import type { EuropeSnapshot, Frequency, LiveSnapshot, Production, Usual, ZoneAnchor } from './api';
+import { dashboardData } from '../api/client';
+import { getEurope, getZones, getFrequency, getSweden, getProduction, getUsual } from '../api/generated/sdk.gen';
+import type { EuropeSnapshot, Frequency, LiveSnapshot, Production, Usual, ZoneAnchor } from '../api/generated/types.gen';
 import { untrack } from 'svelte';
 import { shortZone } from './price-scale';
 import { pastFrames } from './past-frames';
 import { netImport } from './balance';
 import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
-import { QUARTER, getJson } from './model';
+import { QUARTER } from './model';
 import { push } from './push';
 import { FALLBACK_MS, repeat } from './repeat';
 import { geometryZone } from './live-model';
@@ -90,7 +92,7 @@ export class LiveData {
     // The oldest hour moves with the clock.
     $effect(() => { const oldest = this.#hourNow - KEPT_HOURS * HOUR; if (this.chosen !== null && this.chosen < oldest) this.chosen = oldest; });
     const frames = pastFrames<EuropeSnapshot>(
-      ({ at, zone }, signal) => getJson<EuropeSnapshot>('/api/v1/live/europe', { zone, at: new Date(at).toISOString() }, signal),
+      ({ at, zone }, signal) => dashboardData(signal, signal => getEurope({ query: { zone, at: new Date(at).toISOString() }, signal })),
       (frame, failed) => { this.past = frame; this.pastError = failed ? 'No data for this time.' : ''; },
       () => this.#hourNow);
     $effect(() => {
@@ -122,7 +124,7 @@ export class LiveData {
     const request = new AbortController(), { signal } = request;
     let zonesTimer: Timer;
     const readZones = async () => {
-      try { this.anchors = await getJson<ZoneAnchor[]>('/api/v1/zones', {}, signal); this.mapError = false; }
+      try { this.anchors = await dashboardData(signal, signal => getZones({ signal })); this.mapError = false; }
       catch {
         if (signal.aborted) return;
         this.mapError = true; zonesTimer = setTimeout(readZones, FALLBACK_MS);
@@ -130,7 +132,7 @@ export class LiveData {
     };
     void readZones();
     const frequency = repeat(async signal => {
-      this.frequency = await getJson<Frequency>('/api/v1/live/frequency', {}, signal);
+      this.frequency = await dashboardData(signal, signal => getFrequency({ signal }));
       return this.frequency.next_change_ms;
     }, () => {
       if (this.frequency) this.frequency = { ...this.frequency, areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
@@ -140,13 +142,13 @@ export class LiveData {
       if (!answers || answers.includes('sweden')) sweden.changed();
     }, () => { europe.lost(); sweden.lost(); });
     const europe = this.#europe = repeat(async signal => {
-      const result = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: this.zoneId }, signal);
+      const result = await dashboardData(signal, signal => getEurope({ query: { zone: this.zoneId }, signal }));
       if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.europe = result; this.europeError = '';
       return result.next_change_ms;
     }, failure => { this.europeError = messageOf(failure); }, () => changes.up());
     const sweden = repeat(async signal => {
-      const result = await getJson<LiveSnapshot>('/api/v1/live/se', {}, signal);
+      const result = await dashboardData(signal, signal => getSweden({ signal }));
       if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.snapshot = result; this.error = '';
       return result.next_change_ms;
@@ -161,7 +163,7 @@ export class LiveData {
 
   #followProduction(zone: string) {
     const production = repeat(async signal => {
-      const result = await getJson<Production>('/api/v1/live/production', { zone }, signal);
+      const result = await dashboardData(signal, signal => getProduction({ query: { zone }, signal }));
       this.production = result; this.productionError = '';
       return result.next_change_ms;
     }, () => {
@@ -170,7 +172,7 @@ export class LiveData {
     });
     // Only an addition to the production, so a failure leaves what there is.
     const usual = repeat(async signal => {
-      this.usual = await getJson<Usual>('/api/v1/live/usual', { zone }, signal);
+      this.usual = await dashboardData(signal, signal => getUsual({ query: { zone }, signal }));
       return this.usual.next_change_ms;
     }, () => {});
     return () => { production.stop(); usual.stop(); };

@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { Mix, ZoneAnchor } from './api';
+  import { dashboardData } from '../api/client';
+  import { getMix } from '../api/generated/sdk.gen';
+  import type { Mix, ZoneAnchor } from '../api/generated/types.gen';
   import { flag, oneOf, recall, remember } from './remember';
   import MixChart from './MixChart.svelte';
-  import { getJson } from './model';
   import { FUELS, GROUPS, combine, countriesOf, countryName, countryOf, hasZoneFigures, limits, overlap, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
   import type { Period } from './mix-model';
   import type { Theme } from './theme';
@@ -63,7 +64,8 @@
       const results: Mix[] = [];
       for (const area of areas) {
         const [zone, level] = area.split(' ');
-        results.push(await getJson<Mix>('/api/v1/live/mix', { zone, level }, request.signal));
+        if (level !== 'zone' && level !== 'country') throw new Error('Unknown area level.');
+        results.push(await dashboardData(request.signal, signal => getMix({ query: { zone, level }, signal })));
       }
       return results;
     };

@@ -1,4 +1,4 @@
-import type { TrendDay } from './api';
+import type { TrendDay } from '../api/generated/types.gen';
 
 /** A day or a month; `value` is null where there is nothing. */
 export type Row = { id: string; first: string; after: string; value: number|null; min: number|null; max: number|null; partial: boolean;

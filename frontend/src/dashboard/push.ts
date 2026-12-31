@@ -1,5 +1,5 @@
 /** Hears from the server when an answer has changed. */
-import type { Changed } from './api';
+import type { Changed } from '../api/generated/types.gen';
 import { after } from './repeat.ts';
 
 /** The server says something at least every 20 seconds. */
@@ -11,6 +11,18 @@ const RETRY_MS = 1_000, LONGEST_RETRY_MS = 30_000;
 type Source = Pick<EventSource, 'onmessage'|'onerror'|'close'>;
 type Page = Pick<Document, 'hidden'|'addEventListener'|'removeEventListener'>;
 const connect = (): Source => new EventSource('/api/v1/live/changes');
+
+function isChanged(value: unknown): value is Changed {
+  return value === 'europe' || value === 'sweden';
+}
+
+// OpenAPI's generated types do not validate incoming event data at runtime.
+function parseChanges(data: string): Changed[] | null {
+  try {
+    const value: unknown = JSON.parse(data);
+    return Array.isArray(value) && value.every(isChanged) ? value : null;
+  } catch { return null; }
+}
 
 /** Keeps a connection open until `stop`. `changed` names the answers to read
  * again, which is all of them (`null`) after a break. `lost` says that nothing
@@ -25,9 +37,13 @@ export function push(changed: (answers: Changed[]|null) => void, lost: () => voi
     cancelNext = wait(SILENCE_MS, failed);
     try { source = open(); } catch { failed(); return; }
     source.onmessage = ({ data }: MessageEvent<string>) => {
+      const answers = parseChanges(data);
+      // Do not mistake malformed data for a heartbeat: reconnect and read all
+      // snapshots again, keeping the polling fallback if the stream stays bad.
+      if (answers === null) { failed(); return; }
       cancelNext(); cancelLost();
       cancelNext = wait(SILENCE_MS, failed);
-      const answers = JSON.parse(data) as Changed[], back = broken;
+      const back = broken;
       up = true; broken = false; retry = RETRY_MS;
       if (back) changed(null); else if (answers.length) changed(answers);
     };

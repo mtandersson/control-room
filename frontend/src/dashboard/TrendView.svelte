@@ -1,9 +1,11 @@
 <script lang="ts">
-  import type { Trend, ZoneAnchor } from './api';
+  import { dashboardData } from '../api/client';
+  import { getTrend } from '../api/generated/sdk.gen';
+  import type { Trend, ZoneAnchor } from '../api/generated/types.gen';
   import { oneOf, recall, remember } from './remember';
   import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
-  import { dayStart, formatValue, getJson, iso } from './model';
+  import { dayStart, formatValue, iso } from './model';
   import { leftOut, perDay, perMonth } from './trend-model';
   import { fromNed, listed } from './live-power';
   import NedCredit from './NedCredit.svelte';
@@ -28,7 +30,7 @@
     if (untrack(() => trend)?.zone !== zone) trend = null;
     error = '';
     // Without a key to the Grid API, a zone with two sources takes over a minute.
-    getJson<Trend>('/api/v1/live/trend', asked, request.signal, 180)
+    dashboardData(request.signal, signal => getTrend({ query: asked, signal }), 180)
       .then(result => { if (result.mode !== 'private-live-trend') throw new Error(); trend = result; })
       .catch(() => { if (!request.signal.aborted) error = 'The history is unavailable.'; });
     return () => request.abort();
