@@ -8,7 +8,7 @@
   import type { ArrowEntry, MapLayout } from '../src/dashboard/flow-layout';
   import { isGeometryZone, zones as shapes } from '../src/dashboard/geometry';
   import { geometryZone } from '../src/dashboard/live-model';
-  import type { ZoneAnchor } from '../src/dashboard/api';
+  import type { ZoneAnchor } from '../src/api/generated/types.gen.ts';
   import type { MapSnapshot } from '../src/dashboard/model';
   import { priceScale, shortZone } from '../src/dashboard/price-scale';
   import { DARK, themeFor, watchTheme } from '../src/dashboard/theme';

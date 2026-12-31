@@ -49,10 +49,12 @@ The Rust HTTP API is the source of truth. Its generated [OpenAPI document](api/o
 describes routes, parameters and response types, including the notification stream.
 The frontend uses the generated TypeScript client and declarations in
 `frontend/src/api/generated/`.
-The existing response DTO types in `frontend/src/dashboard/api.ts` are still generated
-from Rust via `ts-rs`; a field that is omitted instead of null needs `#[ts(optional)]`
-beside `skip_serializing_if`. Keep both representations consistent with the real
-serialized response.
+This is the single generated HTTP DTO source. An omitted field and an explicit
+null are different wire values; preserve their Serde semantics in its schema.
+The migration in [#260](https://github.com/mtandersson/control-room/pull/260)
+verified 44 bidirectional TypeScript assignability assertions covering every legacy DTO before
+retiring the old generator. The real HTTP/schema parity tests and typed request
+and response checks remain active.
 
 After changing a route or an answer type, regenerate the contracts with `just types`.
 Run `just check-types` to verify them. On a fresh checkout, first install the locked

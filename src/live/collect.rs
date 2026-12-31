@@ -22,7 +22,6 @@ use std::{
     time::Instant,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
-use ts_rs::TS;
 
 /// A series read from ENTSO-E takes at most two requests, so this stays under
 /// 200 a minute of the 400 that one token allows.
@@ -117,7 +116,7 @@ pub(super) fn in_sweden(spec: &Spec) -> bool {
 }
 
 /// How far the collection has come, counted in reads.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Progress {
     pub keyed: bool,

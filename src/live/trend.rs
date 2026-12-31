@@ -30,7 +30,6 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
-use ts_rs::TS;
 
 /// Days shown, and reached on the first read.
 const SHOWN_DAYS: i64 = 400;
@@ -52,9 +51,8 @@ enum Wanted<'a> {
 }
 const PRICE_UNIT: &str = "EUR/MWh";
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "TrendDay")]
 #[cfg_attr(test, schema(as = TrendDay))]
 struct Day {
     date: NaiveDate,
@@ -66,11 +64,9 @@ struct Day {
     partial: bool,
     /// Who the day's figures leave out.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     missing: Option<&'static str>,
     #[serde(skip)]
-    #[ts(skip)]
     seconds: i64,
 }
 
@@ -420,9 +416,8 @@ impl Trend {
     }
 }
 
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "TrendSeries")]
 #[cfg_attr(test, schema(as = TrendSeries))]
 struct SeriesView {
     status: Status,
@@ -447,12 +442,10 @@ impl SeriesView {
         }
     }
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "Trend")]
 #[cfg_attr(test, schema(as = Trend))]
 pub(super) struct Body {
-    #[ts(type = "'private-live-trend'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_trend))]
     mode: &'static str,
     zone: String,

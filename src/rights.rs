@@ -96,7 +96,7 @@ impl Permissions {
 
 /// Information reviewed as safe for publication, never derived from provider
 /// responses. Supply the published licence/terms and any required attribution.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub struct Credit {
     pub attribution: &'static str,

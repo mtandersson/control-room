@@ -23,7 +23,6 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
-use ts_rs::TS;
 
 /// How far back a zone's hours are read and shown.
 pub(super) fn generation_hours(zone: &str) -> i64 {
@@ -67,9 +66,8 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
 }
 
 /// Energy of one complete market day.
-#[derive(Clone, Serialize, TS)]
+#[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "ProductionDay")]
 #[cfg_attr(test, schema(as = ProductionDay))]
 struct Day {
     date: NaiveDate,
@@ -161,9 +159,8 @@ impl Part {
 }
 
 /// One type's values from the sources chosen for them.
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "TypeSeries")]
 #[cfg_attr(test, schema(as = TypeSeries))]
 struct Shown {
     #[serde(rename = "type")]
@@ -172,13 +169,11 @@ struct Shown {
     points: Vec<Interval>,
     /// Set where some of them are from a second source or lack someone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = Rest))]
     partial: Option<Rest>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "PartialFrom")]
 #[cfg_attr(test, schema(as = PartialFrom))]
 struct Rest {
     /// The first of those values.
@@ -671,10 +666,9 @@ impl Power {
     }
 }
 
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Production {
-    #[ts(type = "'private-live-production'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_production))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
@@ -698,17 +692,15 @@ pub(super) struct Production {
     settled: Vec<Day>,
     sources: Vec<Credit>,
 }
-#[derive(Clone, Copy, Serialize, TS)]
+#[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "FrequencySample")]
 #[cfg_attr(test, schema(as = FrequencySample))]
 struct Sample {
     at: DateTime<Utc>,
     hz: f64,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "FrequencyArea")]
 #[cfg_attr(test, schema(as = FrequencyArea))]
 struct Area {
     /// Synchronous area code.
@@ -718,10 +710,9 @@ struct Area {
     latest: Option<Sample>,
     samples: Vec<Sample>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Frequency {
-    #[ts(type = "'private-live-frequency'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_frequency))]
     mode: &'static str,
     generated_at: DateTime<Utc>,

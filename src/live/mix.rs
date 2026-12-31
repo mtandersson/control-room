@@ -18,7 +18,6 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
-use ts_rs::TS;
 
 const ESETT: &str = "https://api.opendata.esett.com/EXP16/Aggregate";
 const EUROSTAT: &str =
@@ -73,10 +72,9 @@ fn country(entity: &str) -> &str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
-#[ts(rename = "MixLevel")]
 #[cfg_attr(test, schema(as = MixLevel))]
 enum Level {
     /// The bidding zone itself.
@@ -85,9 +83,8 @@ enum Level {
     Country,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "MixMonth")]
 #[cfg_attr(test, schema(as = MixMonth))]
 struct Month {
     /// `YYYY-MM`, a calendar month in the area's own statistics.
@@ -465,21 +462,18 @@ impl Mix {
     }
 }
 
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "MixSource")]
 #[cfg_attr(test, schema(as = MixSource))]
 struct SourceView {
     provider: &'static str,
     #[serde(flatten)]
     credit: Credit,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "Mix")]
 #[cfg_attr(test, schema(as = Mix))]
 pub(super) struct Body {
-    #[ts(type = "'private-live-mix'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_mix))]
     mode: &'static str,
     generated_at: DateTime<Utc>,

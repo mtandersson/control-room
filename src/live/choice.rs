@@ -12,7 +12,6 @@ use crate::store::{Series, Status, Value};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::{Europe::London, Tz};
 use serde::Serialize;
-use ts_rs::TS;
 
 /// Provider and series, as the rights registry names them.
 pub(super) type Used = (&'static str, &'static str);
@@ -28,16 +27,14 @@ pub(super) fn credits(entry: Option<&Entry>, group: Group) -> Vec<Used> {
 }
 
 /// A value in a series.
-#[derive(Clone, Copy, Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "LivePoint")]
 #[cfg_attr(test, schema(as = LivePoint))]
 pub(super) struct Point {
     #[serde(flatten)]
     pub value: Interval,
     /// Set where it is not from the source of the series.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     pub source: Option<&'static str>,
 }
@@ -387,7 +384,7 @@ impl Capacity {
 
 /// Maximum exchange. Not simultaneously achievable across borders and not
 /// additive.
-#[derive(Clone, Copy, Serialize, TS)]
+#[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Maximum {
     /// The time the values apply to.

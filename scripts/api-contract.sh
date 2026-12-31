@@ -20,13 +20,11 @@ if [[ ! -f frontend/node_modules/@hey-api/openapi-ts/package.json || ! -f fronte
 fi
 
 if [[ $mode == write ]]; then
-    CONTROL_ROOM_WRITE_TYPES=1 cargo test --locked --lib live::api::the_page_has_the_types_of_the_answers -- --exact
     cargo test --locked --lib live::api::export_openapi -- --exact --ignored
     node "$generator" "$schema" "$generated"
 else
     # Always compare; never regenerate tracked files during verification.
-    unset CONTROL_ROOM_WRITE_TYPES
-    cargo test --locked --lib live::api::
+    cargo test --locked --lib live::api::openapi_is_up_to_date -- --exact
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     node "$generator" "$schema" "$tmp/generated"

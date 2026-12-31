@@ -11,7 +11,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Row};
-use ts_rs::TS;
 
 pub(super) fn router(store: Store) -> Router {
     Router::new()
@@ -29,9 +28,8 @@ fn reply(result: Result<impl Serialize, sqlx::Error>) -> Response {
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "StoredSeries")]
 #[cfg_attr(test, schema(as = StoredSeries))]
 pub(super) struct Series {
     id: i64,
@@ -46,7 +44,7 @@ pub(super) struct Series {
 }
 /// Series, start, end, value, whether it is estimated and when it was stored.
 /// The times are Unix seconds. The last three are null where nothing is stored.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 struct Observation(i64, i64, i64, Option<f64>, Option<i64>, Option<i64>);
 
 #[cfg(test)]
@@ -81,9 +79,8 @@ impl utoipa::PartialSchema for Observation {
 impl utoipa::ToSchema for Observation {}
 
 /// What is stored of the chosen series in a window of time.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "StoredSummary")]
 #[cfg_attr(test, schema(as = StoredSummary))]
 pub(super) struct Summary {
     /// Seconds with a value, summed over the series.
@@ -92,9 +89,8 @@ pub(super) struct Summary {
     /// Empty where there are too many to draw.
     points: Vec<Observation>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "StoredPage")]
 #[cfg_attr(test, schema(as = StoredPage))]
 pub(super) struct Page {
     rows: Vec<Observation>,
@@ -254,10 +250,9 @@ impl Sort {
         }
     }
 }
-#[derive(Deserialize, Serialize, TS)]
+#[derive(Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Cursor {
-    #[ts(type = "number | string | null")]
     #[cfg_attr(test, schema(schema_with = super::api::cursor_key))]
     key: Value,
     series_id: i64,

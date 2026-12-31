@@ -2,7 +2,6 @@
 use crate::store::Area;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
-use ts_rs::TS;
 
 /// What the Grid API calls the day-ahead price.
 pub(super) const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
@@ -65,10 +64,9 @@ impl CatalogCapacity {
     }
 }
 /// Which capacity measure a border has. They are not comparable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
-#[ts(rename = "CapacityKind")]
 #[cfg_attr(test, schema(as = CapacityKind))]
 pub(super) enum Kind {
     /// JAO flow-based maximum bilateral exchange, Nordic region.

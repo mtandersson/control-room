@@ -22,11 +22,9 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
-use ts_rs::TS;
 
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "LiveSeries")]
 #[cfg_attr(test, schema(as = LiveSeries))]
 struct SeriesView {
     status: Status,
@@ -34,16 +32,15 @@ struct SeriesView {
     source: Option<&'static str>,
     points: Vec<Point>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "LiveZone")]
 #[cfg_attr(test, schema(as = LiveZone))]
 struct ZoneView {
     id: &'static str,
     price: SeriesView,
     load: SeriesView,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Settlement {
     id: &'static str,
@@ -52,9 +49,8 @@ struct Settlement {
 }
 /// A connection that is published apart from its zones, and is part of the flow
 /// between them.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "LiveLink")]
 #[cfg_attr(test, schema(as = LiveLink))]
 struct Link {
     name: &'static str,
@@ -64,12 +60,10 @@ struct Link {
     capacity_now: Option<Maximum>,
 }
 /// Sweden in more detail than the map has.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "LiveSnapshot")]
 #[cfg_attr(test, schema(as = LiveSnapshot))]
 pub(super) struct Snapshot {
-    #[ts(type = "'private-live'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live))]
     mode: &'static str,
     generated_at: DateTime<Utc>,

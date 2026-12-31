@@ -1,10 +1,8 @@
 //! The zones on the map: their names and where their labels stand.
 use serde::Serialize;
-use ts_rs::TS;
 
-#[derive(Clone, Copy, Serialize, TS)]
+#[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "ZoneAnchor")]
 #[cfg_attr(test, schema(as = ZoneAnchor))]
 pub(crate) struct Zone {
     pub id: &'static str,
