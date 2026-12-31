@@ -54,7 +54,7 @@ ws.addEventListener('message',event=>{
  const {requestId,request}=m.params,url=new URL(request.url);
  async function intercept(){
   if(capDisabled&&url.origin===enabled.origin&&url.pathname==='/api/v1/basemap'){
-    await fulfill(requestId,JSON.stringify({available:true,url:'/assets/basemap.pmtiles'}),'application/json');return;
+    await fulfill(requestId,JSON.stringify({available:true,online_available:'true',url:'/assets/basemap.pmtiles'}),'application/json');return;
   }
   if([enabled.origin,disabled.origin].includes(url.origin)){await call('Fetch.continueRequest',{requestId});return;}
   if(request.url===metadataUrl){remote.push({metadata:true});await fulfill(requestId,JSON.stringify(metadata),'application/json',forceFailure?503:200);return;}
@@ -105,6 +105,7 @@ try{
  forceFailure=true;await evaluate(choice+'.click()');await status('context');
  await until('document.querySelector(".online-choice [role=status]")?.textContent.includes("Online context unavailable")');
  const fallbackCount=remote.length;await delay(800);assert.equal(remote.length,fallbackCount);
+ // Malformed truthy strings do not grant the online capability.
  // Same-origin remembered YES must not bypass operator revocation on reload.
  // Intercept only the capability response; all other same-origin resources
  // are served by the exact embedded binary.

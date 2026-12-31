@@ -405,25 +405,32 @@ try {
 
   // The explorer sends a fresh query for each sort/filter and uses the
   // server cursor only when extending the same result.
-  const calls = [];
+  const calls = [], chartCalls = [];
+  let denyPage=false, denyChart=false, completeExport=false;
   const catalog = ['a','b'].map((source,i) => ({ id:i+1, measure:'physical_flow', area_kind:'border',
     area:'SE3', to_area:'SE4', source, variant:'', unit:'MW' }));
   answers = { ...normal,
-    '/api/v1/live/data/chart': () => ({body:{covered:0,count:0,points:[]}}),
+    '/api/v1/live/data/chart': (_,request) => {
+      chartCalls.push(JSON.parse(request.postData));
+      return denyChart ? {status:503} : {body:{covered:0,count:0,points:[]}};
+    },
     '/api/v1/live/data': (_,request) => {
       if (request.method === 'GET') return {body:catalog};
       const q=JSON.parse(request.postData);
       calls.push(q);
+      if (denyPage) return {status:403};
       const rows=Array.from({length:q.after?1:100},(_,i)=>{
         const start=q.from+(q.after?100:i)*60;
         return [1,start,start+60,q.status?null:i,q.status?null:0,q.status?null:start];
       });
-      return {body:{rows,next:q.after?null:{key:99,series_id:1,start_s:q.from+99*60}}};
+      return {body:{rows,next:q.after||(q.export&&completeExport)?null:{key:99,series_id:1,start_s:q.from+99*60}}};
     },
   };
   await click('nav button','Data');
   await until("document.querySelectorAll('.explorer tbody tr').length===100");
   assert.deepEqual(calls.at(-1).ids,[1,2]);
+  assert.deepEqual(chartCalls.at(-1),{ids:[1,2],from:calls.at(-1).from,to:calls.at(-1).to});
+  assert.equal(await text('.explorer tbody tr td:nth-child(5)'),'0','zero is a recorded value');
   await click('.explorer summary','Sources');
   await click('.explorer details[open] label','b');
   await until("document.querySelectorAll('.explorer tbody tr').length===100");
@@ -440,6 +447,38 @@ try {
   await click('.explorer tbody button');
   await until("document.querySelector('.explorer dialog[open] pre')?.textContent.includes('null')");
   await click('.explorer dialog button','Close');
+
+  // A truncated export is refused, rather than silently downloading a partial CSV.
+  await click('.explorer button','Export CSV');
+  await until("document.querySelector('.explorer [role=alert]')?.textContent.includes('complete the export')");
+  assert.equal(calls.at(-1).export,true);
+  assert.equal(calls.at(-1).status,'Missing');
+  assert.equal('after' in calls.at(-1),false);
+  // Capture the real CSV blob as the view activates its download link, without writing a file.
+  completeExport=true;
+  await evaluate(`(() => {
+    const original = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+      if (!this.download) return original.call(this);
+      HTMLAnchorElement.prototype.click = original;
+      window.exportedCsv = {name:this.download, text:fetch(this.href).then(r=>r.text())};
+    };
+  })()`);
+  await click('.explorer button','Export CSV');
+  await until("!!window.exportedCsv");
+  assert.match(await evaluate("window.exportedCsv.name"),/^physical_flow-\d{4}-\d{2}-\d{2}\.csv$/);
+  const csv=await evaluate("window.exportedCsv.text");
+  assert.match(csv,/^series_id,measure,area_kind,area,/);
+  assert.match(csv,/,"Missing",/);
+  // A refresh repeats the existing window; failures without JSON are not empty results.
+  denyPage=denyChart=true;
+  await click('.explorer button','Refresh');
+  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load coverage'))");
+  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load observations'))");
+  denyPage=denyChart=false;
+  await click('.explorer button','Refresh');
+  await until("document.querySelector('.explorer td.missing')");
+  assert.equal(await text('.explorer [role=alert]'),null);
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');

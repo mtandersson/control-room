@@ -1,4 +1,7 @@
-import type { Observation, StoredSeries } from './api';
+import { requireData } from '../api/client.ts';
+import { getStoredPage, getStoredSeries, getStoredSummary } from '../api/generated/sdk.gen.ts';
+import type { GetStoredPageData, GetStoredSummaryData } from '../api/generated/types.gen.ts';
+import type { Observation, StoredSeries } from '../api/generated/types.gen.ts';
 
 export const place = (s: StoredSeries) => s.to_area ? s.area + ' → ' + s.to_area : s.area;
 export const status = (r: Observation) => r[3] === null ? 'Missing' : r[4] ? 'Estimated' : 'Recorded';
@@ -9,12 +12,16 @@ export const measureLabel = (name: string) => ({
   transfer_capacity:'Transfer capacity', generation:'Generation',
 }[name] ?? name.charAt(0).toUpperCase()+name.slice(1).replaceAll('_',' '));
 
-export async function read<T>(signal: AbortSignal, body?: object, path = ''): Promise<T> {
-  const response = await fetch('/api/v1/live/data'+path, {
-    signal, ...(body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {})
-  });
-  if (!response.ok) throw new Error('Data unavailable');
-  return response.json();
+export async function readCatalog(signal: AbortSignal) {
+  return requireData(await getStoredSeries({signal}), 'Data unavailable');
+}
+
+export async function readPage(signal: AbortSignal, body: GetStoredPageData['body']) {
+  return requireData(await getStoredPage({signal, body}), 'Data unavailable');
+}
+
+export async function readChart(signal: AbortSignal, body: GetStoredSummaryData['body']) {
+  return requireData(await getStoredSummary({signal, body}), 'Data unavailable');
 }
 
 export function detail(s: StoredSeries, [series_id,start_s,end_s,value,estimated,written_s]: Observation) {
