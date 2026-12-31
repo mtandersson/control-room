@@ -4,6 +4,7 @@ use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, reviewed};
 use super::net::loopback_host;
+use super::power::generation_hours;
 use super::series::{Group, KEPT_DAYS, Spec};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
@@ -18,9 +19,6 @@ use axum::{
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-
-/// How far back the selected zone's flows are served, as production is.
-const FLOW_SERIES_HOURS: i64 = 30;
 
 async fn snapshot(
     collector: &Collector,
@@ -169,7 +167,8 @@ fn view(
         });
         let mut served = flow.is_some();
         if selected.is_some_and(|zone| zone == border.a || zone == border.b) {
-            let from = now - Duration::hours(FLOW_SERIES_HOURS);
+            // As far back as production, or the balance has no hour in common.
+            let from = now - Duration::hours(generation_hours(selected.unwrap_or_default()));
             let points = chosen.entry.into_iter().flat_map(|e| e.values());
             let points = points.filter(|v| from <= v.start && v.end <= now);
             let points: Vec<Value> = points.copied().collect();
@@ -588,15 +587,27 @@ mod tests {
         let now = Utc::now();
         let mut cache = Cache::default();
         let start = now - Duration::days(2);
+        let old = || Entry {
+            values: Some(vec![Value::new(start, start + Duration::hours(1), 1.0)]),
+            ..Entry::default()
+        };
+        // North Macedonia's production is as old as this just before the next day of it.
+        cache.entries.insert(
+            SeriesId {
+                entity: "border:GR~MK".into(),
+                name: FLOW.into(),
+            },
+            old(),
+        );
+        let shown = super::view(&europe, &cache, Some("MK"), now, None);
+        let with_values = |f: &&FlowSeries| !f.points.is_empty();
+        assert_eq!(shown.flow_series.iter().filter(with_values).count(), 1);
         cache.entries.insert(
             SeriesId {
                 entity: "border:DE-LU~FR".into(),
                 name: FLOW.into(),
             },
-            Entry {
-                values: Some(vec![Value::new(start, start + Duration::hours(1), 1.0)]),
-                ..Entry::default()
-            },
+            old(),
         );
         let view = view(&europe, &cache, Some("FR"), now, None);
         assert!(view.borders.iter().all(|b| b.flow.is_none()));

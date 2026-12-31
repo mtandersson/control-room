@@ -4,7 +4,7 @@
 use super::catalog::{grid_entity, zone_id};
 use super::grid::{self, Pace};
 use super::net::{Fetch, allowed_in, loopback_host, midnight};
-use super::power::{GENERATION, GENERATION_HOURS, listing};
+use super::power::{GENERATION, generation_hours, listing};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Series, Store, Value};
@@ -349,7 +349,8 @@ impl Service {
         let today = local_date(now);
         let kinds = self.kinds(&zone, today, reading).await?;
         let from = midnight(today - Duration::days(RECENT_DAYS));
-        let shown = now - Duration::hours(GENERATION_HOURS);
+        let length = generation_hours(&zone);
+        let shown = now - Duration::hours(length);
         let mut silences: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
         for series in self.stored(&zone, (from, now)).await? {
             let Some(end) = silent(&series.values, from, shown) else {
@@ -365,9 +366,7 @@ impl Service {
         let hour = DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0);
         let hours = hour.into_iter().flat_map(|hour| {
             // One ahead too, to tell what is usual late in the present hour.
-            (-1..=GENERATION_HOURS)
-                .rev()
-                .map(move |n| hour - Duration::hours(n))
+            (-1..=length).rev().map(move |n| hour - Duration::hours(n))
         });
         let hours: Vec<_> = hours.collect();
         let names: BTreeSet<&String> = kinds.keys().chain(silences.keys()).collect();
@@ -600,7 +599,7 @@ mod tests {
         let [nuclear, solar] = &body.types[..] else {
             panic!("two types")
         };
-        assert_eq!(nuclear.hours.len(), GENERATION_HOURS as usize + 2);
+        assert_eq!(nuclear.hours.len(), 32);
         assert_eq!(nuclear.hours[0].usual.normal, 100.0);
         assert_eq!(nuclear.silent_since, None);
         let silent = Utc::now() - solar.silent_since.unwrap();

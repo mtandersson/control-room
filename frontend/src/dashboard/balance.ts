@@ -188,8 +188,9 @@ function netHours(data: Production) {
   return values;
 }
 
-/** Keep the same 30-hour sample as the panel for live values. Sparse
- * production types can report at different rates over a full week. */
+/** The last 30 hours are what a live value is taken from, so one from a day
+ * before is not shown as the present. Sparse production types can report at
+ * different rates over a full week. */
 export function localNetSeries(data: Production) {
   const history = netHours(data);
   const cutoff = data.generated_at ? Date.parse(data.generated_at) - 30 * HOUR : -Infinity;

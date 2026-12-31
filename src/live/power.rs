@@ -32,6 +32,13 @@ const DANISH_CLASSES: [&str; 5] = [
     "solar",
 ];
 
+/// How far back a zone's hours are read and shown.
+pub(super) fn generation_hours(zone: &str) -> i64 {
+    match zone {
+        "AL" | "MK" => DAILY_HOURS,
+        _ => GENERATION_HOURS,
+    }
+}
 fn danish(zone: &str) -> bool {
     matches!(zone, "DK_1" | "DK2")
 }
@@ -57,6 +64,9 @@ const FREQUENCY_TTL: Duration = Duration::minutes(1);
 const PRODUCTION_RETRY: Duration = Duration::minutes(5);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 pub(super) const GENERATION_HOURS: i64 = 30;
+/// Albania and North Macedonia report a whole day at a time, during the next
+/// morning. Just before that, their newest values are a day and a half old.
+const DAILY_HOURS: i64 = 60;
 // Serve the oldest selectable hour from storage without extending upstream reads.
 const TIMELINE_HOURS: i64 = 7 * 24 + 1;
 const SETTLED_DAYS: i64 = 10;
@@ -364,7 +374,7 @@ impl Power {
                 due.push(kind);
             }
         }
-        let hours = now - Duration::hours(GENERATION_HOURS);
+        let hours = now - Duration::hours(generation_hours(zone));
         // GB's generation comes from Elexon, and eSett does not cover it.
         if entity == "GB" {
             if due.iter().any(|kind| matches!(kind, Kind::Generation)) {
@@ -525,7 +535,7 @@ impl Power {
             - Duration::hours(if timeline {
                 TIMELINE_HOURS
             } else {
-                GENERATION_HOURS
+                generation_hours(zone)
             });
         let today = now.with_timezone(&Stockholm).date_naive();
         let first = midnight(today - Duration::days(SETTLED_DAYS));
@@ -933,6 +943,20 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         request(&app, SE3, "localhost").await;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn zones_that_report_the_day_after_are_read_further_back() {
+        let app = app(Arc::default()).await;
+        for (zone, hours) in [("AL", 60), ("MK", 60), ("SE3", 30)] {
+            let path = format!("/api/v1/live/production?zone={zone}");
+            let (_, body) = request(&app, &path, "localhost").await;
+            for kind in ["generation", "consumption"] {
+                let points = body[kind][0]["points"].as_array().unwrap();
+                // The first can begin just before the hours that are shown.
+                assert!((hours - 1..=hours).contains(&points.len()), "{zone} {kind}");
+            }
+        }
     }
 
     #[tokio::test]
