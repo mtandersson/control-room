@@ -104,7 +104,7 @@ agree. These are the sources for Sweden; the next section has the rest.
 | Value | Source | Notes |
 | --- | --- | --- |
 | Day-ahead price | ENTSO-E, as for the rest of Europe; elprisetjustnu.se fills missing delivery intervals without replacing overlapping values, and is asked only for days that ENTSO-E's prices do not cover yet | Not licensed for republication |
-| Consumption | Rebase Grid API (ENTSO-E actual total load) | Newest quarters may be revised |
+| Consumption | Rebase Grid API (ENTSO-E actual total load) | Published once an hour. The quarters of an hour that is not complete yet can be far off, so the wall screen, Areas and History show consumption up to the last whole hour. Data lists every value as stored |
 | Physical flow | Svenska kraftnät datastore | CC BY 4.0; delayed by some hours |
 | Physical flow FI–SE1, FI–SE3 | Fingrid datasets 60 and 61 (optional, needs key) | CC BY 4.0; 15-minute values, shown instead of Svenska kraftnät when newer |
 | Physical flow DK1–SE3, DK2–SE4 | Energinet, five-minute | CC BY 4.0; preliminary; shown when newest |

@@ -34,13 +34,6 @@ export function settledDays(zones: LiveSnapshot['settlement']) {
   const dates = [...new Set(zones.flatMap(z => z.days.map(d => d.date)))].sort().reverse();
   return dates.map(date => ({ date, gwh: zones.map(z => z.days.find(d => d.date === date)?.gwh ?? null) }));
 }
-/** The newest quarter differs sharply from the one an hour and a half before:
- * upstream values this recent are sometimes corrected later. */
-export function suspectLatest(load: LiveSeries): boolean {
-  const newest = load.points.at(-1), earlier = load.points.at(-7);
-  return !!newest && !!earlier && earlier.value > 0 && Math.abs(newest.value / earlier.value - 1) > 0.15;
-}
-
 export type ZoneAnchor = Pick<Zone, 'id' | 'label' | 'longitude' | 'latitude'>;
 
 // The map's ids where they are not the zone's market name.

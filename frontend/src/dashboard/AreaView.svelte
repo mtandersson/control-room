@@ -9,7 +9,7 @@
   import type { Theme } from './theme';
   import { formatInstant, formatValue } from './model';
   import { ENTSOE, shareOfMaximum } from './europe-model';
-  import { at, latest, spotValuePerHour, suspectLatest } from './live-model';
+  import { at, latest, spotValuePerHour } from './live-model';
   import { note, provider, readings, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
   let { data, scale, theme, onSelect }: { data: LiveData; scale: PriceScale; theme: Theme; onSelect: (id: string) => void } = $props();
@@ -65,10 +65,10 @@
     <tbody>{#each data.snapshot.zones as z (z.id)}
       <tr><th scope="row"><button type="button" class="plain-link" aria-pressed={data.zone === z.id} onclick={() => onSelect(z.id)}>{z.id}</button></th>
         <td>{formatValue(at(z.price, data.now)?.value)}<small>{note(z.price.status) || (at(z.price, data.now) ? provider(at(z.price, data.now)!.source ?? z.price.source) : '')}</small></td>
-        <td>{rounded(latest(z.load)?.value)}<small>{note(z.load.status)} {latest(z.load) ? `at ${formatInstant(latest(z.load)!.start)}` : ''}</small>{#if suspectLatest(z.load)}<small class="warn">Sudden change in the newest values; likely to be revised.</small>{/if}</td>
+        <td>{rounded(latest(z.load)?.value)}<small>{note(z.load.status)} {latest(z.load) ? `at ${formatInstant(latest(z.load)!.start)}` : ''}</small></td>
         <td>{rounded(spotValuePerHour(z.price, z.load))}</td></tr>
     {/each}</tbody></table></div>
-  <p class="notice">Spot value is wholesale price times consumption in the same quarter. It is not a household cost: taxes, grid fees and supplier margins are not included. The newest consumption quarters can still be revised.</p>
+  <p class="notice">Spot value is wholesale price times consumption in the same quarter. It is not a household cost: taxes, grid fees and supplier margins are not included. Consumption is shown up to the last whole hour, because the source first gives newer quarters incomplete.</p>
 </section>
 {/if}
 

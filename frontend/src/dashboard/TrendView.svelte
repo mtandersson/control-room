@@ -75,7 +75,7 @@
       </table></div>
     </details>
     <p class="notice">
-      Days are Central European time. {measure === 'price' ? 'Day-ahead auction price; the lowest and highest are single delivery intervals.' : 'Actual total load; the newest values can still be revised.'}
+      Days are Central European time. {measure === 'price' ? 'Day-ahead auction price; the lowest and highest are single delivery intervals.' : 'Actual total load, up to the last whole hour; the newest values can still be revised.'}
       An average covers only the values there are.
       {#if series.status === 'stale'}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
       {#if series.source}<a href={series.source.source} rel="noreferrer" target="_blank">{series.source.attribution}</a> (<a href={series.source.terms} rel="noreferrer" target="_blank">terms</a>){/if}

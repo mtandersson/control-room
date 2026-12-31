@@ -6,7 +6,7 @@ use super::choice::{Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Entry};
 use super::europe::credited;
 use super::net::{loopback_host, midnight};
-use super::parse::{Day, Monthly};
+use super::parse::{Day, Monthly, whole_hours};
 use super::series::{Group, LOAD, Spec, own_capacity};
 use super::sources::{MONTHS, SETTLED_DAYS, SOUTHWEST, Source, ZONES};
 use crate::rights::Credit;
@@ -140,7 +140,7 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
         let load = cache.get(&entity, LOAD);
         used.extend(price.used);
         used.extend(credits(load, Group::Load));
-        let points = load.into_iter().flat_map(|e| e.values());
+        let points = load.map_or(&[][..], |e| whole_hours(e.values()));
         zones.push(ZoneView {
             id,
             price: SeriesView {
@@ -151,7 +151,7 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
             load: SeriesView {
                 status: load.map_or("pending", Entry::status),
                 source: load.and_then(|e| e.sources.first().copied()),
-                points: points.map(|&v| v.into()).filter(shown).collect(),
+                points: points.iter().map(|&v| v.into()).filter(shown).collect(),
             },
         });
         let settled = cache.get(&entity, Source::Esett.id());
@@ -216,10 +216,11 @@ pub(super) fn router(collector: Arc<Collector>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::super::collect::tests::{fake, read_all, service, with_keys};
-    use super::super::net::no_fetch;
+    use super::super::net::{Fetch, iso, no_fetch};
     use super::super::series::Keys;
     use super::*;
     use axum::{body::Body, http::Request};
+    use chrono::DurationRound;
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -279,6 +280,32 @@ mod tests {
         for source in ["eSett", "Statist", "JAO"] {
             assert!(sources.contains(source), "{source}: {sources}");
         }
+    }
+
+    #[tokio::test]
+    async fn consumption_ends_with_the_last_whole_hour() {
+        let all = fake(Arc::default());
+        let fetch: Fetch = Arc::new(move |url| {
+            if !url.path().contains(LOAD) {
+                return all(url);
+            }
+            // A whole hour, and three quarters that are far too high.
+            let hour = Utc::now().duration_trunc(Duration::hours(1)).unwrap();
+            let rows = [-4, -3, -2, -1, 0, 1, 2].map(|quarter| {
+                let at = iso(hour - Duration::hours(1) + Duration::minutes(15) * quarter);
+                json!({"valid_time": at, "value": if quarter < 0 { 40.0 } else { 400.0 }})
+            });
+            let entity = url.path().split('/').nth(4).unwrap();
+            let body = json!({"entity":entity,"name":LOAD,"provider":"entsoe","unit":"MW",
+                "resolution":"PT15M","points":rows});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        });
+        let collector = service(fetch).await;
+        read_all(&collector).await;
+        let (_, body) = get(Arc::new(collector), "localhost").await;
+        let points = body["zones"][0]["load"]["points"].as_array().unwrap();
+        assert_eq!(points.len(), 4);
+        assert!(points.iter().all(|p| p["value"] == 40.0));
     }
 
     #[tokio::test]
