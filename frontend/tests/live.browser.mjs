@@ -47,6 +47,10 @@ const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_st
 const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
 const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
+const hourNow = Math.floor(quarter / HOUR) * HOUR;
+const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
+  { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
+  { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
 const frequency = { next_change_ms: 60_000, areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
 // A whole year, then a month in which only one fuel is known.
 const mix = (zone, level) => ({
@@ -66,6 +70,7 @@ const normal = {
   '/api/v1/live/se': () => ({ body: sweden }),
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
+  '/api/v1/live/usual': query => ({ body: usual(query.get('zone')) }),
   '/api/v1/live/frequency': () => ({ body: frequency }),
   '/api/v1/live/trend': query => ({ body: trend(query.get('zone')) }),
   '/api/v1/live/mix': query => ({ body: mix(query.get('zone'), query.get('level')) }),
@@ -173,6 +178,9 @@ try {
   assert.match(await text('.zone-panel .now'), /^84 /);
   assert.match(await text('.zone-panel .connections'), /from SE3\s*3,800\s*95 %/);
   assert.ok(requests.includes('/api/v1/live/production?zone=SE4'));
+  // What is below normal is said in words too, and what is missing is not zero.
+  await until(`/Nuclear.*below normal, 6,400/s.test(document.querySelector('.zone-panel').textContent)`);
+  assert.match(await text('.zone-panel'), /Wind\s*—\s*Not reported since/);
   await escape(); await until(`document.querySelector('.zone-panel')===null`);
   assert.equal(await query('zone'), null);
   await evaluate('history.back()');

@@ -4,17 +4,62 @@ type TypeSeries = { type: string; points: { start: string; end: string; value: n
 export type Production = { next_change_ms: number; zone: string; generation_status: string; generation: TypeSeries[]; consumption_status: string; consumption: TypeSeries[] };
 export type Frequency = { next_change_ms: number; areas: { id: string; status: string; latest: { at: string; hz: number }|null; samples: { at: string; hz: number }[] }[] };
 const NAMES: Record<string, string> = {
-  nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
+  nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_run_of_river_and_poundage: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
   wind_onshore: 'Wind', wind_offshore: 'Offshore wind', solar: 'Solar', fossil_gas: 'Gas', fossil_hard_coal: 'Hard coal',
   fossil_brown_coal_lignite: 'Lignite', fossil_oil: 'Oil', energy_storage: 'Batteries', biomass: 'Biomass', waste: 'Waste', geothermal: 'Geothermal', other: 'Other',
 };
 export const typeName = (type: string) => NAMES[type] ?? type.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-/** The newest value of each type, largest first. Types are not all reported for
- * the same quarter, so the oldest of those times is given with the total. */
-export function latestMix(production: Production) {
-  const rows = production.generation.flatMap(g => {
-    const last = g.points.at(-1);
-    return last ? [{ type: g.type, name: typeName(g.type), mw: last.value, at: last.start }] : [];
-  }).sort((a, b) => b.mw - a.mw);
-  return { rows, total: rows.reduce((sum, r) => sum + r.mw, 0), from: rows.map(r => r.at).sort()[0] ?? null };
+/** What each type usually is in an hour of the day at this time of the year,
+ * and when it stopped if the source no longer reports it. */
+export type Usual = { mode: string; next_change_ms: number; zone: string; reading: boolean;
+  types: { type: string; hours: { start: string; low: number; normal: number; high: number }[]; silent_since: string|null }[] };
+type Range = { low: number; normal: number; high: number };
+export type MixRow = { type: string; name: string; mw: number; at: string; usual: Range|null; level: 'above'|'below'|null; apart: boolean };
+export type Silent = { type: string; name: string; since: string; usual: Range|null };
+const HOUR = 3_600_000;
+/** A smaller difference than this share of all production is not pointed out. */
+const NOTABLE = .01;
+
+/** What is usual at a moment. An hour's figures hold for the middle of it, and in
+ * between they pass evenly into the next, or sunrise would look unusual. */
+function usualAt(hours: Usual['types'][number]['hours'], ms: number): Range|null {
+  const from = Math.floor((ms - HOUR / 2) / HOUR) * HOUR, part = (ms - HOUR / 2 - from) / HOUR;
+  const find = (start: number) => hours.find(h => Date.parse(h.start) === start);
+  const own = find(Math.floor(ms / HOUR) * HOUR);
+  if (!own) return null;
+  const a = find(from) ?? own, b = find(from + HOUR) ?? own;
+  const mid = (key: keyof Range) => a[key] + (b[key] - a[key]) * part;
+  return { low: mid('low'), normal: mid('normal'), high: mid('high') };
 }
+/** The newest value of each type, largest first, beside what is usual for its
+ * own hour. Types are not all reported for the same quarter: `at` is the time
+ * that most of them have, and one that is over an hour from it is `apart`. */
+export function latestMix(production: Production, usual: Usual|null = null, now = Date.now()) {
+  const known = new Map(usual && usual.zone === production.zone ? usual.types.map(t => [t.type, t]) : []);
+  const last = production.generation.flatMap(g => {
+    const point = g.points.at(-1);
+    return point ? [{ type: g.type, name: typeName(g.type), mw: point.value, at: point.start }] : [];
+  }).sort((a, b) => b.mw - a.mw);
+  const total = last.reduce((sum, r) => sum + r.mw, 0);
+  const count = (at: string) => last.filter(r => r.at === at).length;
+  const at = [...new Set(last.map(r => r.at))].sort((a, b) => count(b) - count(a) || Date.parse(b) - Date.parse(a))[0] ?? null;
+  const rows: MixRow[] = last.map(r => {
+    // The middle of its quarter.
+    const range = usualAt(known.get(r.type)?.hours ?? [], Date.parse(r.at) + HOUR / 8);
+    const notable = range && Math.abs(r.mw - range.normal) >= total * NOTABLE;
+    return { ...r, usual: range, apart: Math.abs(Date.parse(at!) - Date.parse(r.at)) > HOUR,
+      level: notable && r.mw > range.high ? 'above' : notable && r.mw < range.low ? 'below' : null };
+  });
+  const silent: Silent[] = [...known.values()].flatMap(t => t.silent_since && !rows.some(r => r.type === t.type)
+    ? [{ type: t.type, name: typeName(t.type), since: t.silent_since, usual: usualAt(t.hours, now) }] : [])
+    .sort((a, b) => (b.usual?.normal ?? 0) - (a.usual?.normal ?? 0));
+  return { rows, silent, total, at };
+}
+/** What went silent, if it can be why so much production is missing: together
+ * it is normally at least a third of that. With the time, if they share it. */
+export function blamed(silent: Silent[], missing: number): { names: string[]; since: string|null }|null {
+  if (silent.reduce((sum, s) => sum + (s.usual?.normal ?? 0), 0) * 3 < missing || missing <= 0 || !silent.length) return null;
+  return { names: silent.map(s => s.name.toLowerCase()), since: silent.every(s => s.since === silent[0].since) ? silent[0].since : null };
+}
+/** "wind, offshore wind and solar". */
+export const listed = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;

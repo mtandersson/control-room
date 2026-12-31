@@ -26,8 +26,8 @@
   {:else}<li>No measured connections.</li>{/each}</ul>
   <NetLine {data}/>
   {#if data.when === null}
-    <ZoneBalance zone={data.zoneId} production={data.production} flows={data.flowSeries} error={data.productionError || data.europeError}/>
-    <ProductionBars production={data.production} error={data.productionError}/>
+    <ZoneBalance zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/>
+    <ProductionBars production={data.production} usual={data.usual} error={data.productionError}/>
   {:else}<p class="notice">Energy balance, production and grid frequency are shown for the present only.</p>{/if}
   <div class="panel-foot">{#if data.when === null}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
 </aside>

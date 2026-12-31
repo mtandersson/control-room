@@ -1,0 +1,659 @@
+//! What each type of production usually is at an hour of the day and a time of
+//! the year, from the same weeks of earlier years. Those are read from the Rebase
+//! Grid API in the background once somebody asks about a zone, and kept.
+use super::catalog::{grid_entity, zone_id};
+use super::grid::{self, Pace};
+use super::net::{Fetch, allowed_in, loopback_host, midnight};
+use super::power::{GENERATION, GENERATION_HOURS, listing};
+use crate::rights::Credit;
+use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
+use crate::store::{Answer, Area, Fetched, Key, Measure, Series, Store, Value};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use chrono::{DateTime, Duration, Months, NaiveDate, Timelike, Utc};
+use chrono_tz::Europe::Stockholm;
+use futures_util::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+const SOURCE: &str = "rebase-entsoe";
+/// How many years back to look, and how far to each side of today's date.
+const YEARS: u32 = 3;
+const SIDE_DAYS: i64 = 15;
+/// Read beyond that, so that a zone is not read again every day.
+const MARGIN_DAYS: i64 = 14;
+/// Fewer days than this, or a single year, do not tell what is usual.
+const FEWEST_DAYS: usize = 30;
+/// Nine days in ten are between these shares of the days.
+const LOW: f64 = 0.05;
+const HIGH: f64 = 0.95;
+/// How far back a type that has gone silent is looked for.
+const RECENT_DAYS: i64 = 30;
+/// A type that reports less of the time than this is not missed.
+const STEADY: f64 = 0.75;
+const RETRY: Duration = Duration::minutes(15);
+const AT_ONCE: usize = 4;
+/// When the page is to ask again: while earlier years are read, and after.
+const READING_WAIT: Duration = Duration::seconds(5);
+const WAIT: Duration = Duration::minutes(15);
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+struct Usual {
+    low: f64,
+    normal: f64,
+    high: f64,
+}
+/// Per type, for each hour of the Swedish day.
+type Hours = [Option<Usual>; 24];
+type Kinds = BTreeMap<String, Hours>;
+type Range = (DateTime<Utc>, DateTime<Utc>);
+
+fn local_date(at: DateTime<Utc>) -> NaiveDate {
+    at.with_timezone(&Stockholm).date_naive()
+}
+fn local_hour(at: DateTime<Utc>) -> usize {
+    at.with_timezone(&Stockholm).hour() as usize
+}
+
+/// The value that so large a share of the sorted ones is below.
+fn quantile(sorted: &[f64], share: f64) -> f64 {
+    let place = share * (sorted.len() - 1) as f64;
+    let (below, part) = (place.floor() as usize, place.fract());
+    let above = (below + 1).min(sorted.len() - 1);
+    sorted[below] + (sorted[above] - sorted[below]) * part
+}
+
+/// `years` holds one type's values around the same date in each year.
+fn usual(years: &[Vec<Value>]) -> Hours {
+    // Each day's mean of the hour, so that quarters do not count as more days.
+    let mut hours: [Vec<f64>; 24] = Default::default();
+    let mut counted = [0; 24];
+    for values in years {
+        let mut days: BTreeMap<(usize, NaiveDate), (f64, f64)> = BTreeMap::new();
+        for v in values {
+            let day = (local_hour(v.start), local_date(v.start));
+            let sum = days.entry(day).or_default();
+            let seconds = (v.end - v.start).num_seconds() as f64;
+            sum.0 += v.value * seconds;
+            sum.1 += seconds;
+        }
+        let found: BTreeSet<usize> = days.keys().map(|(hour, _)| *hour).collect();
+        found.into_iter().for_each(|hour| counted[hour] += 1);
+        for ((hour, _), (sum, seconds)) in days {
+            hours[hour].push(sum / seconds);
+        }
+    }
+    std::array::from_fn(|hour| {
+        let days = &mut hours[hour];
+        if days.len() < FEWEST_DAYS || counted[hour] < 2 {
+            return None;
+        }
+        days.sort_by(f64::total_cmp);
+        Some(Usual {
+            low: quantile(days, LOW),
+            normal: quantile(days, 0.5),
+            high: quantile(days, HIGH),
+        })
+    })
+}
+
+/// When a type that reported steadily stopped, if it has no value since `shown`.
+fn silent(values: &[Value], from: DateTime<Utc>, shown: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let end = values.last()?.end;
+    let covered: i64 = values.iter().map(|v| (v.end - v.start).num_seconds()).sum();
+    let steady = covered as f64 >= (end - from).num_seconds() as f64 * STEADY;
+    (end <= shown && steady && values.iter().any(|v| v.value != 0.0)).then_some(end)
+}
+
+/// Around the same date so many years earlier: the year, and the days to each side.
+fn around(today: NaiveDate, years: u32, after: i64) -> Option<(NaiveDate, Range)> {
+    let centre = today.checked_sub_months(Months::new(12 * years))?;
+    let from = midnight(centre - Duration::days(SIDE_DAYS));
+    let to = midnight(centre + Duration::days(after + 1));
+    Some((centre, (from, to)))
+}
+
+/// One range of a zone that is read as a whole.
+#[derive(Clone)]
+struct Window {
+    job: String,
+    /// What is used of it today.
+    needed: Range,
+    /// What to read, which lasts for some days more.
+    range: Range,
+}
+
+pub(super) struct Service {
+    /// Not paced: each read here waits for a turn that nobody else wants.
+    fetch: Fetch,
+    pace: Arc<Pace>,
+    store: Store,
+    /// Zones that are being read.
+    reading: Mutex<BTreeSet<String>>,
+    /// Worked out per zone for a day, until more of it has been read.
+    known: Mutex<BTreeMap<String, (NaiveDate, Arc<Kinds>)>>,
+}
+
+fn credit() -> Option<Credit> {
+    allowed_in(PRIVATE_LIVE_POWER_SCOPE, SOURCE, "generation")
+}
+
+impl Service {
+    pub(super) fn new(fetch: Fetch, pace: Arc<Pace>, store: Store) -> Self {
+        Self {
+            fetch,
+            pace,
+            store,
+            reading: Mutex::default(),
+            known: Mutex::default(),
+        }
+    }
+
+    /// The ranges that are not in the database yet. One that could not be read
+    /// is left alone for a while.
+    async fn missing(&self, zone: &str, now: DateTime<Utc>) -> Result<Vec<Window>, sqlx::Error> {
+        let today = local_date(now);
+        let mut missing = Vec::new();
+        let job = format!("usual/recent/{zone}");
+        let read = self.store.fetched(&job).await?;
+        let new_day = read.is_some_and(|r| !r.failed && local_date(r.attempted) != today);
+        if new_day || Fetched::due(read, now, Duration::days(1), RETRY) {
+            let from = midnight(today - Duration::days(RECENT_DAYS));
+            missing.push(Window {
+                job,
+                // Not read twice in a day.
+                needed: (from, midnight(today)),
+                range: (from, now),
+            });
+        }
+        for years in 1..=YEARS {
+            let Some((centre, (from, to))) = around(today, years, SIDE_DAYS) else {
+                continue;
+            };
+            let job = format!("usual/{}/{zone}", centre.format("%Y"));
+            let read = self.store.fetched(&job).await?;
+            let covered = read
+                .and_then(|r| r.covered)
+                .is_some_and(|(start, end)| start <= from && to <= end);
+            let whole = covered && read.is_some_and(|r| !r.failed);
+            if !whole && Fetched::due(read, now, RETRY, RETRY) {
+                let wide = around(today, years, SIDE_DAYS + MARGIN_DAYS);
+                let range = wide.map_or((from, to), |(_, range)| range);
+                missing.push(Window {
+                    job,
+                    needed: (from, to),
+                    range,
+                });
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Reads one type and notes how it went, so that only what failed is read
+    /// again.
+    async fn one(&self, entity: &str, zone: &str, job: &str, kind: String, range: Range) -> bool {
+        self.pace.spare(false).await;
+        let wanted = grid::Wanted {
+            entity,
+            name: &format!("{GENERATION}{kind}"),
+            provider: "entsoe",
+            unit: "MW",
+        };
+        let values = grid::values(&self.fetch, wanted, range.0, range.1).await;
+        let job = format!("{job}/{kind}");
+        // Waiting for a turn takes a while.
+        let now = Utc::now();
+        let Some(values) = values else {
+            self.store.save_failure(&job, now).await;
+            return false;
+        };
+        let key = Key {
+            measure: Measure::Generation,
+            area: Area::Zone(zone.to_owned()),
+            variant: kind,
+            source: SOURCE,
+            unit: "MW",
+        };
+        let answer = Answer {
+            covers: Some(range),
+            ..Answer::new(&job, vec![(key, values)])
+        };
+        self.store.save(answer, now).await;
+        true
+    }
+
+    async fn read(&self, entity: &str, zone: &str, windows: Vec<Window>) {
+        self.pace.spare(false).await;
+        let names = listing(&self.fetch, entity).await;
+        let kinds: Option<Vec<String>> = names.map(|names| {
+            let own = names
+                .iter()
+                .filter(|(_, provider)| provider == "entsoe")
+                .filter_map(|(name, _)| name.strip_prefix(GENERATION));
+            own.map(str::to_owned).collect()
+        });
+        for Window { job, needed, range } in windows {
+            let Some(kinds) = kinds.clone() else {
+                self.store.save_failure(&job, Utc::now()).await;
+                continue;
+            };
+            let (mut wanted, mut until) = (Vec::new(), range.1);
+            for kind in kinds {
+                match self.has(&job, &kind, needed).await {
+                    // All of it lasts only as long as each type does.
+                    Some(end) => until = until.min(end),
+                    None => wanted.push(self.one(entity, zone, &job, kind, range)),
+                }
+            }
+            let read: Vec<bool> = stream::iter(wanted).buffered(AT_ONCE).collect().await;
+            let answer = Answer {
+                partial: read.contains(&false),
+                covers: Some((range.0, until)),
+                ..Answer::new(&job, Vec::new())
+            };
+            self.store.save(answer, Utc::now()).await;
+        }
+    }
+
+    /// How far an earlier try, in which other types failed, read this one, if
+    /// that is enough.
+    async fn has(&self, job: &str, kind: &str, (from, to): Range) -> Option<DateTime<Utc>> {
+        let read = self.store.fetched(&format!("{job}/{kind}")).await;
+        let covered = read.ok().flatten().filter(|r| !r.failed);
+        let covered = covered.and_then(|r| r.covered);
+        let (_, end) = covered.filter(|&(start, end)| start <= from && to <= end)?;
+        Some(end)
+    }
+
+    async fn stored(&self, zone: &str, (from, to): Range) -> Result<Vec<Series>, sqlx::Error> {
+        let area = Area::Zone(zone.to_owned());
+        let mut found = self
+            .store
+            .read(Measure::Generation, &area, from, to)
+            .await?;
+        found.retain(|series| series.source == SOURCE);
+        Ok(found)
+    }
+
+    async fn kinds(
+        &self,
+        zone: &str,
+        today: NaiveDate,
+        reading: bool,
+    ) -> Result<Arc<Kinds>, sqlx::Error> {
+        let known = {
+            let known = self.known.lock().expect("never held across a panic");
+            known.get(zone).cloned()
+        };
+        if let Some((_, kinds)) = known.filter(|(day, _)| *day == today) {
+            return Ok(kinds);
+        }
+        let mut years: BTreeMap<String, Vec<Vec<Value>>> = BTreeMap::new();
+        for (_, range) in (1..=YEARS).filter_map(|n| around(today, n, SIDE_DAYS)) {
+            for series in self.stored(zone, range).await? {
+                years.entry(series.variant).or_default().push(series.values);
+            }
+        }
+        let kinds = years.into_iter().map(|(kind, all)| (kind, usual(&all)));
+        let kinds: Arc<Kinds> = Arc::new(kinds.collect());
+        // While more is on its way it is worked out again each time.
+        if !reading {
+            let mut known = self.known.lock().expect("never held across a panic");
+            known.insert(zone.to_owned(), (today, kinds.clone()));
+        }
+        Ok(kinds)
+    }
+
+    async fn answer(self: Arc<Self>, id: String, entity: String) -> Result<Body, sqlx::Error> {
+        let zone = zone_id(&entity).unwrap_or(&entity).to_owned();
+        let now = Utc::now();
+        let mut body = Body {
+            mode: "private-live-usual",
+            next_change_ms: WAIT.num_milliseconds(),
+            zone: id,
+            reading: false,
+            types: Vec::new(),
+            source: None,
+        };
+        // GB's production is Elexon's, whose earlier years are not read.
+        let Some(credit) = credit().filter(|_| entity != "GB") else {
+            return Ok(body);
+        };
+        let missing = self.missing(&zone, now).await?;
+        // Told as it was before looking, so that what arrives meanwhile is asked
+        // for again.
+        let (begin, reading) = {
+            let mut reading = self.reading.lock().expect("never held across a panic");
+            let begin = !missing.is_empty() && reading.insert(zone.clone());
+            (begin, reading.contains(&zone))
+        };
+        if begin {
+            // A task of its own, which the next questions do not wait for.
+            let (service, zone) = (self.clone(), zone.clone());
+            tokio::spawn(async move {
+                // Also after a panic, or the zone would never be read again.
+                let _done = Done(&service, &zone);
+                service.read(&entity, &zone, missing).await;
+            });
+        }
+        let today = local_date(now);
+        let kinds = self.kinds(&zone, today, reading).await?;
+        let from = midnight(today - Duration::days(RECENT_DAYS));
+        let shown = now - Duration::hours(GENERATION_HOURS);
+        let mut silences: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+        for series in self.stored(&zone, (from, now)).await? {
+            let Some(end) = silent(&series.values, from, shown) else {
+                continue;
+            };
+            // Values that we have failed to read do not make the source silent.
+            let job = format!("usual/recent/{zone}/{}", series.variant);
+            let read = self.store.fetched(&job).await?.filter(|r| !r.failed);
+            if read.and_then(|r| r.covered).is_some_and(|c| c.1 >= shown) {
+                silences.insert(series.variant, end);
+            }
+        }
+        let hour = DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0);
+        let hours = hour.into_iter().flat_map(|hour| {
+            // One ahead too, to tell what is usual late in the present hour.
+            (-1..=GENERATION_HOURS)
+                .rev()
+                .map(move |n| hour - Duration::hours(n))
+        });
+        let hours: Vec<_> = hours.collect();
+        let names: BTreeSet<&String> = kinds.keys().chain(silences.keys()).collect();
+        body.types = names
+            .into_iter()
+            .map(|kind| Type {
+                kind: kind.clone(),
+                hours: kinds.get(kind).map_or(Vec::new(), |usual| {
+                    let at = |&start: &DateTime<Utc>| {
+                        usual[local_hour(start)].map(|usual| Hour { start, usual })
+                    };
+                    hours.iter().filter_map(at).collect()
+                }),
+                silent_since: silences.get(kind).copied(),
+            })
+            .filter(|t| !t.hours.is_empty() || t.silent_since.is_some())
+            .collect();
+        body.source = (!body.types.is_empty()).then_some(credit);
+        if reading {
+            body.reading = true;
+            body.next_change_ms = READING_WAIT.num_milliseconds();
+        }
+        Ok(body)
+    }
+}
+
+/// Ends the reading of a zone when dropped.
+struct Done<'a>(&'a Service, &'a str);
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut known) = self.0.known.lock() {
+            known.remove(self.1);
+        }
+        if let Ok(mut reading) = self.0.reading.lock() {
+            reading.remove(self.1);
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Hour {
+    start: DateTime<Utc>,
+    /// MW. Nine days in ten were between `low` and `high`.
+    #[serde(flatten)]
+    usual: Usual,
+}
+#[derive(Serialize)]
+struct Type {
+    #[serde(rename = "type")]
+    kind: String,
+    /// Those that `/api/v1/live/production` can have values for. Empty if there
+    /// is too little to tell what is usual.
+    hours: Vec<Hour>,
+    /// The end of the last value, for a type that the source has stopped
+    /// reporting.
+    silent_since: Option<DateTime<Utc>>,
+}
+#[derive(Serialize)]
+struct Body {
+    mode: &'static str,
+    /// When to ask again, in milliseconds from now.
+    next_change_ms: i64,
+    zone: String,
+    /// Earlier years are being read, so there may soon be more.
+    reading: bool,
+    types: Vec<Type>,
+    source: Option<Credit>,
+}
+
+#[derive(Deserialize)]
+struct Selection {
+    zone: Option<String>,
+}
+
+async fn respond(
+    State(service): State<Arc<Service>>,
+    Query(selection): Query<Selection>,
+    headers: HeaderMap,
+) -> Response {
+    if !loopback_host(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(id) = selection.zone else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(entity) = grid_entity(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match service.answer(id, entity).await {
+        Ok(body) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+pub(super) fn router(service: Service) -> Router {
+    Router::new()
+        .route("/api/v1/live/usual", get(respond))
+        .with_state(Arc::new(service))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::net::iso;
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The same value in every quarter of an hour that starts at `start`.
+    fn quarters(start: DateTime<Utc>, value: f64) -> Vec<Value> {
+        let step = Duration::minutes(15);
+        (0..4)
+            .map(|i| Value::new(start + step * i, start + step * (i + 1), value))
+            .collect()
+    }
+    /// One hour a day at noon in Sweden, with values that count up from `first`.
+    fn noons(year: i32, days: i64, first: f64) -> Vec<Value> {
+        let start = midnight(NaiveDate::from_ymd_opt(year, 1, 1).unwrap()) + Duration::hours(12);
+        (0..days)
+            .flat_map(|d| quarters(start + Duration::days(d), first + d as f64))
+            .collect()
+    }
+
+    #[test]
+    fn what_is_usual_counts_days_and_takes_more_than_one_year() {
+        let hours = usual(&[noons(2024, 20, 0.0), noons(2025, 21, 20.0)]);
+        // The days are 0 to 40.
+        let expected = Usual {
+            low: 2.0,
+            normal: 20.0,
+            high: 38.0,
+        };
+        assert_eq!(hours[12], Some(expected));
+        assert_eq!(hours[11], None);
+        assert_eq!(usual(&[noons(2025, 31, 0.0)])[12], None);
+        let few = [noons(2024, 14, 0.0), noons(2025, 15, 0.0)];
+        assert_eq!(usual(&few)[12], None);
+    }
+
+    #[test]
+    fn only_a_type_that_used_to_report_is_missed() {
+        let from = DateTime::UNIX_EPOCH;
+        let hours = |every: usize, count: i64, value: f64| -> Vec<Value> {
+            let start = |h| from + Duration::hours(h);
+            (0..count)
+                .step_by(every)
+                .map(|h| Value::new(start(h), start(h + 1), value))
+                .collect()
+        };
+        let shown = from + Duration::hours(200);
+        let ended = Some(from + Duration::hours(100));
+        assert_eq!(silent(&hours(1, 100, 5.0), from, shown), ended);
+        assert_eq!(silent(&hours(1, 201, 5.0), from, shown), None);
+        assert_eq!(silent(&hours(3, 100, 5.0), from, shown), None);
+        assert_eq!(silent(&hours(1, 100, 0.0), from, shown), None);
+        assert_eq!(silent(&[], from, shown), None);
+    }
+
+    #[test]
+    fn a_leap_day_has_a_date_in_other_years() {
+        let day = NaiveDate::from_ymd_opt(2028, 2, 29).unwrap();
+        let (centre, (from, to)) = around(day, 1, SIDE_DAYS).unwrap();
+        assert_eq!(centre, NaiveDate::from_ymd_opt(2027, 2, 28).unwrap());
+        assert_eq!((to - from).num_days(), 2 * SIDE_DAYS + 1);
+    }
+
+    /// Nuclear reports always, solar until five days ago. `broken` fails.
+    fn fake(calls: Arc<AtomicUsize>, broken: Arc<Mutex<&'static str>>) -> Fetch {
+        Arc::new(move |url: reqwest::Url| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let path: Vec<&str> = url.path().split('/').collect();
+            let entity = path[4];
+            let body = match path.get(6) {
+                None => json!({"id": entity, "timeseries": [
+                    {"name": format!("{GENERATION}nuclear"), "provider": "entsoe"},
+                    {"name": format!("{GENERATION}solar"), "provider": "entsoe"},
+                    {"name": "consumption.realised_load.total_load", "provider": "entsoe"},
+                ]}),
+                Some(name) => {
+                    let asked = |key: &str| -> DateTime<Utc> {
+                        let (_, value) = url.query_pairs().find(|(k, _)| k == key).unwrap();
+                        value.parse().unwrap()
+                    };
+                    let until = match name.ends_with("solar") {
+                        true => asked("end").min(Utc::now() - Duration::days(5)),
+                        false => asked("end"),
+                    };
+                    let hours = (until - asked("start")).num_hours();
+                    let point = |h| json!({"valid_time": iso(asked("start") + Duration::hours(h)), "value": 100.0});
+                    json!({"entity": entity, "name": name, "provider": "entsoe", "unit": "MW",
+                        "resolution": "PT1H", "points": (0..hours).map(point).collect::<Vec<_>>()})
+                }
+            };
+            let broken = *broken.lock().unwrap();
+            let down = !broken.is_empty() && url.path().contains(broken);
+            Box::pin(async move { (!down).then(|| serde_json::to_vec(&body).unwrap()) })
+        })
+    }
+
+    async fn settled(service: &Arc<Service>, id: &str) -> Body {
+        let entity = grid_entity(id).unwrap();
+        loop {
+            let body = service.clone().answer(id.into(), entity.clone()).await;
+            let body = body.unwrap();
+            if !body.reading {
+                return body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    fn start(
+        calls: &Arc<AtomicUsize>,
+        broken: &Arc<Mutex<&'static str>>,
+        store: &Store,
+    ) -> Arc<Service> {
+        let pace = Pace::of(std::time::Duration::ZERO, 1);
+        let fetch = fake(calls.clone(), broken.clone());
+        Arc::new(Service::new(fetch, Arc::new(pace), store.clone()))
+    }
+
+    #[tokio::test]
+    async fn earlier_years_are_read_once_in_the_background_and_kept() {
+        let store = Store::in_memory().await.unwrap();
+        let (calls, broken) = (Arc::default(), Arc::default());
+        let service = start(&calls, &broken, &store);
+        let first = service.clone().answer("SE3".into(), "SE-SE3".into()).await;
+        let first = first.unwrap();
+        assert!(first.reading);
+        let body = settled(&service, "SE3").await;
+        let [nuclear, solar] = &body.types[..] else {
+            panic!("two types")
+        };
+        assert_eq!(nuclear.hours.len(), GENERATION_HOURS as usize + 2);
+        assert_eq!(nuclear.hours[0].usual.normal, 100.0);
+        assert_eq!(nuclear.silent_since, None);
+        let silent = Utc::now() - solar.silent_since.unwrap();
+        assert_eq!((silent.num_days(), solar.hours.len()), (5, 32));
+        assert!(body.source.is_some());
+        // A list, then three years and the last month of each type.
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        let again = start(&calls, &broken, &store);
+        assert_eq!(settled(&again, "SE3").await.types.len(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+    }
+
+    #[tokio::test]
+    async fn what_fails_is_read_again_later_and_the_rest_is_shown() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let broken = Arc::new(Mutex::new("nuclear"));
+        let service = start(&calls, &broken, &store);
+        let body = settled(&service, "SE3").await;
+        assert_eq!(body.types.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        *broken.lock().unwrap() = "";
+        assert_eq!(settled(&service, "SE3").await.types.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        store.age(RETRY).await;
+        // Another list, and nuclear only.
+        assert_eq!(settled(&service, "SE3").await.types.len(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 14);
+    }
+
+    #[tokio::test]
+    async fn an_outage_of_our_own_does_not_make_the_source_silent() {
+        let store = Store::in_memory().await.unwrap();
+        let (calls, broken) = (Arc::default(), Arc::new(Mutex::new("")));
+        let service = start(&calls, &broken, &store);
+        let silent = |body: &Body| {
+            body.types
+                .iter()
+                .filter(|t| t.silent_since.is_some())
+                .count()
+        };
+        assert_eq!(silent(&settled(&service, "SE3").await), 1);
+        // The last read is old, and then nothing answers.
+        store.age(Duration::days(3)).await;
+        *broken.lock().unwrap() = "entities";
+        let body = settled(&service, "SE3").await;
+        assert_eq!((body.types.len(), silent(&body)), (2, 0));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_about_great_britain() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::default();
+        let service = start(&calls, &Arc::default(), &store);
+        assert!(settled(&service, "GB").await.types.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}

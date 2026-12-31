@@ -18,6 +18,7 @@ mod series;
 mod sources;
 mod sweden;
 mod trend;
+mod usual;
 
 pub use epias::Login;
 pub use net::{Fetch, Post};
@@ -104,8 +105,10 @@ pub async fn router(
     };
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();
+    let usual = usual::Service::new(fetch.clone(), pace.clone(), store.clone());
     let (fetch, post) = grid::paced(fetch, post, pace.clone());
-    let collector = collect::Collector::new(collect, epias, keys, keyed, pace, store.clone());
+    let collector =
+        collect::Collector::new(collect, epias, keys, keyed, pace.clone(), store.clone());
     let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
@@ -119,7 +122,8 @@ pub async fn router(
         .merge(sweden::router(collector))
         .merge(power::router(power))
         .merge(mix::router(mix))
-        .merge(trend::router(trend)))
+        .merge(trend::router(trend))
+        .merge(usual::router(usual)))
 }
 
 /// How many sources have failed several times in a row and not answered since.
@@ -183,6 +187,7 @@ mod tests {
             "/api/v1/live/frequency",
             "/api/v1/live/mix?zone=SE4",
             "/api/v1/live/trend?zone=SE4",
+            "/api/v1/live/usual?zone=SE4",
         ] {
             let request = axum::http::Request::get(uri)
                 .header("host", "localhost")
