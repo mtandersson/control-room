@@ -40,14 +40,16 @@
   let historical = $derived(data.when !== null);
   let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
   let price = $derived(!historical || exactPast ? data.zonePrice : null);
+  let dayReady = $derived(historical ? exactPast : data.europe?.series_zone === data.zoneId);
+  let dayLoading = $derived(historical ? data.loading : !dayReady && !data.europeError);
+  let dayError = $derived(historical && !exactPast && !dayLoading ? data.pastError || 'Price unavailable for this time.' : !historical && !dayReady ? data.europeError : '');
   let priceStatus = $derived(historical ? '' : priceCue(data.place?.status, price));
   let liveFlowStatus = $derived(new Map(data.connections.map(b => [`${b.a}-${b.b}`, b.flow_status])));
 </script>
 
 <MapDetailPanel variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
   <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}{priceStatus ? ` · ${priceStatus}` : ''}</span></p>
-  {#if historical && !exactPast}<p class="notice">{data.loading ? 'Reading the selected price time…' : data.pastError || 'Price unavailable for this time.'}</p>{/if}
-  <DayPrices readings={historical && !exactPast ? [] : data.dayReadings} at={data.when ?? data.drawnAt} past={historical} loading={data.loading} colorFor={scale.color} ink={theme} {provider}/>
+  <DayPrices readings={dayReady ? data.dayReadings : []} zone={data.zoneId} at={data.when ?? data.drawnAt} past={historical} ready={dayReady} loading={dayLoading} error={dayError} colorFor={scale.color} ink={theme} {provider}/>
   <h3>{historical ? 'Connections at map instant' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
     <option value="mw">Power (MW)</option>
     <option value="observed">% observed peak</option>
