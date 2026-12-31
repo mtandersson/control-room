@@ -2,17 +2,12 @@
 //! Nordic bidding zones, Eurostat's official statistics for whole countries.
 //! Energy over a month, kept apart from the momentary power in `power`.
 use super::catalog::{grid_entity, zone_id};
-use super::net::{Fetch, allowed_in, loopback_host, midnight, url};
+use super::net::{Fetch, Local, allowed_in, midnight, uncached, url};
+use crate::error::{ApiError, Query};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Status, Store, Value};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, Months, NaiveDate, NaiveDateTime, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
@@ -496,8 +491,7 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
-    #[cfg_attr(test, param(required = true, value_type = String))]
-    zone: Option<String>,
+    zone: String,
     level: Option<Level>,
 }
 
@@ -508,34 +502,28 @@ struct Selection {
     params(Selection),
     responses(
         (status = 200, description = "Successful response", body = Body, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 404, description = "Unknown or unsupported bidding zone"),
-        (status = 500, description = "Could not complete read"),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::Missing,
+        crate::error::responses::Internal,
+        crate::error::responses::Database,
     )
 ))]
 async fn mix(
+    _: Local,
     State(service): State<Arc<Mix>>,
     Query(selection): Query<Selection>,
-    headers: HeaderMap,
-) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(id) = selection.zone else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+) -> Result<Response, ApiError> {
+    let id = selection.zone;
     // On the map and in Eurostat, but not in the Grid API.
     let isolated = ["IS", "MT"].contains(&id.as_str()).then(|| id.clone());
     let Some(entity) = grid_entity(&id).or(isolated) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(ApiError::ZONE);
     };
     // A task of its own: a disconnecting client must not cancel the read.
-    match tokio::spawn(async move { service.mix(id, entity, selection.level).await }).await {
-        Ok(Ok(Some(body))) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
-        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let read = tokio::spawn(async move { service.mix(id, entity, selection.level).await });
+    let body = read.await??.ok_or(ApiError::LEVEL)?;
+    Ok(uncached(body))
 }
 
 pub(super) fn router(service: Mix) -> Router {
@@ -555,6 +543,7 @@ pub(super) fn openapi() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{StatusCode, header};
     use axum::{body::Body as Bytes, http::Request};
     use chrono::TimeZone;
     use serde_json::{Value as Json_, json};

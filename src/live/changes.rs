@@ -1,11 +1,10 @@
 //! Tells the open pages which answers have changed, as Server-Sent Events, so
 //! that they need not ask in case something is new.
 use super::collect::{Collector, INTERVAL_MS};
-use super::net::loopback_host;
+use super::net::Local;
 use axum::{
     Router,
     extract::State,
-    http::{HeaderMap, StatusCode},
     response::{
         IntoResponse, Response,
         sse::{Event, Sse},
@@ -150,13 +149,10 @@ struct Service {
     operation_id = "subscribeChanges",
     responses(
         (status = 200, description = "SSE stream; each unnamed data event contains a JSON array, initially and on heartbeat empty. No replay guarantee.", body = Vec<Changed>, content_type = "text/event-stream", headers(("X-Accel-Buffering" = String, description = "no"))),
-        (status = 403, description = "Private live access denied"),
+        crate::error::responses::Denied,
     )
 ))]
-async fn changes(State(service): State<Service>, headers: HeaderMap) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+async fn changes(_: Local, State(service): State<Service>) -> Response {
     let listener = Listener::new(service.collector.changes.subscribe(), service.closing);
     let events = stream::unfold(listener, |mut listener| async {
         let changed = listener.next().await?;

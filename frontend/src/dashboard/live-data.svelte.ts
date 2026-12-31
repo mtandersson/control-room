@@ -1,4 +1,4 @@
-import { dashboardData } from '../api/client';
+import { dashboardData, reasonOf } from '../api/client';
 import { getEurope, getZones, getFrequency, getSweden, getProduction, getUsual } from '../api/generated/sdk.gen';
 import type { EuropeSnapshot, Frequency, LiveSnapshot, Production, Usual, ZoneAnchor } from '../api/generated/types.gen';
 import { untrack } from 'svelte';
@@ -16,8 +16,6 @@ export const KEPT_HOURS = 7 * 24;
 type Timer = ReturnType<typeof setTimeout>;
 const priced = (frame: EuropeSnapshot|null, zone: string) => (frame && frame.series_zone === zone ? frame.series : [])
   .map(p => ({ ...p, unit: 'EUR/MWh', source: p.source ?? frame?.series_source ?? ENTSOE, quality: 'reported' }));
-
-const messageOf = (failure: unknown) => failure instanceof Error ? failure.message : 'Data unavailable.';
 
 /** Everything the live views read from the server, for one chosen zone and hour.
  * Create it while a component is set up, and call `start` when it is mounted. */
@@ -93,7 +91,7 @@ export class LiveData {
     $effect(() => { const oldest = this.#hourNow - KEPT_HOURS * HOUR; if (this.chosen !== null && this.chosen < oldest) this.chosen = oldest; });
     const frames = pastFrames<EuropeSnapshot>(
       ({ at, zone }, signal) => dashboardData(signal, signal => getEurope({ query: { zone, at: new Date(at).toISOString() }, signal })),
-      (frame, failed) => { this.past = frame; this.pastError = failed ? 'No data for this time.' : ''; },
+      (frame, failure) => { this.past = frame; this.pastError = frame ? '' : reasonOf(failure); },
       () => this.#hourNow);
     $effect(() => {
       const at = this.when, zone = this.zoneId;
@@ -146,13 +144,13 @@ export class LiveData {
       if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.europe = result; this.europeError = '';
       return result.next_change_ms;
-    }, failure => { this.europeError = messageOf(failure); }, () => changes.up());
+    }, failure => { this.europeError = reasonOf(failure); }, () => changes.up());
     const sweden = repeat(async signal => {
       const result = await dashboardData(signal, signal => getSweden({ signal }));
       if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.snapshot = result; this.error = '';
       return result.next_change_ms;
-    }, failure => { this.now = Date.now(); this.error = messageOf(failure); }, () => changes.up());
+    }, failure => { this.now = Date.now(); this.error = reasonOf(failure); }, () => changes.up());
     // A price that has ended must go even when the server does not answer.
     const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(this.now / QUARTER)) this.now = Date.now(); }, 5000);
     return () => {
@@ -166,8 +164,8 @@ export class LiveData {
       const result = await dashboardData(signal, signal => getProduction({ query: { zone }, signal }));
       this.production = result; this.productionError = '';
       return result.next_change_ms;
-    }, () => {
-      this.productionError = 'Production is unavailable for this zone.';
+    }, failure => {
+      this.productionError = `Production is unavailable. ${reasonOf(failure)}`;
       if (this.production) this.production = { ...this.production, generation_status: 'stale' };
     });
     // Only an addition to the production, so a failure leaves what there is.

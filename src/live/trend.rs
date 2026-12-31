@@ -10,21 +10,16 @@ use super::collect;
 use super::gb;
 use super::grid;
 use super::national::{self, Foreign};
-use super::net::{Fetch, allowed_in, loopback_host, midnight};
+use super::net::{Fetch, Local, allowed_in, midnight, uncached};
 use super::origins::{Origin, Read, TypeSeries, loads};
 use super::parse::whole_hours;
 use super::rates::{self, in_euro};
 use super::series::{self, LOAD};
+use crate::error::{ApiError, Query};
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
 use crate::store::{Answer, Area, Fetched, Key, Measure, Status, Store, Value};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
@@ -457,8 +452,7 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
-    #[cfg_attr(test, param(required = true, value_type = String))]
-    zone: Option<String>,
+    zone: String,
 }
 
 #[cfg_attr(test, utoipa::path(
@@ -468,33 +462,27 @@ struct Selection {
     params(Selection),
     responses(
         (status = 200, description = "Successful response", body = Body, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 404, description = "Unknown or unsupported bidding zone"),
-        (status = 500, description = "Could not complete read"),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::UnknownZone,
+        crate::error::responses::Internal,
+        crate::error::responses::Database,
     )
 ))]
 async fn trend(
+    _: Local,
     State(service): State<Arc<Trend>>,
     Query(selection): Query<Selection>,
-    headers: HeaderMap,
-) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(id) = selection.zone else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+) -> Result<Response, ApiError> {
+    let id = selection.zone;
     // Iceland has a price, but nothing in the Grid API.
     let own = || national::foreign(&id).map(|own| own.zone.to_owned());
     let Some(entity) = grid_entity(&id).or_else(own) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(ApiError::ZONE);
     };
     // A task of its own: a disconnecting client must not cancel the read.
-    match tokio::spawn(async move { service.trend(id, entity).await }).await {
-        Ok(Ok(body)) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let read = tokio::spawn(async move { service.trend(id, entity).await });
+    Ok(uncached(read.await??))
 }
 
 pub(super) fn router(service: Trend) -> Router {

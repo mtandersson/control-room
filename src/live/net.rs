@@ -2,12 +2,19 @@
 use super::grid;
 use super::national::Exchanges;
 use super::reach::{Failure, REACH};
+use crate::error::ApiError;
 use crate::rights::{Confidential, Credit, Operation, RightsKey, Viewer, private_live_registry};
-use axum::http::{HeaderMap, header};
+use axum::{
+    Json,
+    extract::FromRequestParts,
+    http::{header, request::Parts},
+    response::{IntoResponse, Response},
+};
 use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Europe::Stockholm;
 use futures_util::future::BoxFuture;
 use reqwest::{Client, Url, redirect::Policy};
+use serde::Serialize;
 use std::sync::Arc;
 
 pub(super) const ELPRISET: &str = "www.elprisetjustnu.se";
@@ -149,15 +156,30 @@ pub(super) fn midnight(date: NaiveDate) -> DateTime<Utc> {
 }
 
 /// Guards against another website reaching a loopback server by DNS rebinding.
-pub(super) fn loopback_host(headers: &HeaderMap) -> bool {
-    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
-        return false;
-    };
+/// The first argument of every private route, so that nothing else of a request
+/// is looked at before it.
+pub(super) struct Local;
+impl<S: Sync> FromRequestParts<S> for Local {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        let host = parts.headers.get(header::HOST);
+        let host = host.and_then(|h| h.to_str().ok());
+        host.is_some_and(loopback)
+            .then_some(Self)
+            .ok_or(ApiError::REMOTE)
+    }
+}
+fn loopback(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or_default(),
         None => host.split(':').next().unwrap_or_default(),
     };
     matches!(name, "localhost" | "127.0.0.1" | "::1")
+}
+
+/// An answer that no one is to keep.
+pub(super) fn uncached(body: impl Serialize) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 #[cfg(test)]

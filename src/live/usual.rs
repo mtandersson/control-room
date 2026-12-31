@@ -3,19 +3,14 @@
 //! Grid API in the background once somebody asks about a zone, and kept.
 use super::catalog::{grid_entity, zone_id};
 use super::grid::{self, Pace};
-use super::net::{Fetch, allowed_in, loopback_host, midnight};
+use super::net::{Fetch, Local, allowed_in, midnight, uncached};
 use super::origins::{GENERATION, entsoe_lacks};
 use super::power::{generation_hours, listing};
+use crate::error::{ApiError, Query};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Series, Store, Value};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, Months, NaiveDate, Timelike, Utc};
 use chrono_tz::Europe::Stockholm;
 use futures_util::{StreamExt, stream};
@@ -454,8 +449,7 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
-    #[cfg_attr(test, param(required = true, value_type = String))]
-    zone: Option<String>,
+    zone: String,
 }
 
 #[cfg_attr(test, utoipa::path(
@@ -465,30 +459,22 @@ struct Selection {
     params(Selection),
     responses(
         (status = 200, description = "Successful response", body = Body, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 404, description = "Unknown or unsupported bidding zone"),
-        (status = 500, description = "Could not complete read"),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::UnknownZone,
+        crate::error::responses::Database,
     )
 ))]
 async fn respond(
+    _: Local,
     State(service): State<Arc<Service>>,
     Query(selection): Query<Selection>,
-    headers: HeaderMap,
-) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(id) = selection.zone else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+) -> Result<Response, ApiError> {
+    let id = selection.zone;
     let Some(entity) = grid_entity(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(ApiError::ZONE);
     };
-    match service.answer(id, entity).await {
-        Ok(body) => ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    Ok(uncached(service.answer(id, entity).await?))
 }
 
 pub(super) fn router(service: Service) -> Router {

@@ -7,7 +7,7 @@ const HOUR = 3_600_000;
 function setup() {
   const requests = [], shown = [];
   const read = wanted => new Promise((done, fail) => requests.push({ ...wanted, done: () => done({ hour: wanted.at / HOUR, next_change_ms: 60_000, progress: { read: 1, total: 1 } }), fail }));
-  const frames = pastFrames(read, (frame, failed) => shown.push(failed ? 'failed' : frame.hour), () => 100 * HOUR);
+  const frames = pastFrames(read, (frame, failure) => shown.push(frame ? frame.hour : failure.message), () => 100 * HOUR);
   const want = hour => frames.want({ at: hour * HOUR, zone: 'SE3' });
   return { requests, shown, frames, want };
 }
@@ -42,12 +42,12 @@ test('a failed re-read leaves a kept hour on the map', async () => {
   requests[1].done(); await delay(0);
   want(49); requests.at(-1).done(); await delay(0);
   want(50); requests.at(-1).fail(new Error('gone')); await delay(0);
-  assert.ok(!shown.includes('failed'));
+  assert.ok(!shown.includes('gone'));
   frames.stop();
 });
 test('a failed hour is reported', async () => {
   const { requests, shown, frames, want } = setup();
   want(50); requests[0].fail(new Error('gone')); await delay(0);
-  assert.deepEqual(shown, ['failed']);
+  assert.deepEqual(shown, ['gone']);
   frames.stop();
 });

@@ -83,6 +83,7 @@ const normal = {
   '/api/v1/live/mix': query => ({ body: mix(query.get('zone'), query.get('level')) }),
 };
 let answers = { ...normal };
+const failing = (status, code, message) => () => ({ status, body: { code, message } });
 const never = () => new Promise(() => {});
 
 const target = (await (await fetch(new URL('/json', debug))).json()).find(item => item.type === 'page');
@@ -442,10 +443,15 @@ try {
   answers = { ...normal, '/api/v1/live/se': () => ({ status: 500 }) };
   await open(); await shows('SE4', 84);
   await until(`document.querySelector('[role=alert]')!==null`);
-  answers = { ...normal, '/api/v1/live/europe': () => ({ status: 500 }) };
+  answers = { ...normal, '/api/v1/live/europe': failing(403, 'access_denied', 'Invented reason.') };
   await open();
-  await until(`document.querySelector('.legend .error')?.textContent.includes('Prices and flows')`);
+  await until(`document.querySelector('.legend .error')?.textContent === 'Prices and flows: Invented reason.'`);
   assert.equal(await priceOf('SE4'), null);
+  answers = { ...normal, '/api/v1/live/production': failing(404, 'unknown_zone', 'Invented reason.'), '/api/v1/live/trend': failing(503, 'database_unavailable', 'Invented reason.') };
+  await open('/?view=area&zone=SE4');
+  await until(`document.body.textContent.includes('Production is unavailable. Invented reason.')`);
+  await open('/?view=history&zone=SE4');
+  await until(`document.body.textContent.includes('The history is unavailable. Invented reason.')`);
   answers = { ...normal, '/api/v1/live/se': () => ({ body: { ...sweden, mode: 'synthetic' } }) };
   await open(); await until(`document.querySelector('[role=alert]')?.textContent.includes('Unexpected mode')`);
   answers = { ...normal };
@@ -542,7 +548,7 @@ try {
   answers = { ...normal,
     '/api/v1/live/data/chart': (_,request) => {
       chartCalls.push(JSON.parse(request.postData));
-      return denyChart ? {status:503} : {body:{covered:0,count:0,points:[]}};
+      return denyChart ? failing(503,'database_unavailable','Invented fault.')() : {body:{covered:0,count:0,points:[]}};
     },
     '/api/v1/live/data': (_,request) => {
       if (request.method === 'GET') return {body:catalog};
@@ -603,8 +609,8 @@ try {
   // A refresh repeats the existing window; failures without JSON are not empty results.
   denyPage=denyChart=true;
   await click('.explorer button','Refresh');
-  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load coverage'))");
-  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load observations'))");
+  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load coverage. Invented fault.'))");
+  await until("[...document.querySelectorAll('.explorer [role=alert]')].some(e=>e.textContent.includes('Could not load observations. Data unavailable (403).'))");
   denyPage=denyChart=false;
   await click('.explorer button','Refresh');
   await until("document.querySelector('.explorer td.missing')");

@@ -3,20 +3,15 @@
 use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, on_map, reviewed};
-use super::net::loopback_host;
+use super::net::{Local, uncached};
 use super::power::generation_hours;
 use super::series::{Group, KEPT_DAYS, Spec};
+use crate::error::{ApiError, Query};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
 use crate::store::Value as Interval;
 use crate::store::{Area, Status, Value};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -25,16 +20,13 @@ async fn snapshot(
     collector: &Collector,
     zone: Option<&str>,
     at: Option<DateTime<Utc>>,
-) -> Snapshot {
+) -> Result<Snapshot, sqlx::Error> {
     let mut cache = collector.current().await;
     let now = Utc::now();
     let kept = now - Duration::days(KEPT_DAYS - 2);
     let mut frame = if let Some(at) = at.filter(|&at| at < kept && reviewed()) {
         drop(cache);
-        let past = collector.past(at).await.unwrap_or_else(|error| {
-            eprintln!("Cannot read from the database: {error}");
-            Cache::default()
-        });
+        let past = collector.past(at).await?;
         cache = collector.current().await;
         let mut frame = view(collector, &past, zone, now, Some(at));
         frame.progress = collector.progress(&cache);
@@ -47,7 +39,7 @@ async fn snapshot(
     }
     let empty = frame.borders.iter().all(|b| b.flow.is_none());
     frame.next_change_ms = next_change(collector, &cache, now, &frame.progress, empty);
-    frame
+    Ok(frame)
 }
 
 /// Reuse the collector's pacing and single in-flight read per series.
@@ -365,25 +357,22 @@ struct Selection {
     params(Selection),
     responses(
         (status = 200, description = "Successful response", body = Snapshot, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::Database,
     )
 ))]
 async fn europe(
+    _: Local,
     State(collector): State<Arc<Collector>>,
     Query(selection): Query<Selection>,
-    headers: HeaderMap,
-) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+) -> Result<Response, ApiError> {
     let zone = selection.zone.as_deref();
     // Nothing has happened after now.
     let at = selection
         .at
         .map(|at| at.clamp(DateTime::UNIX_EPOCH, Utc::now()));
-    let snapshot = snapshot(&collector, zone, at).await;
-    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
+    Ok(uncached(snapshot(&collector, zone, at).await?))
 }
 
 pub(super) fn router(collector: Arc<Collector>) -> Router {
@@ -411,6 +400,7 @@ mod tests {
     use super::super::sources::{self, Source};
     use super::*;
     use crate::store::{Answer, Store};
+    use axum::http::{StatusCode, header};
     use axum::{body::Body, http::Request};
     use serde_json::Value as Json_;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -536,10 +526,10 @@ mod tests {
             (zone.price.unwrap().value, zone.source, zone.note.unwrap())
         };
         // 3000 ISK at 100 per euro.
-        let (value, source, note) = price(snapshot(&collector, None, None).await);
+        let (value, source, note) = price(snapshot(&collector, None, None).await.unwrap());
         assert_eq!((value, source), (30.0, Some("elma")));
         assert!(note.contains("3000.00 ISK at 100.0000 ISK/€"), "{note}");
-        let (value, ..) = price(snapshot(&collector, None, Some(long_ago)).await);
+        let (value, ..) = price(snapshot(&collector, None, Some(long_ago)).await.unwrap());
         assert_eq!(value, 20.0);
     }
 
@@ -582,7 +572,7 @@ mod tests {
         let europe = with_keys(fetch.clone(), fingrid).await;
         read_all(&europe).await;
         let seen = async |europe: &Collector, a: &str, b: &str, at| {
-            let view = snapshot(europe, None, at).await;
+            let view = snapshot(europe, None, at).await.unwrap();
             let mut borders = view.borders.iter();
             let flow = borders.find(|x| x.a == a && x.b == b).unwrap().flow?;
             Some((flow.mw, flow.source.unwrap(), flow.at))
@@ -697,7 +687,7 @@ mod tests {
             .iter()
             .position(|b| b.entity == id.entity)
             .unwrap();
-        let view = snapshot(&europe, None, Some(at)).await;
+        let view = snapshot(&europe, None, Some(at)).await.unwrap();
         assert_eq!(view.borders[index].flow_status, Status::Pending);
         assert_eq!(view.progress.read, 0);
         {
@@ -707,18 +697,18 @@ mod tests {
             assert_eq!(cache.entries[&id].requested, Some(at));
         }
         europe.refresh(spec).await;
-        let view = snapshot(&europe, None, Some(at)).await;
+        let view = snapshot(&europe, None, Some(at)).await.unwrap();
         assert_eq!(view.borders[index].flow.unwrap().mw, 30.0);
         assert_eq!(view.progress.read, 1);
         let older = now - Duration::hours(60);
-        snapshot(&europe, None, Some(older)).await;
+        snapshot(&europe, None, Some(older)).await.unwrap();
         assert_eq!(
             europe.cache.lock().await.entries[&id].requested,
             Some(older)
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         europe.refresh(spec).await;
-        snapshot(&europe, None, Some(older)).await;
+        snapshot(&europe, None, Some(older)).await.unwrap();
         assert!(europe.cache.lock().await.entries[&id].requested.is_none());
     }
 
@@ -760,7 +750,7 @@ mod tests {
         cache.entries.insert(spec.id.clone(), entry);
         drop(cache);
         let flow = async |at| {
-            let view = snapshot(&europe, None, Some(at)).await;
+            let view = snapshot(&europe, None, Some(at)).await.unwrap();
             view.borders.iter().find_map(|b| b.flow.map(|f| f.mw))
         };
         assert_eq!(flow(now - Duration::minutes(150)).await, Some(4.0));

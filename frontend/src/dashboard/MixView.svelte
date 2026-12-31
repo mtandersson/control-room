@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dashboardData } from '../api/client';
+  import { dashboardData, reasonOf } from '../api/client';
   import { getMix } from '../api/generated/sdk.gen';
   import type { Mix, ZoneAnchor } from '../api/generated/types.gen';
   import { flag, oneOf, recall, remember } from './remember';
@@ -70,8 +70,8 @@
       return results;
     };
     read(asked.split(','))
-      .then(results => { if (results.some(r => r.mode !== 'private-live-mix')) throw new Error(); mixes = results; })
-      .catch(() => { if (!request.signal.aborted) error = 'The production mix is unavailable.'; });
+      .then(results => { if (results.some(r => r.mode !== 'private-live-mix')) throw new Error('Unexpected mode.'); mixes = results; })
+      .catch(failure => { if (!request.signal.aborted) error = `The production mix is unavailable. ${reasonOf(failure)}`; });
     return () => request.abort();
   });
   let zoneName = $derived(anchors.find(a => a.id === zone)?.label ?? zone);

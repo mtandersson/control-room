@@ -9,7 +9,7 @@ const HOUR = 3_600_000, KEPT = 200, NEAR = [-1, 1, -2, 2];
 
 export function pastFrames<T extends Frame>(
   read: (wanted: Wanted, signal: AbortSignal) => Promise<T>,
-  show: (frame: T|null, failed: boolean) => void,
+  show: (frame: T|null, failure?: unknown) => void,
   latest: () => number,
 ) {
   const kept = new Map<string, T>();
@@ -36,13 +36,13 @@ export function pastFrames<T extends Frame>(
         keep(w, frame);
         filled = frame.progress.read >= frame.progress.total;
         // A kept hour chosen after this request started stays on the map.
-        if (at >= shown) { shown = at; show(frame, false); }
+        if (at >= shown) { shown = at; show(frame); }
         if (!asked) {
           again(waitOf(frame.next_change_ms));
         }
-      } catch {
+      } catch (failure) {
         if (signal.aborted) break;
-        if (!asked) { if (!kept.has(key(w))) show(null, true); again(FALLBACK_MS); }
+        if (!asked) { if (!kept.has(key(w))) show(null, failure); again(FALLBACK_MS); }
         continue;
       }
       // Neighbours of a half-read hour would not be kept.
@@ -59,7 +59,7 @@ export function pastFrames<T extends Frame>(
     want(next: Wanted) {
       wanted = asked = next; step++; cancel();
       const hit = kept.get(key(next));
-      if (hit) { shown = step; show(hit, false); }
+      if (hit) { shown = step; show(hit); }
       void run();
     },
     stop() {
