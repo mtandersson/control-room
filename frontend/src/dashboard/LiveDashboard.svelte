@@ -9,6 +9,7 @@
   import ThemeButton from './ThemeButton.svelte';
   import HistoryView from './HistoryView.svelte';
   import DataView from './DataView.svelte';
+  import CoverageView from './CoverageView.svelte';
   import LinksView from './LinksView.svelte';
   import MapView from './MapView.svelte';
   import SourcesView from './SourcesView.svelte';
@@ -23,7 +24,7 @@
   import { DARK, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
-  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data']] as const;
+  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data'],['coverage','Coverage']] as const;
   type View = typeof VIEWS[number][0]|'sources'|'wall';
   const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' || asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
   let view = $state<View>(viewFrom());
@@ -156,6 +157,8 @@
     <LinksView {data}/>
   {:else if view === 'data'}
     <DataView {theme}/>
+  {:else if view === 'coverage'}
+    <CoverageView/>
   {:else if view === 'history'}
     <HistoryView {data} {theme} onSelect={selectZone}/>
   {:else}

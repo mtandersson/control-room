@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { GetBasemapData, GetBasemapResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetMixData, GetMixErrors, GetMixResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
+import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetMixData, GetMixErrors, GetMixResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -35,6 +35,15 @@ export const getBasemap = <ThrowOnError extends boolean = false>(options?: Optio
  * is not told afterwards, so read everything again after a break.
  */
 export const subscribeChanges = <ThrowOnError extends boolean = false>(options?: Options<SubscribeChangesData, ThrowOnError, SubscribeChangesResponse>): Promise<ServerSentEventsResult<SubscribeChangesResponses>> => (options?.client ?? client).sse.get<SubscribeChangesResponses, SubscribeChangesErrors, ThrowOnError>({ url: '/api/v1/live/changes', ...options });
+
+/**
+ * Audit stored data coverage
+ *
+ * Seven days of indexed SQLite interval coverage, including individual source
+ * and type availability and directional capacity. No request contacts a
+ * provider or changes the database; no stored value is returned.
+ */
+export const getDataCoverage = <ThrowOnError extends boolean = false>(options?: Options<GetDataCoverageData, ThrowOnError>): RequestResult<GetDataCoverageResponses, GetDataCoverageErrors, ThrowOnError> => (options?.client ?? client).get<GetDataCoverageResponses, GetDataCoverageErrors, ThrowOnError>({ url: '/api/v1/live/coverage', ...options });
 
 /**
  * List what is stored

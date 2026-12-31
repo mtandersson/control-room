@@ -77,6 +77,201 @@ export type CapacityKind = 'nordic' | 'core' | 'ntc' | 'offered';
 export type Changed = 'europe' | 'sweden';
 
 /**
+ * Coverage for one catalog connection; physical flow is signed net flow,
+ * not two independently measured directions. Capacity is directional.
+ */
+export type CoverageBorder = {
+    /**
+     * Positive physical flow leaves this zone.
+     */
+    a: string;
+    /**
+     * Positive physical flow enters this zone.
+     */
+    b: string;
+    /**
+     * Signed physical flow (one series per provider).
+     */
+    flow: CoverageProfile;
+    /**
+     * Capacity from a to b, grouped by the published measure, not mixed.
+     */
+    forward_capacity: CoverageProfile;
+    /**
+     * Capacity from b to a, grouped by the published measure, not mixed.
+     */
+    reverse_capacity: CoverageProfile;
+};
+
+/**
+ * Whether background collection is enabled, not whether it has covered its target.
+ */
+export type CoverageCollection = {
+    /**
+     * This run has a durable rights-cleared SQLite cache.
+     */
+    durable: boolean;
+    /**
+     * Configured number of physical-flow days to backfill (when active).
+     */
+    flow_days: number;
+    /**
+     * Automatic historical backfill enabled in this run.
+     */
+    history: boolean;
+    /**
+     * Configured number of historical days to backfill (when active).
+     */
+    history_days: number;
+    /**
+     * Offline mode prevents all upstream requests.
+     */
+    offline: boolean;
+    /**
+     * Unattended recent power collection enabled in this run.
+     */
+    recent_power: boolean;
+};
+
+/**
+ * The actual interval durations in one day of the selected seven-day window.
+ */
+export type CoverageDay = {
+    /**
+     * Seconds covered by stored intervals, including estimated and zero.
+     */
+    covered_seconds: number;
+    /**
+     * Subset of covered seconds where the publisher marked the value estimated.
+     */
+    estimated_seconds: number;
+    /**
+     * Earliest covered instant in this day, in Unix seconds, or null.
+     */
+    first: number | null;
+    /**
+     * Latest covered exclusive end in this day, in Unix seconds, or null.
+     */
+    last: number | null;
+};
+
+/**
+ * Distinct measures; an index price or settled generation is never used as
+ * a substitute for day-ahead price or the live generation series.
+ */
+export type CoverageMeasure = 'day_ahead_price' | 'market_index_price' | 'load' | 'generation' | 'storage_load' | 'settled_generation' | 'physical_flow' | 'transfer_capacity';
+
+/**
+ * An expected measure with its possible, rights-cleared sources.
+ * An empty source list means no supported reader for this area and measure.
+ */
+export type CoverageProfile = {
+    /**
+     * What is measured.
+     */
+    measure: CoverageMeasure;
+    /**
+     * Possible local readers, even if not configured or not yet observed.
+     */
+    sources: Array<CoverageSource>;
+};
+
+/**
+ * A single persisted series. Earlier imported intervals may have inferred
+ * duration through source gaps, so this is not independently validated
+ * upstream completeness. Durations are not added across publishers,
+ * types or directions; the calendar window is the denominator of each row.
+ */
+export type CoverageSeries = {
+    /**
+     * Exactly seven 24-hour buckets, oldest first; no observation means zero covered seconds.
+     */
+    days: [
+        CoverageDay,
+        CoverageDay,
+        CoverageDay,
+        CoverageDay,
+        CoverageDay,
+        CoverageDay,
+        CoverageDay
+    ];
+    /**
+     * End of the latest completed stored interval, even before the window, in Unix seconds.
+     */
+    latest_end: number | null;
+    /**
+     * Length of the latest completed stored interval in seconds, even if too coarse for this window.
+     */
+    latest_interval_seconds: number | null;
+    /**
+     * When the latest completed interval was written, in Unix seconds.
+     */
+    latest_written: number | null;
+    /**
+     * Longest included delivery interval in this window, in seconds.
+     */
+    max_interval_seconds: number | null;
+    /**
+     * Shortest included delivery interval in this window, in seconds.
+     */
+    min_interval_seconds: number | null;
+    /**
+     * Unit of this series.
+     */
+    unit: string;
+    /**
+     * The stored type, or empty for a scalar measure.
+     */
+    variant: string;
+};
+
+/**
+ * One provider and actual reported area. Separate providers and areas are
+ * never pooled to make a source appear complete.
+ */
+export type CoverageSource = {
+    /**
+     * Actual single area; an operator or partial area is not the whole bidding zone.
+     */
+    area: string;
+    /**
+     * Currently configured reader, not a guarantee of upstream availability.
+     */
+    configured: boolean;
+    /**
+     * Source terms and attribution.
+     */
+    credit: Credit;
+    /**
+     * Scope and collection limitations.
+     */
+    note: string;
+    /**
+     * Known stored series, including those with no intervals in this window.
+     * Empty means no known type, not zero output.
+     */
+    series: Array<CoverageSeries>;
+    /**
+     * Provider ID from the rights register.
+     */
+    source: string;
+};
+
+/**
+ * Coverage by zone, without mixing settlement, estimates or market indices.
+ */
+export type CoverageZone = {
+    /**
+     * Price, load, generation, storage and other separately reported measures.
+     */
+    profiles: Array<CoverageProfile>;
+    /**
+     * Canonical catalog bidding-zone ID.
+     */
+    zone: string;
+};
+
+/**
  * A source that values are to be credited to, as its published terms require.
  * Reviewed as safe to publish, and never taken from what a source answers.
  */
@@ -111,6 +306,37 @@ export type Cursor = {
      * Beginning of the last row, in Unix seconds.
      */
     start_s: number;
+};
+
+/**
+ * Stored coverage over seven consecutive 24-hour blocks ending at the last
+ * completed UTC hour. This audit never starts an upstream request.
+ */
+export type DataCoverage = {
+    /**
+     * All catalog connections, even if no stored flow is available.
+     */
+    borders: Array<CoverageBorder>;
+    /**
+     * Collector configuration only; actual results below are measured from SQLite.
+     */
+    collection: CoverageCollection;
+    /**
+     * Inclusive start in Unix seconds.
+     */
+    from: number;
+    /**
+     * When this audit ran, in Unix seconds.
+     */
+    generated_at: number;
+    /**
+     * Exclusive end in Unix seconds at the last completed UTC hour.
+     */
+    to: number;
+    /**
+     * All current catalog zones, even if no reader or series is available.
+     */
+    zones: Array<CoverageZone>;
 };
 
 /**
@@ -1387,6 +1613,35 @@ export type SubscribeChangesResponses = {
 };
 
 export type SubscribeChangesResponse = SubscribeChangesResponses[keyof SubscribeChangesResponses];
+
+export type GetDataCoverageData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/live/coverage';
+};
+
+export type GetDataCoverageErrors = {
+    /**
+     * `access_denied`: not a request to `localhost`.
+     */
+    403: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetDataCoverageError = GetDataCoverageErrors[keyof GetDataCoverageErrors];
+
+export type GetDataCoverageResponses = {
+    /**
+     * Stored interval coverage audit
+     */
+    200: DataCoverage;
+};
+
+export type GetDataCoverageResponse = GetDataCoverageResponses[keyof GetDataCoverageResponses];
 
 export type GetStoredSeriesData = {
     body?: never;

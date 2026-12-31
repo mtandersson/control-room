@@ -752,3 +752,28 @@ answers on every run, but does not fail on it:
 ```sh
 node frontend/tests/run-browser.mjs live
 ```
+
+### Data coverage audit
+
+The top-level **Coverage** view is independent of map readiness and request
+success. `GET /api/v1/live/coverage` reads only the local database, returning
+interval durations for seven consecutive 24-hour UTC blocks ending at the last
+completed hour. It returns no observation values and cannot schedule a read.
+A measured zero counts; missing intervals do not. Estimates are separately
+counted. Day-ahead price, load, generation, storage and other types remain
+distinct; settlement and market indices never fill the gaps in another
+measure. For slider-resolution measures, intervals longer than one hour
+do not count. Capacity and settlement retain their own reported cadence.
+
+The matrix chooses one provider's least-covered known series (a generation
+type, for example); sources or partial areas are never added to inflate a
+coverage percentage. A complete known series is not proof of complete physical
+production or source completeness. The drill-down shows the actual source,
+type, reported cadence, latest delivery and write times and the coverage in
+each daily bucket. The catalog is the denominator of signed physical links;
+directional capacities are separate. A configured reader may still have no
+observations. The latest stored completed interval, not the last successful
+request, supplies the observed age; the UI labels an age over 24 hours stale.
+Earlier Grid API imports may have inferred intervals across null gaps, so
+coverage of those stored records is not verification of upstream completeness.
+A collector/backfill configuration indicator describes settings, not progress.

@@ -47,6 +47,12 @@ impl Config {
             flow_days: bounded(FLOW_DAYS, flows, 30, 90)?,
         })
     }
+    pub fn days(self) -> i64 {
+        self.days
+    }
+    pub fn flow_days(self) -> i64 {
+        self.flow_days
+    }
     pub fn enabled(self) -> bool {
         self.days > 0
     }
