@@ -8,6 +8,7 @@ mod catalog;
 mod changes;
 mod choice;
 mod collect;
+mod coverage;
 mod elma;
 mod entsoe;
 mod epias;
@@ -138,11 +139,11 @@ pub async fn router(
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
     let power = Arc::new(power::Power::new(fetch, post, store.clone(), keys.entsoe));
+    let recent = std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0");
     if !offline {
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);
         tokio::spawn(collector.clone().collect());
-        let recent = std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0");
         if recent || durable && history.enabled() {
             let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (fetch, post) = grid::background(raw_fetch, raw_post, pace, deferred.clone());
@@ -161,6 +162,18 @@ pub async fn router(
     }
     Ok(europe::router(collector.clone())
         .merge(explorer::router(store.clone()))
+        .merge(coverage::router(
+            store.clone(),
+            collector.keys,
+            coverage::CoverageCollection {
+                offline,
+                durable,
+                recent_power: !offline && recent,
+                history: !offline && durable && history.enabled(),
+                history_days: history.days(),
+                flow_days: history.flow_days(),
+            },
+        ))
         .merge(history::router(store))
         .merge(sweden::router(collector.clone()))
         .merge(changes::router(collector, closing))
@@ -236,6 +249,7 @@ mod tests {
             "/api/v1/live/mix?zone=SE4",
             "/api/v1/live/trend?zone=SE4",
             "/api/v1/live/usual?zone=SE4",
+            "/api/v1/live/coverage",
         ] {
             let request = axum::http::Request::get(uri)
                 .header("host", "localhost")

@@ -1,5 +1,5 @@
 //! The deterministic OpenAPI contract generated from the HTTP handlers.
-use super::{changes, europe, explorer, history, mix, power, sweden, trend, usual};
+use super::{changes, coverage, europe, explorer, history, mix, power, sweden, trend, usual};
 
 // Schema generation is a developer/test facility, not a network route. It needs
 // neither a running server nor a database, credentials, or provider requests.
@@ -50,6 +50,7 @@ fn specification() -> OpenApi {
         trend::openapi(),
         explorer::openapi(),
         history::openapi(),
+        coverage::openapi(),
     ] {
         // Merge silently keeps the first schema name; reject accidental aliases.
         if let (Some(existing), Some(incoming)) = (&spec.components, &module.components) {

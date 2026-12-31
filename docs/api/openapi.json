@@ -79,6 +79,54 @@
         }
       }
     },
+    "/api/v1/live/coverage": {
+      "get": {
+        "tags": [],
+        "summary": "Audit stored data coverage",
+        "description": "Seven days of indexed SQLite interval coverage, including individual source\nand type availability and directional capacity. No request contacts a\nprovider or changes the database; no stored value is returned.",
+        "operationId": "getDataCoverage",
+        "responses": {
+          "200": {
+            "description": "Stored interval coverage audit",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DataCoverage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/data": {
       "get": {
         "tags": [],
@@ -1045,6 +1093,287 @@
           "sweden"
         ]
       },
+      "CoverageBorder": {
+        "type": "object",
+        "description": "Coverage for one catalog connection; physical flow is signed net flow,\nnot two independently measured directions. Capacity is directional.",
+        "required": [
+          "a",
+          "b",
+          "flow",
+          "forward_capacity",
+          "reverse_capacity"
+        ],
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "Positive physical flow leaves this zone."
+          },
+          "b": {
+            "type": "string",
+            "description": "Positive physical flow enters this zone."
+          },
+          "flow": {
+            "$ref": "#/components/schemas/CoverageProfile",
+            "description": "Signed physical flow (one series per provider)."
+          },
+          "forward_capacity": {
+            "$ref": "#/components/schemas/CoverageProfile",
+            "description": "Capacity from a to b, grouped by the published measure, not mixed."
+          },
+          "reverse_capacity": {
+            "$ref": "#/components/schemas/CoverageProfile",
+            "description": "Capacity from b to a, grouped by the published measure, not mixed."
+          }
+        }
+      },
+      "CoverageCollection": {
+        "type": "object",
+        "description": "Whether background collection is enabled, not whether it has covered its target.",
+        "required": [
+          "offline",
+          "durable",
+          "recent_power",
+          "history",
+          "history_days",
+          "flow_days"
+        ],
+        "properties": {
+          "durable": {
+            "type": "boolean",
+            "description": "This run has a durable rights-cleared SQLite cache."
+          },
+          "flow_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Configured number of physical-flow days to backfill (when active)."
+          },
+          "history": {
+            "type": "boolean",
+            "description": "Automatic historical backfill enabled in this run."
+          },
+          "history_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Configured number of historical days to backfill (when active)."
+          },
+          "offline": {
+            "type": "boolean",
+            "description": "Offline mode prevents all upstream requests."
+          },
+          "recent_power": {
+            "type": "boolean",
+            "description": "Unattended recent power collection enabled in this run."
+          }
+        }
+      },
+      "CoverageDay": {
+        "type": "object",
+        "description": "The actual interval durations in one day of the selected seven-day window.",
+        "required": [
+          "covered_seconds",
+          "estimated_seconds",
+          "first",
+          "last"
+        ],
+        "properties": {
+          "covered_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds covered by stored intervals, including estimated and zero."
+          },
+          "estimated_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Subset of covered seconds where the publisher marked the value estimated."
+          },
+          "first": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Earliest covered instant in this day, in Unix seconds, or null."
+          },
+          "last": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest covered exclusive end in this day, in Unix seconds, or null."
+          }
+        }
+      },
+      "CoverageMeasure": {
+        "type": "string",
+        "description": "Distinct measures; an index price or settled generation is never used as\na substitute for day-ahead price or the live generation series.",
+        "enum": [
+          "day_ahead_price",
+          "market_index_price",
+          "load",
+          "generation",
+          "storage_load",
+          "settled_generation",
+          "physical_flow",
+          "transfer_capacity"
+        ]
+      },
+      "CoverageProfile": {
+        "type": "object",
+        "description": "An expected measure with its possible, rights-cleared sources.\nAn empty source list means no supported reader for this area and measure.",
+        "required": [
+          "measure",
+          "sources"
+        ],
+        "properties": {
+          "measure": {
+            "$ref": "#/components/schemas/CoverageMeasure",
+            "description": "What is measured."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageSource"
+            },
+            "description": "Possible local readers, even if not configured or not yet observed."
+          }
+        }
+      },
+      "CoverageSeries": {
+        "type": "object",
+        "description": "A single persisted series. Earlier imported intervals may have inferred\nduration through source gaps, so this is not independently validated\nupstream completeness. Durations are not added across publishers,\ntypes or directions; the calendar window is the denominator of each row.",
+        "required": [
+          "variant",
+          "unit",
+          "days",
+          "min_interval_seconds",
+          "max_interval_seconds",
+          "latest_end",
+          "latest_written",
+          "latest_interval_seconds"
+        ],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageDay"
+            },
+            "description": "Exactly seven 24-hour buckets, oldest first; no observation means zero covered seconds.",
+            "maxItems": 7,
+            "minItems": 7
+          },
+          "latest_end": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "End of the latest completed stored interval, even before the window, in Unix seconds."
+          },
+          "latest_interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Length of the latest completed stored interval in seconds, even if too coarse for this window."
+          },
+          "latest_written": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the latest completed interval was written, in Unix seconds."
+          },
+          "max_interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Longest included delivery interval in this window, in seconds."
+          },
+          "min_interval_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Shortest included delivery interval in this window, in seconds."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Unit of this series."
+          },
+          "variant": {
+            "type": "string",
+            "description": "The stored type, or empty for a scalar measure."
+          }
+        }
+      },
+      "CoverageSource": {
+        "type": "object",
+        "description": "One provider and actual reported area. Separate providers and areas are\nnever pooled to make a source appear complete.",
+        "required": [
+          "source",
+          "area",
+          "configured",
+          "credit",
+          "note",
+          "series"
+        ],
+        "properties": {
+          "area": {
+            "type": "string",
+            "description": "Actual single area; an operator or partial area is not the whole bidding zone."
+          },
+          "configured": {
+            "type": "boolean",
+            "description": "Currently configured reader, not a guarantee of upstream availability."
+          },
+          "credit": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Source terms and attribution."
+          },
+          "note": {
+            "type": "string",
+            "description": "Scope and collection limitations."
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageSeries"
+            },
+            "description": "Known stored series, including those with no intervals in this window.\nEmpty means no known type, not zero output."
+          },
+          "source": {
+            "type": "string",
+            "description": "Provider ID from the rights register."
+          }
+        }
+      },
+      "CoverageZone": {
+        "type": "object",
+        "description": "Coverage by zone, without mixing settlement, estimates or market indices.",
+        "required": [
+          "zone",
+          "profiles"
+        ],
+        "properties": {
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageProfile"
+            },
+            "description": "Price, load, generation, storage and other separately reported measures."
+          },
+          "zone": {
+            "type": "string",
+            "description": "Canonical catalog bidding-zone ID."
+          }
+        }
+      },
       "Credit": {
         "type": "object",
         "description": "A source that values are to be credited to, as its published terms require.\nReviewed as safe to publish, and never taken from what a source answers.",
@@ -1100,6 +1429,53 @@
             "type": "integer",
             "format": "int64",
             "description": "Beginning of the last row, in Unix seconds."
+          }
+        }
+      },
+      "DataCoverage": {
+        "type": "object",
+        "description": "Stored coverage over seven consecutive 24-hour blocks ending at the last\ncompleted UTC hour. This audit never starts an upstream request.",
+        "required": [
+          "from",
+          "to",
+          "generated_at",
+          "collection",
+          "zones",
+          "borders"
+        ],
+        "properties": {
+          "borders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageBorder"
+            },
+            "description": "All catalog connections, even if no stored flow is available."
+          },
+          "collection": {
+            "$ref": "#/components/schemas/CoverageCollection",
+            "description": "Collector configuration only; actual results below are measured from SQLite."
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Inclusive start in Unix seconds."
+          },
+          "generated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this audit ran, in Unix seconds."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Exclusive end in Unix seconds at the last completed UTC hour."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoverageZone"
+            },
+            "description": "All current catalog zones, even if no reader or series is available."
           }
         }
       },
