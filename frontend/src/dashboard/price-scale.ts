@@ -41,8 +41,7 @@ function stepped(limits: number[], colors: string[], noPrice: string): PriceScal
 /** How full a connection is: the arrow takes its colour from this. */
 export const loadLevel = (share: number|undefined): 'normal'|'warn'|'full' =>
   share === undefined || share < 70 ? 'normal' : share < 90 ? 'warn' : 'full';
-/** SE_1 to SE1, DE_LU to DE, IT_NORD to IT N. */
-export const shortZone = (id: string) => id.replace(/^(SE|NO|DK)_/, '$1').replace('DE_LU', 'DE').replace('IE_SEM', 'IE').replace('IT_', 'IT ');
+export { shortZone } from './zone-display.ts';
 /** The synchronous area a zone's frequency comes from. */
 export const gridArea = (zone: string) =>
   // Grids of their own, whose frequency is not read.

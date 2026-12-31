@@ -277,6 +277,7 @@ try {
   await open('/?zone=DE_LU');
   await until(`document.querySelector('.zone-panel .now')?.textContent.startsWith('101') && document.querySelector('.zone-panel svg')!==null`);
   assert.ok(requests.includes('/api/v1/live/europe?zone=DE_LU'));
+  assert.equal(await text('.zone-panel h2'), 'Germany and Luxembourg');
   assert.match(await text('.zone-panel .connections'), /from DK1\s*1,500\s*60 %/);
 
   const dailyWarning = `document.querySelector('[aria-label="Energy balance"]')?.textContent.includes('Reported production may be too low')`;
@@ -294,7 +295,10 @@ try {
   const swedishChoices = [['SE_1', 'Sweden SE1'], ['SE_2', 'Sweden SE2'], ['SE3', 'Sweden SE3'], ['SE4', 'Sweden SE4']];
   const choices = selector => evaluate(`Array.from(document.querySelector(${JSON.stringify(selector)}).options, o => [o.value, o.textContent])`);
   await until(`document.querySelector('.inspector select')?.options.length===53`);
-  const rawZones = (await evaluate(`fetch('/api/v1/zones').then(r=>r.json())`)).map(z => [z.id, z.label]);
+  const allZones = await evaluate(`fetch('/api/v1/zones').then(r=>r.json())`);
+  const authoredZones = JSON.parse(await readFile(new URL('../src/dashboard/zone-catalog.json', import.meta.url), 'utf8'));
+  assert.deepEqual(allZones, authoredZones.map(({ id, label, longitude, latitude }) => ({ id, label, longitude, latitude })));
+  const rawZones = allZones.map(z => [z.id, z.label]);
   const expectedChoices = [...swedishChoices, ...rawZones.filter(([id]) => !swedishChoices.some(([se]) => se === id))];
   assert.deepEqual(await choices('.inspector select'), expectedChoices);
   await until(dailyWarning);
@@ -323,8 +327,9 @@ try {
   await screen(1440, 900); await theme('dark');
   await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
+  await until(`document.querySelector('.inspector h2')?.textContent==='Sweden SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
   assert.equal(await query('zone'), 'SE2');
+  assert.match(await text('.live-charts h2'), /Sweden SE2 consumption/);
   await until(`document.querySelector('.area-flows tbody tr')?.textContent.includes('SE2 – SE3')`);
   assert.match(await text('.area-flows'), /5,000.*SE2 → SE3.*Svenska kraftnät.*80 %/s);
   assert.match(await text('.inspector .net'), /Net export.*3,000 MW/s);

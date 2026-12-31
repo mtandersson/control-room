@@ -37,7 +37,7 @@ for expected in Cargo.toml Cargo.lock LICENSE scripts/third-party-notices.sh \
   third-party/pmtiles-LICENSE third-party/murmurhash-js-LICENSE \
   third-party/crc-catalog-LICENSE frontend/package.json frontend/package-lock.json \
   frontend/index.html frontend/tsconfig.json frontend/vite.config.ts \
-  frontend/src/dashboard/assets/zones.geojson src/main.rs; do
+  frontend/src/dashboard/assets/zones.geojson frontend/src/dashboard/zone-catalog.json src/main.rs; do
   grep -Fxq "context/$expected" "$work/paths" || { echo "Missing required context input: $expected" >&2; exit 1; }
 done
 for sentinel in "${sentinels[@]}"; do

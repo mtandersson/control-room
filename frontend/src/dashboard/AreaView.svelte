@@ -16,7 +16,7 @@
 </script>
 
 <aside id="zone-details" class="panel inspector" aria-label="Selected zone details">
-  <div class="section-header"><h2>{data.zone}</h2>
+  <div class="section-header"><h2>{data.zoneLabel}</h2>
     <select aria-label="Select bidding zone" value={data.zoneId} onchange={e => onSelect(e.currentTarget.value)}>
       {#each zoneChoices(data.anchors) as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
     </select>
@@ -52,7 +52,7 @@
 <section class="panel"><ProductionBars production={data.production} usual={data.usual} error={data.productionError}/></section>
 {#if data.snapshot && data.swedish}
   <div class="live-charts">
-    <section class="panel"><h2>{data.zone} consumption since yesterday · MW</h2>
+    <section class="panel"><h2>{data.zoneLabel} consumption since yesterday · MW</h2>
       {#if data.swedish.load.points.length}<PriceChart readings={readings(data.swedish.load, 'MW')} from={data.swedish.load.points[0].start} to={data.swedish.load.points.at(-1)!.end} reference={new Date(data.now).toISOString()} referenceLabel="Now" ink={theme}/>
         <PriceTable name="Consumption" unit="MW" readings={readings(data.swedish.load, 'MW')} from={data.swedish.load.points[0].start} to={data.swedish.load.points.at(-1)!.end} {provider}/>{:else}<p class="notice">No consumption values.</p>{/if}
     </section>

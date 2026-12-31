@@ -24,6 +24,7 @@ FROM rust:1.100-bookworm AS backend
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY frontend/src/dashboard/zone-catalog.json frontend/src/dashboard/zone-catalog.json
 COPY --from=frontend /app/frontend/dist frontend/dist/
 COPY third-party/ third-party/
 COPY scripts/third-party-notices.sh scripts/
