@@ -67,7 +67,7 @@
     <h2>Fullest Nordic connections <span>MW · share</span></h2>
     <ul>{#each full as b (b.id)}
       <li class="link"><span>{shortZone(b.flow.value! > 0 ? b.a : b.b)} → {shortZone(b.flow.value! > 0 ? b.b : b.a)}</span><strong>{formatValue(Math.round(Math.abs(b.flow.value!)))}</strong>
-        <span class="track"><i class={loadLevel(b.capacity!.share)} style:width={`${Math.min(100, b.capacity!.share)}%`}></i></span>
+        <span class="track"><i class={loadLevel(b.capacity!.share)} style:width={`${Math.min(100, b.capacity!.share!)}%`}></i></span>
         <b class={loadLevel(b.capacity!.share)}>{b.capacity!.share} %</b></li>
     {:else}<li>No capacity known yet.</li>{/each}</ul>
     {#if measured}<p class={{ old: isOld(measured, clock) }}>Measured {hour(measured)} or later</p>{/if}

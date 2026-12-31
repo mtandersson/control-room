@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { formatInstant, formatValue } from './model';
-  import { ENTSOE, capacityName, maximumAlongFlow, outdatedCapacity, shareOfMaximum } from './europe-model';
+  import { ENTSOE, capacityName, isTradeLimit, maximumAlongFlow, outdatedCapacity, shareOfMaximum } from './europe-model';
   import type { EuropeBorder } from './europe-model';
   import { provider } from './live-text';
   import { shortZone } from './price-scale';
@@ -17,7 +17,7 @@
       <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw >= 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)} · {provider(b.flow.source ?? ENTSOE)}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
       <td>{b.price_spread == null ? '—' : signed.format(b.price_spread)}</td>
       <td>{b.price_spread == null || !b.flow ? '—' : signed.format(b.price_spread * Math.abs(b.flow.mw))}</td>
-      <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{/if}</td>
+      <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{:else if maximumAlongFlow(b) != null && isTradeLimit(b)}<small>limits trade, not the flow</small>{/if}</td>
       <td>{#if b.capacity_kind}{mw(b.capacity_now?.a_to_b)} / {mw(b.capacity_now?.b_to_a)}<small>{capacityName[b.capacity_kind]}{outdatedCapacity(b, generatedAt) ? ` · latest, for ${formatInstant(outdatedCapacity(b, generatedAt)!)}` : ''}</small>{:else}—<small>No capacity series</small>{/if}</td></tr>
   {/each}{@render children?.()}</tbody></table></div>
 

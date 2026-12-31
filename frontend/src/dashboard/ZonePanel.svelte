@@ -21,8 +21,8 @@
   <h3>{data.when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
   <ul class="connections">{#each data.zoneFlows as b (b.id)}
     <li><span>{b.flow.value === 0 ? 'with' : sendsFrom(b) === data.zoneId ? 'to' : 'from'} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong></span><strong class="mw">{rounded(Math.abs(b.flow.value!))}</strong>
-      <span class="track">{#if b.capacity}<i class={loadLevel(b.capacity.share)} style:width={`${Math.min(100, b.capacity.share)}%`}></i>{/if}</span>
-      <span class={['share', loadLevel(b.capacity?.share)]}>{b.capacity ? `${b.capacity.share} %` : '–'}</span></li>
+      <span class="track">{#if b.capacity?.share !== undefined}<i class={loadLevel(b.capacity.share)} style:width={`${Math.min(100, b.capacity.share)}%`}></i>{/if}</span>
+      <span class={['share', loadLevel(b.capacity?.share)]} title={b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{b.capacity?.share === undefined ? '–' : `${b.capacity.share} %`}</span></li>
   {:else}<li>No measured connections.</li>{/each}</ul>
   <NetLine {data}/>
   {#if data.when === null}

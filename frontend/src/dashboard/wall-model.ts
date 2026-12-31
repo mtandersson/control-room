@@ -15,11 +15,11 @@ export const isOld = (at: string, now: number, hours = 3) => now - Date.parse(at
 
 const NORDIC = /^(SE|NO|DK|FI)/;
 /** The Nordic connections closest to their capacity, fullest first. Those
- * without a known capacity are left out rather than guessed. */
+ * without a known share are left out rather than guessed. */
 export function fullestConnections(map: MapSnapshot, count: number): Border[] {
   return map.borders
-    .filter(b => b.flow.value && b.capacity && (NORDIC.test(b.a) || NORDIC.test(b.b)))
-    .sort((x, y) => y.capacity!.share - x.capacity!.share || Math.abs(y.flow.value!) - Math.abs(x.flow.value!))
+    .filter(b => b.flow.value && b.capacity?.share !== undefined && (NORDIC.test(b.a) || NORDIC.test(b.b)))
+    .sort((x, y) => y.capacity!.share! - x.capacity!.share! || Math.abs(y.flow.value!) - Math.abs(x.flow.value!))
     .slice(0, count);
 }
 

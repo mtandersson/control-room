@@ -17,7 +17,10 @@ contacting any source: only what the database already holds is shown, and nothin
 The first page is the map alone, in the system's light or dark theme (the sun or moon button in the header switches it, and the browser remembers it): day-ahead
 price as colour, and measured flows as arrows with the figure in MW. An arrow
 turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
-the time of the flow. The widest view shows flows from 1,500 MW
+the time of the flow. A day-ahead NTC or offered capacity on an
+alternating-current border only limits trade: power sold between other countries
+passes there too, so the flow can be several times as large. Such a border has no
+share and no colour, and the limit is shown when the arrow is selected. The widest view shows flows from 1,500 MW
 and flows from 900 MW at 90 % load or higher. Zooming in lowers the threshold
 to 700 MW, then 250 MW. Both intermediate views also show flows above 50 MW
 at 70 % load or higher. Zoom further or choose "All flows" to see every link.

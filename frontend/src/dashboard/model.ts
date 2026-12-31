@@ -2,7 +2,8 @@ import { shortZone } from './price-scale.ts';
 
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
 export type Zone = { id: string; label: string; longitude: number; latitude: number; price?: Reading };
-export type Capacity = { mw: number; kind: 'nordic'|'core'|'ntc'|'offered'; share: number };
+/** `share` is the flow in percent of it, where the two can be compared. */
+export type Capacity = { mw: number; kind: 'nordic'|'core'|'ntc'|'offered'; share?: number };
 export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity };
 export type MapSnapshot = {zones:Zone[];borders:Border[]};
 export const QUARTER = 15 * 60 * 1000;

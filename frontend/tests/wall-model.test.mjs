@@ -15,7 +15,7 @@ test('ordinary windows keep their size and large ones grow', () => {
 test('fullest connections are Nordic, known and moving', () => {
   const border = (a, b, value, share) => ({ id: `${a}-${b}`, a, b, flow: { value }, capacity: share === undefined ? undefined : { mw: 1, kind: 'ntc', share } });
   const map = { zones: [], borders: [border('SE3', 'SE4', 900, 40), border('LT', 'SE4', -700, 100), border('DE_LU', 'FR', 5000, 120),
-    border('SE_1', 'FI', 100), border('NO_1', 'SE3', 0, 0), border('DK_1', 'GB', 1200, 100)] };
+    border('SE_1', 'FI', 100), { ...border('FI', 'EE', 900), capacity: { mw: 1, kind: 'ntc' } }, border('NO_1', 'SE3', 0, 0), border('DK_1', 'GB', 1200, 100)] };
   assert.deepEqual(fullestConnections(map, 2).map(b => b.id), ['DK_1-GB', 'LT-SE4']);
   assert.deepEqual(fullestConnections(map, 9).map(b => b.id), ['DK_1-GB', 'LT-SE4', 'SE3-SE4']);
 });
