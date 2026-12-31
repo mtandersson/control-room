@@ -1,6 +1,13 @@
 import type { CapacityKind, ZoneAnchor } from '../api/generated/types.gen';
 import { shortZone } from './price-scale.ts';
 
+// Keep Swedish bidding zones together in selectors without reordering the map's
+// anchor array (also used to choose a representative zone for whole-country mix).
+export function zoneChoices(anchors: readonly ZoneAnchor[]): ZoneAnchor[] {
+  const sweden = ['SE_1', 'SE_2', 'SE3', 'SE4'];
+  return [...sweden.flatMap(id => anchors.filter(a => a.id === id)), ...anchors.filter(a => !sweden.includes(a.id))];
+}
+
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
 export type Zone = ZoneAnchor & { price?: Reading };
 /** `share` is the flow in percent of it, where the two can be compared. */

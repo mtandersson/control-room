@@ -65,6 +65,18 @@ async fn every_zone_on_the_map_has_a_name_and_a_place() {
     let ids: BTreeSet<_> = zones.iter().map(|z| z["id"].as_str().unwrap()).collect();
     assert_eq!(ids, expected);
     assert_eq!(ids.len(), zones.len(), "no duplicate zone IDs");
+    // Swedish selector labels are consistent without changing their canonical
+    // map IDs or the first anchor used as a whole-country representative.
+    assert_eq!(zones[0]["id"], "SE3");
+    for (id, label) in [
+        ("SE_1", "Sweden SE1"),
+        ("SE_2", "Sweden SE2"),
+        ("SE3", "Sweden SE3"),
+        ("SE4", "Sweden SE4"),
+    ] {
+        let zone = zones.iter().find(|zone| zone["id"] == id).unwrap();
+        assert_eq!(zone["label"], label);
+    }
     for zone in zones {
         assert!(!zone["label"].as_str().unwrap().is_empty());
         assert!(zone["longitude"].as_f64().unwrap().abs() <= 180.0);
