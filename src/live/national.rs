@@ -6,10 +6,10 @@
 //! - Türkiye: the lira price of the exchange EPİAŞ, needs an account (`epias`)
 //!
 //! Each is converted with a central bank rate.
+use super::catalog::PRICE;
 use super::epias;
-use super::europe::PRICE;
 use super::gb::{self, Point};
-use super::service::{Fetch, Post, url};
+use super::net::{Fetch, Post, url};
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::{
     Europe::{Chisinau, Istanbul, Kyiv},
@@ -321,7 +321,7 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::service::iso;
+    use crate::live::net::iso;
 
     pub(super) fn row(interval: i64, price: &str, traded: &str, day: &str) -> String {
         format!(

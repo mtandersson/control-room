@@ -2,7 +2,7 @@
 //! day-ahead prices (A44), physical flows (A11), day-ahead NTC (A61) and the
 //! capacity offered to the day-ahead auction (A31).
 //! The security token travels in a header, never in the URL.
-use super::service::{Fetch, url};
+use super::net::{Fetch, url};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::BTreeMap;

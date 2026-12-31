@@ -5,11 +5,12 @@
 //! Series are read one at a time, paced to the APIs' limits, so
 //! the view fills progressively. Collection runs for as long as the server does.
 //! Everything read is kept in the database; the last days of it also in memory.
+use super::catalog::{CATALOG, Catalog, Kind, PRICE};
 use super::entsoe;
 use super::gb;
 use super::grid::{self, Pace};
 use super::national::{self, National};
-use super::service::{Fetch, Post, allowed_in, loopback_host};
+use super::net::{Fetch, Post, allowed_in, loopback_host};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
@@ -24,10 +25,7 @@ use axum::{
 use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Brussels;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, LazyLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
 /// A series read from ENTSO-E takes at most two requests, so this stays under
@@ -46,130 +44,7 @@ const RETRY: Duration = Duration::minutes(5);
 const AUCTION: Duration = Duration::minutes(10);
 /// Minutes after midnight between which that is done.
 const AUCTION_MINUTES: (i64, i64) = (12 * 60 + 45, 15 * 60);
-pub(super) const PRICE: &str = "price.day_ahead.day_ahead_auction_price";
 const FLOW: &str = "exchange.physical_flow.physical_flow";
-
-#[derive(Deserialize)]
-struct Catalog {
-    zones: Vec<CatalogZone>,
-    borders: Vec<CatalogBorder>,
-}
-#[derive(Deserialize)]
-struct CatalogZone {
-    /// Map geometry id.
-    id: String,
-    /// Rebase Grid entity id.
-    entity: String,
-    /// ENTSO-E energy identification code.
-    eic: String,
-    price: bool,
-    /// The Grid API has no such series; read only with an ENTSO-E token.
-    #[serde(default)]
-    entsoe_only: bool,
-}
-/// Positive flow and `forward` capacity are `a` → `b`.
-#[derive(Deserialize)]
-struct CatalogBorder {
-    a: String,
-    b: String,
-    entity: String,
-    /// ENTSO-E area `b` reports its flows for here, where it is not the zone:
-    /// Austria's with Germany are filed under the country.
-    #[serde(default)]
-    flow_eic_b: Option<String>,
-    capacity: Option<CatalogCapacity>,
-}
-#[derive(Deserialize)]
-struct CatalogCapacity {
-    /// May differ from the flow entity: JAO publishes Germany as `DE`.
-    entity: String,
-    kind: Kind,
-    /// Publisher, where it is not the usual one for the kind.
-    #[serde(default)]
-    provider: Option<Litgrid>,
-}
-/// The Lithuanian grid operator publishes NTC that ENTSO-E does not have.
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Litgrid {
-    Litgrid,
-}
-impl CatalogCapacity {
-    fn provider(&self) -> &'static str {
-        match (self.provider, self.kind) {
-            (Some(Litgrid::Litgrid), _) => "litgrid",
-            (None, Kind::Ntc | Kind::Offered) => "entsoe",
-            (None, _) => "jao",
-        }
-    }
-}
-/// Which capacity measure a border has. They are not comparable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    /// JAO flow-based maximum bilateral exchange, Nordic region.
-    Nordic,
-    /// The same for the Core region.
-    Core,
-    /// ENTSO-E day-ahead net transfer capacity.
-    Ntc,
-    /// Capacity offered to the day-ahead auction, published on ENTSO-E only.
-    Offered,
-}
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Nordic => "nordic",
-            Kind::Core => "core",
-            Kind::Ntc => "ntc",
-            Kind::Offered => "offered",
-        }
-    }
-}
-
-/// Rebase Grid entity of a map zone. Swedish zones are also known by their
-/// market names, which differ from the map's ids for SE1 and SE2.
-pub(super) fn grid_entity(zone: &str) -> Option<String> {
-    CATALOG
-        .zones
-        .iter()
-        .find(|z| z.id == zone || z.entity.strip_prefix("SE-") == Some(zone))
-        .map(|z| z.entity.clone())
-}
-
-static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("europe_catalog.json")).expect("static catalog")
-});
-
-/// The id that the database knows a zone by, from any name a source uses.
-pub(super) fn zone_id(name: &str) -> Option<&'static str> {
-    // The virtual zones at the ends of the SouthWest Link are not on the map.
-    let own = match name {
-        "SE3SWL" => return Some("SE3SWL"),
-        "SE4SWL" => return Some("SE4SWL"),
-        "DE" => "DE_LU",
-        name => name,
-    };
-    let mut zones = CATALOG.zones.iter();
-    let named = |z: &&CatalogZone| {
-        let market = z.entity.rsplit_once('-').map(|(_, name)| name);
-        z.id == own || z.entity == own || market == Some(own)
-    };
-    zones.find(named).map(|z| z.id.as_str())
-}
-
-/// The border as stored, and the sign of a flow that is positive `a` → `b`.
-pub(super) fn border(a: &str, b: &str) -> Option<(Area, f64)> {
-    let (a, b) = (zone_id(a)?, zone_id(b)?);
-    CATALOG.borders.iter().find_map(|border| {
-        let area = || Area::Border(border.a.clone(), border.b.clone());
-        if border.a == a && border.b == b {
-            Some((area(), 1.0))
-        } else {
-            (border.a == b && border.b == a).then(|| (area(), -1.0))
-        }
-    })
-}
 
 /// Order is collection priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1411,7 +1286,7 @@ pub fn router(service: Arc<Europe>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::super::service::iso;
+    use super::super::net::iso;
     use super::*;
     use axum::{body::Body, http::Request};
     use serde_json::{Value as Json_, json};
@@ -1815,30 +1690,6 @@ mod tests {
             let back = entry.lookback(spec.group, Utc::now()).num_hours();
             assert_eq!(back, 24 * days, "{}", spec.id.entity);
         }
-    }
-
-    #[test]
-    fn a_zone_is_known_by_the_names_that_sources_use() {
-        for (name, id) in [
-            ("SE1", "SE_1"),
-            ("SE-SE1", "SE_1"),
-            ("SE_1", "SE_1"),
-            ("SE3", "SE3"),
-            ("DK1", "DK_1"),
-            ("DK2", "DK2"),
-            ("NO4", "NO_4"),
-            ("DE", "DE_LU"),
-            ("SEM", "IE_SEM"),
-            ("SE3SWL", "SE3SWL"),
-        ] {
-            assert_eq!(zone_id(name), Some(id));
-        }
-        assert_eq!(zone_id("XX"), None);
-        // Stored the way the map has it, whichever way the source counts.
-        let stored = Area::Border("FI".into(), "SE_1".into());
-        assert_eq!(border("SE1", "FI"), Some((stored.clone(), -1.0)));
-        assert_eq!(border("FI", "SE1"), Some((stored, 1.0)));
-        assert_eq!(border("SE1", "DE"), None);
     }
 
     /// ENTSO-E answers prices and flows for France only; anything else it has

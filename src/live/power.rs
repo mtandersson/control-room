@@ -1,10 +1,10 @@
 //! Electricity production per type and grid frequency, read from the Rebase
 //! Grid API when somebody asks and then reused. Production is read per map
 //! zone: what the zone publishes first, then all of it in one call.
-use super::europe::{grid_entity, zone_id};
+use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series, timed};
-use super::service::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
+use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area as Place, Fetched, Key, Measure, Store, Value};
