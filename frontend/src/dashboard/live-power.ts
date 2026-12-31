@@ -6,6 +6,7 @@ const NAMES: Record<string, string> = {
   nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_run_of_river_and_poundage: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
   wind_onshore: 'Wind', wind_offshore: 'Offshore wind', solar: 'Solar', fossil_gas: 'Gas', fossil_hard_coal: 'Hard coal',
   fossil_brown_coal_lignite: 'Lignite', fossil_oil: 'Oil', energy_storage: 'Batteries', biomass: 'Biomass', waste: 'Waste', geothermal: 'Geothermal', other: 'Other',
+  combined_heat_and_power: 'Heat and power', fossil_peat: 'Peat', waste_heat: 'Waste heat',
 };
 export const typeName = (type: string) => NAMES[type] ?? type.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 type Range = { low: number; normal: number; high: number };
@@ -28,6 +29,14 @@ function usualAt(hours: Usual['types'][number]['hours'], ms: number): Range|null
   const mid = (key: keyof Range) => a[key] + (b[key] - a[key]) * part;
   return { low: mid('low'), normal: mid('normal'), high: mid('high') };
 }
+/** Where production is from, by its name in the answer, and what to know of it. */
+const SOURCES: Record<string, { name: string; note?: string }> = {
+  'rebase-energinet': { name: 'Energinet via Rebase (preliminary)' },
+  elexon: { name: 'Elexon', note: 'Production and consumption are for the transmission grid. What small plants on the local grids deliver is in neither.' },
+  'rebase-ned': { name: 'NED and ENTSO-E via Rebase', note: 'NED counts small plants too, but is hours late. Newer figures are from ENTSO-E, which lacks most of them.' },
+  'rebase-epias': { name: 'EPİAŞ via Rebase' },
+};
+export const sourceOf = (production: Production|null) => SOURCES[production?.generation_source ?? ''] ?? { name: 'ENTSO-E via Rebase' };
 /** Every type once: the national figure, and from where it ends the sum of the
  * operators that report. `short` is when that begins, if it lacks someone. */
 export function generationOf(production: Production) {

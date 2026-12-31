@@ -52,12 +52,12 @@ const TYPES: [(&str, &str, &[Operator]); 3] = [
 #[ts(rename = "PartialSeries")]
 pub(super) struct Partial {
     #[serde(rename = "type")]
-    kind: &'static str,
+    pub(super) kind: String,
     /// What the others produced together, only for intervals that all have,
     /// from where the national figure ends.
-    points: Vec<Value>,
+    pub(super) points: Vec<Value>,
     /// Who is left out. Empty when the sum is all there is.
-    missing: Vec<&'static str>,
+    pub(super) missing: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -206,7 +206,7 @@ impl Parts {
                 missing.push("Luxembourg");
             }
             partial.push(Partial {
-                kind,
+                kind: kind.into(),
                 points,
                 missing,
             });
@@ -352,7 +352,7 @@ mod tests {
     }
     fn told(found: &[Partial]) -> Vec<(&str, f64, Vec<&str>)> {
         let told = found.iter();
-        told.map(|p| (p.kind, p.points[0].value, p.missing.clone()))
+        told.map(|p| (p.kind.as_str(), p.points[0].value, p.missing.clone()))
             .collect()
     }
     async fn read_with(fetch: Fetch, national: &[(&str, DateTime<Utc>)]) -> Vec<Partial> {

@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 38] = [
+static GRANTS: [ReviewedGrant; 44] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -174,6 +174,54 @@ static GRANTS: [ReviewedGrant; 38] = [
         BMRS_CREDIT,
         BMRS_TERMS,
         "https://bmrs.elexon.co.uk/generation-by-fuel-type",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "elexon",
+        "total-load",
+        BMRS_CREDIT,
+        BMRS_TERMS,
+        "https://bmrs.elexon.co.uk/demand-outturn",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-ned",
+        "generation",
+        "Source: Nationaal Energie Dashboard (ned.nl), via Rebase Grid API.",
+        "https://ned.nl/nl/algemene-voorwaarden",
+        "https://ned.nl/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-ned",
+        "total-load",
+        "Source: Nationaal Energie Dashboard (ned.nl), via Rebase Grid API.",
+        "https://ned.nl/nl/algemene-voorwaarden",
+        "https://ned.nl/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-epias",
+        "generation",
+        "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+        "https://seffaflik.epias.com.tr/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-epias",
+        "total-load",
+        "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+        "https://seffaflik.epias.com.tr/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-eirgrid",
+        "total-load",
+        "Supported by EirGrid Group Data. Via Rebase Grid API.",
+        "https://www.smartgriddashboard.com/all/open-data-license/",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     grant(
         "rebase-entsoe",

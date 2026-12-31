@@ -3,12 +3,13 @@
 //! zone: what the zone publishes first, then all of it in one call.
 use super::catalog::{grid_entity, zone_id};
 use super::gb;
-use super::grid::{self, API, Series, timed};
+use super::grid::{self, API, Series};
 use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
+use super::origins::{CONSUMPTION, Kind, Origin, Read, TypeSeries, origins};
 use super::parts::{self, Partial, Parts};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
-use crate::store::{Answer, Area as Place, Fetched, Key, Measure, Status, Store, Value};
+use crate::store::{Answer, Fetched, Key, Measure, Status, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -23,39 +24,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
-pub(super) const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
-const DANISH_GENERATION: &str = "production.realised_output.production_per_plant_class.";
-const DANISH_CLASSES: [&str; 5] = [
-    "offshore_wind",
-    "onshore_wind",
-    "plants_ge_100mw",
-    "plants_lt_100mw",
-    "solar",
-];
-
 /// How far back a zone's hours are read and shown.
 pub(super) fn generation_hours(zone: &str) -> i64 {
     match zone {
-        "AL" | "MK" => DAILY_HOURS,
+        "AL" | "MK" | "NL" => DAILY_HOURS,
         _ => GENERATION_HOURS,
     }
 }
-fn danish(zone: &str) -> bool {
-    matches!(zone, "DK_1" | "DK2")
-}
-
-const REALISED_LOAD: &str = "consumption.realised_load.";
-/// What the zone uses: its load, which leaves out what storage takes in, and
-/// that part. Name in the Grid API, name served here.
-const CONSUMPTION: [(&str, &str); 3] = [
-    ("total_load", "load"),
-    ("pumped_storage_pumping_load", "hydro_pumped_storage"),
-    (
-        "actual_consumption_per_type.energy_storage",
-        "energy_storage",
-    ),
-];
-const SETTLED: &str = "production.settlement.settlement_net_production.";
 const FREQUENCY: &str = "frequency.measurement.synchronous_area_frequency";
 /// Minimum spacing between reads, per zone and for frequency.
 const PRODUCTION_TTL: Duration = Duration::minutes(15);
@@ -66,7 +41,8 @@ const PRODUCTION_RETRY: Duration = Duration::minutes(5);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 pub(super) const GENERATION_HOURS: i64 = 30;
 /// Albania and North Macedonia report a whole day at a time, during the next
-/// morning. Just before that, their newest values are a day and a half old.
+/// morning. Just before that, their newest values are a day and a half old. The
+/// Netherlands' own source is about as late.
 const DAILY_HOURS: i64 = 60;
 // Serve the oldest selectable hour from storage without extending upstream reads.
 const TIMELINE_HOURS: i64 = 7 * 24 + 1;
@@ -89,13 +65,6 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, provider, series)
 }
 
-#[derive(Clone, Serialize, TS)]
-struct TypeSeries {
-    #[serde(rename = "type")]
-    kind: String,
-    /// Average power in MW.
-    points: Vec<Value>,
-}
 /// Energy of one complete market day.
 #[derive(Clone, Serialize, TS)]
 #[ts(rename = "ProductionDay")]
@@ -127,68 +96,65 @@ impl<T> Default for Dataset<T> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Generation,
-    Consumption,
-    Settled,
-}
-impl Kind {
-    fn job(self, zone: &str) -> String {
-        let name = match self {
-            Self::Generation if danish(zone) => "generation-energinet",
-            Self::Generation => "generation",
-            Self::Consumption => "consumption",
-            Self::Settled => "settled",
-        };
-        format!("production/{name}/{zone}")
-    }
-    /// In the order they are served.
-    fn measures(self) -> &'static [Measure] {
-        match self {
-            Self::Generation => &[Measure::Generation],
-            Self::Consumption => &[Measure::StorageLoad, Measure::Load],
-            Self::Settled => &[Measure::SettledGeneration],
-        }
-    }
-    /// The provider's name in the Grid API and the rights it takes.
-    fn rights(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Generation => ("rebase-entsoe", "generation"),
-            Self::Consumption => ("rebase-entsoe", "total-load"),
-            Self::Settled => ("rebase-esett", "settled-production"),
-        }
+/// In the order they are served.
+fn measures(kind: Kind) -> &'static [Measure] {
+    match kind {
+        Kind::Generation => &[Measure::Generation],
+        Kind::Consumption => &[Measure::StorageLoad, Measure::Load],
+        Kind::Settled => &[Measure::SettledGeneration],
     }
 }
 
-// These are five simultaneous meter readings, not intermittent fuel types.
-// Never let missing classes or a gap between samples count as generation.
-fn complete_danish_intervals(mut read: Read) -> Option<Read> {
-    let mut counts = BTreeMap::new();
-    for class in DANISH_CLASSES {
-        let series = read.series.iter().find(|s| s.kind == class)?;
-        for p in &series.points {
-            if p.end - p.start == Duration::minutes(5) {
-                *counts.entry(p.start).or_insert(0usize) += 1;
+/// What a zone's origins of one kind come to.
+#[derive(Default)]
+struct Part {
+    /// The zone's own source.
+    source: &'static str,
+    read: Option<Fetched>,
+    data: Vec<TypeSeries>,
+    partial: Vec<Partial>,
+}
+impl Part {
+    /// Adds the next origin and tells whether anything of it is used.
+    fn add(&mut self, origin: &Origin, found: Dataset<TypeSeries>) -> bool {
+        // One that follows stands for the state only when it is all there is.
+        if !origin.follows && self.source.is_empty() {
+            self.source = origin.source;
+            self.read = found.read;
+        } else if self.data.is_empty() && !found.data.is_empty() {
+            self.read = found.read;
+        }
+        let failed = found.read.filter(|read| read.failed);
+        let mut used = false;
+        for mut series in found.data {
+            let who = origin.without(&series.kind);
+            if origin.follows {
+                let own = self.data.iter().find(|s| s.kind == series.kind);
+                if let Some(end) = own.and_then(|s| s.points.last()).map(|p| p.end) {
+                    series.points.retain(|p| p.start >= end);
+                } else if origin.kind == Kind::Generation && !self.data.is_empty() {
+                    // The zone's own source has all of it, so it is in another type.
+                    continue;
+                }
+            }
+            if series.points.is_empty() {
+                continue;
+            }
+            used = true;
+            match who {
+                None if !origin.follows => self.data.push(series),
+                who => self.partial.push(Partial {
+                    kind: series.kind,
+                    points: series.points,
+                    missing: who.into_iter().collect(),
+                }),
             }
         }
-    }
-    for series in &mut read.series {
-        series
-            .points
-            .retain(|p| counts.get(&p.start) == Some(&DANISH_CLASSES.len()));
-        if series.points.is_empty() {
-            return None;
+        if used && failed.is_some() {
+            self.read = failed;
         }
+        used
     }
-    Some(read)
-}
-
-/// One many-series read: what answered, and the types that could not be read.
-#[derive(Default)]
-struct Read {
-    series: Vec<TypeSeries>,
-    failed: Vec<String>,
 }
 
 /// Sums to market days. A day with any interval missing is left out.
@@ -213,7 +179,7 @@ fn days(kind: &str, points: &[Value]) -> Vec<Day> {
         .collect()
 }
 
-/// Generation, consumption and settlement series that the zone has.
+/// Name and provider of every series that the zone has.
 pub(super) async fn listing(fetch: &Fetch, entity: &str) -> Option<Vec<(String, String)>> {
     #[derive(Deserialize)]
     struct Listing {
@@ -227,26 +193,8 @@ pub(super) async fn listing(fetch: &Fetch, entity: &str) -> Option<Vec<(String, 
     }
     let body = fetch(url(&format!("{API}/entities/{entity}/timeseries"), &[])).await?;
     let listing: Listing = serde_json::from_slice(&body).ok()?;
-    (listing.id == entity).then(|| {
-        listing
-            .timeseries
-            .into_iter()
-            .filter(|i| {
-                (i.provider == "entsoe"
-                    && (i.name.starts_with(GENERATION)
-                        || i.name
-                            .strip_prefix(REALISED_LOAD)
-                            .is_some_and(|name| CONSUMPTION.iter().any(|(grid, _)| *grid == name))))
-                    || (matches!(entity, "DK-DK1" | "DK-DK2")
-                        && i.provider == "energinet"
-                        && i.name
-                            .strip_prefix(DANISH_GENERATION)
-                            .is_some_and(|class| DANISH_CLASSES.contains(&class)))
-                    || (i.provider == "esett" && i.name.starts_with(SETTLED))
-            })
-            .map(|i| (i.name, i.provider))
-            .collect()
-    })
+    let names = listing.timeseries.into_iter();
+    (listing.id == entity).then(|| names.map(|i| (i.name, i.provider)).collect())
 }
 
 pub(super) struct Power {
@@ -278,8 +226,7 @@ impl Power {
     async fn many(
         &self,
         entity: &str,
-        prefix: &str,
-        provider: &str,
+        origin: &Origin,
         names: &[(String, String)],
         from: DateTime<Utc>,
         to: DateTime<Utc>,
@@ -291,12 +238,13 @@ impl Power {
         }
         let wanted: Vec<&str> = names
             .iter()
-            .filter(|(name, p)| p == provider && name.starts_with(prefix))
+            .filter(|(name, provider)| origin.kind_of(name, provider).is_some())
             .map(|(name, _)| name.as_str())
             .collect();
         if wanted.is_empty() {
             return Some(Read::default());
         }
+        let provider = origin.provider;
         let mut query = serde_json::json!({
             "start": iso(from),
             "end": iso(to),
@@ -321,7 +269,7 @@ impl Power {
                 {
                     return None;
                 }
-                let kind = series.name.strip_prefix(prefix)?.to_owned();
+                let kind = origin.kind_of(&series.name, provider)?.to_owned();
                 if series.failed() {
                     failed.push(kind);
                     continue;
@@ -330,7 +278,10 @@ impl Power {
                 if series.is_empty() {
                     continue;
                 }
-                found.entry(kind).or_default().extend(series.values("MW")?);
+                found
+                    .entry(kind)
+                    .or_default()
+                    .extend(origin.values(&series)?);
             }
             match page.next {
                 Some(next) => query["cursor"] = next.into(),
@@ -342,14 +293,7 @@ impl Power {
                     return Some(Read {
                         series: found
                             .into_iter()
-                            .map(|(kind, points)| TypeSeries {
-                                kind,
-                                points: if prefix == DANISH_GENERATION {
-                                    points
-                                } else {
-                                    timed(points)
-                                },
-                            })
+                            .map(|(kind, points)| TypeSeries { kind, points })
                             .collect(),
                         failed,
                     });
@@ -362,96 +306,81 @@ impl Power {
     /// Reads the datasets of the zone that are due and stores the answers.
     async fn refresh(&self, entity: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
         let zone = zone_id(entity).unwrap_or(entity);
-        let mut due = Vec::new();
-        for kind in [Kind::Generation, Kind::Consumption, Kind::Settled] {
-            let read = self.store.fetched(&kind.job(zone)).await?;
-            let provider = if matches!(kind, Kind::Generation) && danish(zone) {
-                "rebase-energinet"
-            } else {
-                kind.rights().0
-            };
-            if allowed(provider, kind.rights().1).is_some()
-                && Fetched::due(read, now, PRODUCTION_TTL, PRODUCTION_RETRY)
+        let from = now - Duration::hours(generation_hours(zone));
+        let today = now.with_timezone(&Stockholm).date_naive();
+        let mut listed = BTreeMap::new();
+        for origin in origins(zone) {
+            let read = self.store.fetched(&origin.job(zone)).await?;
+            if allowed(origin.source, origin.rights).is_none()
+                || !Fetched::due(read, now, PRODUCTION_TTL, PRODUCTION_RETRY)
             {
-                due.push(kind);
+                continue;
             }
-        }
-        let hours = now - Duration::hours(generation_hours(zone));
-        // GB's generation comes from Elexon, and eSett does not cover it.
-        if entity == "GB" {
-            if due.iter().any(|kind| matches!(kind, Kind::Generation)) {
-                let result = match allowed("elexon", "generation") {
-                    Some(_) => gb::generation(&self.fetch, hours, now).await,
-                    None => None,
-                };
-                let value = |(start, end, value)| Value::new(start, end, value);
-                let read = result.map(|kinds| Read {
-                    series: kinds
-                        .into_iter()
-                        .map(|(kind, points)| TypeSeries {
-                            kind,
-                            points: points.into_iter().map(value).collect(),
-                        })
-                        .collect(),
-                    failed: Vec::new(),
-                });
-                self.keep(Kind::Generation, zone, "elexon", read, now).await;
-            }
-            return Ok(());
-        }
-        if due.is_empty() {
-            return Ok(());
-        }
-        let names = listing(&self.fetch, entity).await;
-        for kind in due {
-            let (source, series) = match kind {
-                Kind::Generation if danish(zone) => ("rebase-energinet", "generation"),
-                _ => kind.rights(),
-            };
-            let today = now.with_timezone(&Stockholm).date_naive();
-            let (prefix, provider, from, to) = match kind {
-                Kind::Generation if danish(zone) => (DANISH_GENERATION, "energinet", hours, now),
-                Kind::Generation => (GENERATION, "entsoe", hours, now),
-                Kind::Consumption => (REALISED_LOAD, "entsoe", hours, now),
+            let (from, to) = match origin.kind {
                 Kind::Settled => (
-                    SETTLED,
-                    "esett",
                     midnight(today - Duration::days(SETTLED_DAYS)),
                     midnight(today),
                 ),
+                _ => (from, now),
             };
-            let result = match &names {
-                Some(names) if allowed(source, series).is_some() => {
-                    self.many(entity, prefix, provider, names, from, to).await
-                }
-                _ => None,
+            let read = match origin.provider {
+                "elexon" => self.british(origin.kind, from, to).await,
+                _ => self.listed(entity, origin, &mut listed, from, to).await,
             };
-            let result = if prefix == DANISH_GENERATION {
-                result.and_then(complete_danish_intervals)
-            } else {
-                result
-            };
-            self.keep(kind, zone, source, result, now).await;
+            self.keep(origin, zone, read, now).await;
         }
         Ok(())
     }
 
-    /// Stores a read. A type that failed keeps its earlier values.
-    async fn keep(
+    /// Every entity of an origin, each listed at most once.
+    async fn listed<'a>(
         &self,
-        kind: Kind,
-        zone: &str,
-        source: &'static str,
-        read: Option<Read>,
-        now: DateTime<Utc>,
-    ) {
-        let job = kind.job(zone);
+        entity: &'a str,
+        origin: &Origin,
+        listed: &mut BTreeMap<&'a str, Option<Vec<(String, String)>>>,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Option<Read> {
+        let mut parts = Vec::new();
+        for entity in origin.entities(entity) {
+            if !listed.contains_key(entity) {
+                listed.insert(entity, listing(&self.fetch, entity).await);
+            }
+            let names = listed.get(entity)?.as_ref()?;
+            parts.push(self.many(entity, origin, names, from, to).await?);
+        }
+        origin.shaped(parts)
+    }
+
+    async fn british(&self, kind: Kind, from: DateTime<Utc>, to: DateTime<Utc>) -> Option<Read> {
+        let kinds = match kind {
+            Kind::Generation => gb::generation(&self.fetch, from, to).await?,
+            _ => [(
+                "total_load".into(),
+                gb::demand(&self.fetch, from, to).await?,
+            )]
+            .into(),
+        };
+        let value = |(start, end, value)| Value::new(start, end, value);
+        let series = kinds.into_iter().map(|(kind, points)| TypeSeries {
+            kind,
+            points: points.into_iter().map(value).collect(),
+        });
+        Some(Read {
+            series: series.collect(),
+            failed: Vec::new(),
+        })
+    }
+
+    /// Stores a read. A type that failed keeps its earlier values.
+    async fn keep(&self, origin: &Origin, zone: &str, read: Option<Read>, now: DateTime<Utc>) {
+        let job = origin.job(zone);
         let Some(read) = read else {
             return self.store.save_failure(&job, now).await;
         };
         let series = read.series.into_iter().map(|s| {
             let served = CONSUMPTION.iter().find(|(grid, _)| *grid == s.kind);
-            let (measure, variant) = match (kind, served) {
+            let (measure, variant) = match (origin.kind, served) {
                 (Kind::Consumption, Some((_, "load"))) => (Measure::Load, String::new()),
                 (Kind::Consumption, Some((_, name))) => (Measure::StorageLoad, (*name).to_owned()),
                 (Kind::Consumption, None) => (Measure::StorageLoad, s.kind),
@@ -460,9 +389,9 @@ impl Power {
             };
             let key = Key {
                 measure,
-                area: Place::Zone(zone.to_owned()),
+                area: origin.area(zone),
                 variant,
-                source,
+                source: origin.source,
                 unit: "MW",
             };
             (key, s.points)
@@ -477,26 +406,25 @@ impl Power {
     /// What is stored per type from `from`, unless the grant has ended.
     async fn stored(
         &self,
-        kind: Kind,
+        origin: &Origin,
         zone: &str,
-        source: &str,
         from: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<Dataset<TypeSeries>, sqlx::Error> {
         let mut found = Dataset::default();
-        if allowed(source, kind.rights().1).is_none() {
+        if allowed(origin.source, origin.rights).is_none() {
             return Ok(found);
         }
-        found.read = self.store.fetched(&kind.job(zone)).await?;
+        found.read = self.store.fetched(&origin.job(zone)).await?;
         // What other views have read of the load is there too.
         if found.read.and_then(|r| r.succeeded).is_none() {
             return Ok(found);
         }
-        let area = Place::Zone(zone.to_owned());
-        for &measure in kind.measures() {
+        let area = origin.area(zone);
+        for &measure in measures(origin.kind) {
             for mut series in self.store.read(measure, &area, from, now).await? {
                 series.values.retain(|v| v.start >= from);
-                if series.source == source && !series.values.is_empty() {
+                if series.source == origin.source && !series.values.is_empty() {
                     found.data.push(TypeSeries {
                         kind: match measure {
                             Measure::Load => "load".to_owned(),
@@ -528,11 +456,6 @@ impl Power {
         self.refresh(&entity, now).await?;
 
         let zone = zone_id(&entity).unwrap_or(&entity);
-        let provider = match entity.as_str() {
-            "GB" => "elexon",
-            _ if danish(zone) => "rebase-energinet",
-            _ => Kind::Generation.rights().0,
-        };
         let hours = now
             - Duration::hours(if timeline {
                 TIMELINE_HOURS
@@ -541,15 +464,26 @@ impl Power {
             });
         let today = now.with_timezone(&Stockholm).date_naive();
         let first = midnight(today - Duration::days(SETTLED_DAYS));
-        let generation = self
-            .stored(Kind::Generation, zone, provider, hours, now)
-            .await?;
-        let source = Kind::Consumption.rights().0;
-        let consumption = self
-            .stored(Kind::Consumption, zone, source, hours, now)
-            .await?;
-        let source = Kind::Settled.rights().0;
-        let settled = self.stored(Kind::Settled, zone, source, first, now).await?;
+        let mut generation = Part::default();
+        let mut consumption = Part::default();
+        let mut settled = Part::default();
+        let (mut sources, mut waits) = (Vec::new(), Vec::new());
+        for origin in origins(zone) {
+            let (part, from) = match origin.kind {
+                Kind::Generation => (&mut generation, hours),
+                Kind::Consumption => (&mut consumption, hours),
+                Kind::Settled => (&mut settled, first),
+            };
+            let found = self.stored(origin, zone, from, now).await?;
+            // Asking is what starts a read, so not before it is due.
+            let wait = found
+                .read
+                .map(|r| r.left(now, PRODUCTION_TTL, PRODUCTION_RETRY));
+            waits.extend(wait);
+            if part.add(origin, found) {
+                sources.extend(allowed(origin.source, origin.rights));
+            }
+        }
         let mut all: Vec<Day> = settled
             .data
             .iter()
@@ -559,7 +493,7 @@ impl Power {
         // Until it has been read, the national figure may still come.
         let known = generation.read.is_some_and(|r| r.succeeded.is_some());
         let parts::Sums {
-            partial,
+            partial: mut sums,
             left: parts_left,
             credit,
         } = if zone == parts::ZONE && known {
@@ -573,38 +507,26 @@ impl Power {
         } else {
             parts::Sums::default()
         };
-        let sources = [
-            (!generation.data.is_empty(), provider, "generation"),
-            (!consumption.data.is_empty(), "rebase-entsoe", "total-load"),
-            (!all.is_empty(), "rebase-esett", "settled-production"),
-        ]
-        .into_iter()
-        .filter(|(used, ..)| *used)
-        .filter_map(|(_, provider, series)| allowed(provider, series))
-        .chain(credit)
-        .collect();
-        // Not every zone has all three.
-        let reads = [generation.read, consumption.read, settled.read];
-        let left = reads.into_iter().flatten().map(|read| {
-            // Asking is what starts a read, so not before it is due.
-            read.left(now, PRODUCTION_TTL, PRODUCTION_RETRY)
-        });
+        sources.extend(credit);
+        sums.append(&mut generation.partial);
         Ok(Production {
             mode: "private-live-production",
             generated_at: now,
-            next_change_ms: left
+            next_change_ms: waits
+                .into_iter()
                 .chain(parts_left)
                 .min()
                 .unwrap_or(PRODUCTION_RETRY)
                 .num_milliseconds(),
             zone: id,
-            generation_source: provider,
+            generation_source: generation.source,
             generation_status: Fetched::status(generation.read),
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
             generation: generation.data,
-            partial,
+            partial: sums,
             consumption_status: Fetched::status(consumption.read),
             consumption: consumption.data,
+            consumption_partial: consumption.partial,
             settled_status: Fetched::status(settled.read),
             settled: all,
             sources,
@@ -701,11 +623,12 @@ pub(super) struct Production {
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
     generation: Vec<TypeSeries>,
-    /// Types without a national figure, from the operators that report them.
+    /// What follows where a type's own figures end, and types that lack someone.
     partial: Vec<Partial>,
     consumption_status: Status,
     /// `load`, and what storage took in per type, which `load` leaves out.
     consumption: Vec<TypeSeries>,
+    consumption_partial: Vec<Partial>,
     settled_status: Status,
     /// Settled net production per type and complete day; trails by days.
     settled: Vec<Day>,
@@ -790,6 +713,9 @@ pub(super) fn router(service: Power) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use super::super::origins::{
+        DANISH_CLASSES, DANISH_GENERATION, GENERATION, REALISED_LOAD, SETTLED,
+    };
     use super::*;
     use axum::{body::Body, http::Request};
     use serde_json::{Value as Json_, json};
@@ -963,6 +889,208 @@ mod tests {
                 assert!((hours - 1..=hours).contains(&points.len()), "{zone} {kind}");
             }
         }
+    }
+
+    /// Entity, provider, name, unit, the value of each of five hours, and how many
+    /// hours ago the last began.
+    type Told = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        f64,
+        i64,
+    );
+
+    /// Answers as a Grid API with these series.
+    fn grid_with(series: &'static [Told]) -> (Fetch, Post) {
+        let fetch: Fetch = Arc::new(move |url: reqwest::Url| {
+            let entity = url.path().split('/').nth(4).unwrap().to_owned();
+            let own = series.iter().filter(|s| s.0 == entity);
+            let names: Vec<_> = own.map(|s| json!({"provider": s.1, "name": s.2})).collect();
+            let body = json!({"id": entity, "timeseries": names});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        });
+        let post: Post = Arc::new(move |_, request: Vec<u8>| {
+            let request: Json_ = serde_json::from_slice(&request).unwrap();
+            let hour = DateTime::from_timestamp(Utc::now().timestamp() / 3600 * 3600, 0).unwrap();
+            let all = request["series"].as_array().unwrap().iter().map(|asked| {
+                let is = |key: &str, value: &str| asked[key] == value;
+                let own = |s: &&_| {
+                    let s: &Told = s;
+                    is("entity", s.0) && is("provider", s.1) && is("name", s.2)
+                };
+                let &(.., unit, value, ago) = series.iter().find(own).unwrap();
+                let at = |h| iso(hour - Duration::hours(h));
+                let points = (ago..ago + 5).rev();
+                let points = points.map(|h| json!({"valid_time": at(h), "value": value}));
+                let mut answer = asked.clone();
+                answer["unit"] = unit.into();
+                answer["resolution"] = "PT1H".into();
+                answer["points"] = points.collect();
+                answer
+            });
+            let body = json!({"series": all.collect::<Vec<_>>(), "next": null});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        });
+        (fetch, post)
+    }
+
+    const LOAD: &str = "consumption.realised_load.total_load";
+    const STORED: &str = "consumption.realised_load.pumped_storage_pumping_load";
+    const ONSHORE: &str = "production.realised_output.actual_generation_per_type.wind_onshore";
+    const HYDRO: &str =
+        "production.realised_output.actual_generation_per_type.hydro_run_of_river_and_poundage";
+    const NUCLEAR: &str = "production.realised_output.actual_generation_per_type.nuclear";
+
+    async fn body_of(answers: (Fetch, Post), zone: &str) -> Production {
+        let store = Store::in_memory().await.unwrap();
+        let power = Power::new(answers.0, answers.1, store, false);
+        let entity = grid_entity(zone).unwrap();
+        power.production(zone.into(), entity, false).await.unwrap()
+    }
+    /// Type, value, number of values and who is missing.
+    fn brief(partial: &[Partial]) -> Vec<(&str, f64, usize, Vec<&str>)> {
+        let one = |p: &'_ Partial| (p.points[0].value, p.points.len(), p.missing.clone());
+        let all = partial.iter().map(|p| (p.kind.as_str(), one(p)));
+        all.map(|(kind, (value, count, missing))| (kind, value, count, missing))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn dutch_hours_after_ned_are_from_entsoe_and_said_to_lack_small_plants() {
+        let body = body_of(
+            grid_with(&[
+                ("NL", "ned", ONSHORE, "kWh", 4_000_000.0, 3),
+                ("NL", "ned", NUCLEAR, "kWh", 500_000.0, 3),
+                ("NL", "ned", LOAD, "kWh", 9_000_000.0, 3),
+                ("NL", "entsoe", ONSHORE, "MW", 900.0, 1),
+                ("NL", "entsoe", NUCLEAR, "MW", 501.0, 1),
+                // NED has no such type, but all of the country.
+                ("NL", "entsoe", HYDRO, "MW", 40.0, 1),
+                ("NL", "entsoe", LOAD, "MW", 7000.0, 1),
+            ]),
+            "NL",
+        )
+        .await;
+        assert_eq!(
+            (body.generation_source, body.generation_status),
+            ("rebase-ned", Status::Ok)
+        );
+        let onshore = body.generation.iter().find(|s| s.kind == "wind_onshore");
+        assert_eq!(onshore.unwrap().points[0].value, 4000.0);
+        assert_eq!(
+            brief(&body.partial),
+            [
+                ("nuclear", 501.0, 2, vec![]),
+                ("wind_onshore", 900.0, 2, vec!["most small plants"]),
+            ]
+        );
+        assert_eq!(body.consumption[0].points[0].value, 9000.0);
+        assert_eq!(brief(&body.consumption_partial)[0].1, 7000.0);
+        assert_eq!(body.sources.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn without_ned_all_dutch_hours_are_from_entsoe() {
+        let body = body_of(
+            grid_with(&[
+                ("NL", "entsoe", ONSHORE, "MW", 900.0, 1),
+                ("NL", "entsoe", LOAD, "MW", 7000.0, 1),
+            ]),
+            "NL",
+        )
+        .await;
+        assert!(body.generation.is_empty() && body.consumption.is_empty());
+        assert_eq!(
+            brief(&body.partial),
+            [("wind_onshore", 900.0, 5, vec!["most small plants"])]
+        );
+        assert_eq!(body.consumption_partial[0].points.len(), 5);
+    }
+
+    #[test]
+    fn a_failed_source_that_is_still_used_makes_the_state_stale() {
+        let now = Utc::now();
+        let found = |hours: i64, failed| {
+            let start = now - Duration::hours(hours);
+            Dataset {
+                data: vec![TypeSeries {
+                    kind: "nuclear".into(),
+                    points: vec![Value::new(start, start + Duration::hours(1), 1.0)],
+                }],
+                read: Some(Fetched {
+                    attempted: now,
+                    succeeded: Some(start),
+                    failed,
+                    covered: None,
+                }),
+            }
+        };
+        let [own, .., after, _] = origins("NL") else {
+            panic!("four")
+        };
+        for (hours, used, status) in [(2, true, Status::Stale), (9, false, Status::Ok)] {
+            let mut part = Part::default();
+            part.add(own, found(8, false));
+            assert_eq!(part.add(after, found(hours, true)), used);
+            assert_eq!(Fetched::status(part.read), status);
+        }
+    }
+
+    #[tokio::test]
+    async fn turkish_solar_is_said_to_lack_unlicensed_plants() {
+        const SOLAR: &str = "production.realised_output.actual_generation_per_type.solar";
+        const RIVER: &str = "production.realised_output.actual_generation_per_type.river";
+        let body = body_of(
+            grid_with(&[
+                ("TR", "epias", SOLAR, "MWh", 50.0, 1),
+                ("TR", "epias", RIVER, "MWh", 60.0, 1),
+                ("TR", "epias", LOAD, "MWh", 130.0, 1),
+            ]),
+            "TR",
+        )
+        .await;
+        assert_eq!(body.generation[0].kind, "hydro_run_of_river_and_poundage");
+        assert_eq!(
+            brief(&body.partial),
+            [("solar", 50.0, 5, vec!["unlicensed plants"])]
+        );
+        assert_eq!(body.consumption[0].points[0].value, 130.0);
+    }
+
+    #[tokio::test]
+    async fn irish_consumption_is_of_both_parts_or_said_to_lack_one() {
+        const REPUBLIC: Told = ("IE", "entsoe", LOAD, "MW", 4000.0, 1);
+        const SOUTH: Told = ("IE", "smartgriddashboard", LOAD, "MW", 4100.0, 1);
+        const NORTH: Told = ("GB-NIR", "smartgriddashboard", LOAD, "MW", 700.0, 1);
+        let body = body_of(grid_with(&[REPUBLIC, SOUTH, NORTH]), "IE_SEM").await;
+        assert_eq!(body.consumption[0].points[0].value, 4800.0);
+        assert!(body.consumption_partial.is_empty());
+
+        // Also beside what storage takes in, which is for the whole island.
+        const PUMPING: Told = ("SEM", "entsoe", STORED, "MW", 90.0, 1);
+        let body = body_of(grid_with(&[REPUBLIC, PUMPING]), "IE_SEM").await;
+        assert_eq!(body.consumption.len(), 1);
+        assert_eq!(body.consumption[0].kind, "hydro_pumped_storage");
+        assert_eq!(
+            brief(&body.consumption_partial),
+            [("load", 4000.0, 5, vec!["Northern Ireland"])]
+        );
+        assert_eq!(body.consumption_status, Status::Ok);
+    }
+
+    #[tokio::test]
+    async fn britain_has_production_and_consumption_from_elexon() {
+        let fetch: Fetch = Arc::new(|url| {
+            let body = gb::fake(&url);
+            Box::pin(async move { body })
+        });
+        let post: Post = Arc::new(|_, _| Box::pin(async { None }));
+        let body = body_of((fetch, post), "GB").await;
+        assert_eq!(body.generation[0].kind, "wind");
+        assert_eq!(body.consumption[0].kind, "load");
+        assert_eq!(body.sources.len(), 2);
     }
 
     #[tokio::test]

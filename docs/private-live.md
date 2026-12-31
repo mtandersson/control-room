@@ -224,6 +224,7 @@ from, so it is read from its own sources. None needs a key.
 | GBP to EUR | ECB daily reference rate | See [exchange rates](#exchange-rates) |
 | Flows on the six GB borders | Elexon `FUELINST`, five minutes, summed over the border's links | The Grid API's ENTSO-E series is used if Elexon has nothing recent |
 | Generation per fuel (`/api/v1/live/production?zone=GB`) | Elexon `FUELINST` | Transmission-connected plants only, so embedded solar and wind are missing |
+| Consumption (same route) | Elexon initial demand outturn (`demand/outturn`), half-hourly | Demand on the transmission grid, without power stations' own use, pumping and export. Small plants on the local grids are seen as lower demand, so it is comparable with the production above |
 
 The NESO data is published under the
 [NESO Open Licence](https://www.neso.energy/data-portal/ngeso-open-licence) and
@@ -300,8 +301,8 @@ Two routes behind the zone panel and the Areas view, both from the Rebase Grid A
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
 as SE1–SE4) and returns, in MW,
-actual generation by type for the last 30 hours, or 60 for Albania and
-North Macedonia, which report a day at a time during the next morning. Most zones use ENTSO-E.
+actual generation by type for the last 30 hours, or 60 for Albania,
+North Macedonia and the Netherlands, whose sources are up to a day late. Most zones use ENTSO-E.
 DK1 and DK2 use preliminary [Energinet production](https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime)
 via Rebase ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 Only five-minute intervals with both plant size classes, onshore and offshore
@@ -316,8 +317,8 @@ type without values is left out, and one the API cannot read keeps its earlier
 values, marked stale. Repeated ENTSO-E points are read as described under
 [Europe](#europe).
 `consumption` holds the zone's `load` for the same hours and, per type, what
-storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
-asked for, at most every 15 minutes, in four requests,
+storage took in, which ENTSO-E's load leaves out. A zone is read when
+asked for, at most every 15 minutes, in two to eight requests,
 and is kept in the database. Set `REBASE_GRID` for this route: without it one
 zone can take most of the open tier's 20 series a minute, and further reads here
 and in the other views then fail for a minute or so. A
@@ -359,7 +360,8 @@ in those years is not adjusted for.
   what the map needs. It takes under a minute with `REBASE_GRID` and several
   without. `reading` is true meanwhile. The values are kept in the database, and
   a zone's earlier years are read again about every two weeks, as the date moves.
-- Great Britain has none, since its production is from Elexon.
+- Great Britain, Denmark and Türkiye have none, since their production is not from
+  ENTSO-E. The Dutch types that ENTSO-E lacks much of are left out.
 
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
 seconds, for each synchronous area. It is read at most once a minute, only when
@@ -373,6 +375,21 @@ asked for, and is not stored.
 | ISA (Ireland) | EirGrid | EirGrid open data licence; up to about 15 minutes behind |
 
 ## Net import and energy balance
+
+Some zones have another source than ENTSO-E (`src/live/origins.rs`). Figures that
+lack someone are in `partial` and `consumption_partial`, with `missing`.
+Consumption that lacks someone is shown but never compared. Production that does
+is counted in the balance, which then says that it is incomplete and who is
+missing. A net on the map that is over six hours old has its hour beside it.
+
+| Zone | Production | Consumption | To know |
+| --- | --- | --- | --- |
+| Netherlands | [NED](https://ned.nl), then ENTSO-E for the hours after its last | The same | NED counts small plants and is up to a day late. ENTSO-E lacks most onshore wind, solar and waste, all of the combined heat and power that NED lists apart from gas, and as much consumption. NED's terms ask for its logo and a link |
+| Türkiye | EPİAŞ, its coal and gas types added up, without its row for trade | EPİAŞ | Consumption includes what plants without a licence (mostly solar) supply, production does not, so the balance falls short around noon. Trade with Georgia, Iran, Iraq and Syria is not on the map |
+| Ireland (single market) | ENTSO-E | EirGrid's figures for Ireland and for Northern Ireland, added up when both are there | Without EirGrid, ENTSO-E's figure for the Republic is shown as lacking Northern Ireland |
+
+NED and EPİAŞ publish energy per interval, which is divided by its length.
+All but Elexon's are read through the Rebase Grid API.
 
 Net import is the sum of the latest reading on each of the zone's borders, each
 border once. The readings can be from different times, which are shown.
@@ -392,7 +409,7 @@ above it, but for that hour.
 - A type or border that reports now and then does not hold back the hour. It is
   named when it has no value for the hour shown.
 - Without a shared hour, each part shows its own and there is no difference.
-  Great Britain and Ireland have no consumption series, for example.
+  Consumption that lacks a part of the zone is treated the same way.
 
 ### Last 24 hours
 

@@ -212,13 +212,13 @@ next_change_ms: number, zone: string, generation_source: string, generation_stat
  */
 generation: Array<TypeSeries>, 
 /**
- * Types without a national figure, from the operators that report them.
+ * What follows where a type's own figures end, and types that lack someone.
  */
 partial: Array<PartialSeries>, consumption_status: Status, 
 /**
  * `load`, and what storage took in per type, which `load` leaves out.
  */
-consumption: Array<TypeSeries>, settled_status: Status, 
+consumption: Array<TypeSeries>, consumption_partial: Array<PartialSeries>, settled_status: Status, 
 /**
  * Settled net production per type and complete day; trails by days.
  */
