@@ -61,6 +61,19 @@ async fn every_zone_on_the_map_has_a_name_and_a_place() {
         )
         .collect();
     let catalog = json("/api/v1/zones").await;
+    let mut shared: serde_json::Value =
+        serde_json::from_str(include_str!("../frontend/src/dashboard/zone-catalog.json")).unwrap();
+    // Compact names are for the UI, not an additional field on the v1 wire.
+    for record in shared.as_array_mut().unwrap() {
+        assert!(
+            record
+                .as_object_mut()
+                .unwrap()
+                .remove("shortLabel")
+                .is_some()
+        );
+    }
+    assert_eq!(catalog, shared);
     let zones = catalog.as_array().unwrap();
     let ids: BTreeSet<_> = zones.iter().map(|z| z["id"].as_str().unwrap()).collect();
     assert_eq!(ids, expected);

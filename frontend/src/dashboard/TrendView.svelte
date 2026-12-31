@@ -10,6 +10,7 @@
   import { fromNed, listed } from './live-power';
   import NedCredit from './NedCredit.svelte';
   import type { Row } from './trend-model';
+  import { zoneDisplayName } from './zone-display';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
   let measure = $state<'price'|'load'>(recall('history.measure', 'price', oneOf('price', 'load')));
@@ -35,7 +36,7 @@
       .catch(failure => { if (!request.signal.aborted) error = `The history is unavailable. ${reasonOf(failure)}`; });
     return () => request.abort();
   });
-  let name = $derived(anchors.find(a => a.id === zone)?.label ?? zone);
+  let name = $derived(zoneDisplayName(zone));
   let series = $derived(trend?.[measure]);
   // The date in Central European time, which the days are counted in.
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' });

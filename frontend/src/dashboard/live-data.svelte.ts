@@ -2,7 +2,7 @@ import { dashboardData, reasonOf } from '../api/client';
 import { getEurope, getZones, getFrequency, getSweden, getProduction, getUsual } from '../api/generated/sdk.gen';
 import type { EuropeSnapshot, Frequency, LiveSnapshot, Production, Usual, ZoneAnchor } from '../api/generated/types.gen';
 import { untrack } from 'svelte';
-import { shortZone } from './price-scale';
+import { shortZone, zoneDisplayName } from './zone-display';
 import { pastFrames } from './past-frames';
 import { netImport } from './balance';
 import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
@@ -48,7 +48,7 @@ export class LiveData {
   /** The zone as the map and the Europe overview name it. */
   zoneId = $derived(geometryZone(this.zone));
   seriesZone = $derived(this.linkZone ?? this.zoneId);
-  zoneLabel = $derived(this.anchors.find(a => a.id === this.zoneId)?.label ?? this.zone);
+  zoneLabel = $derived(zoneDisplayName(this.zoneId));
   mapData = $derived(europeMap(this.anchors, this.europe, this.now));
 
   // The chosen zone now, as the lists and charts show it.

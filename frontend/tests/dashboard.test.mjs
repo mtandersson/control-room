@@ -14,6 +14,34 @@ test('canonical directions, zero vs missing', () => {
   assert.equal(formatValue(0),'0');
   assert.equal(formatValue(null),'Unavailable');
 });
+test('zone labels have a single keyed catalog, independent of geometry and provider names', async () => {
+  const { zoneDisplayName, shortZone } = await import('../src/dashboard/zone-display.ts');
+  const read = path => readFile(new URL(path, import.meta.url)).then(JSON.parse);
+  const catalog = await read('../src/dashboard/zone-catalog.json');
+  const geo = await read('../src/dashboard/assets/zones.geojson');
+  const live = await read('../../src/live/europe_catalog.json');
+  const ids = new Set(catalog.map(z => z.id));
+  assert.equal(catalog.length, 53);
+  assert.equal(ids.size, 53);
+  assert.deepEqual(ids, new Set(geo.features.map(f => ({SE_3:'SE3', SE_4:'SE4', DK_2:'DK2'})[f.properties.zone] ?? f.properties.zone)));
+  assert.deepEqual([...ids].filter(id => !live.zones.some(z => z.id === id)), ['MT']);
+  assert.ok(live.zones.every(z => ids.has(z.id)));
+  for (const { id, label, shortLabel } of catalog) {
+    assert.ok(label.length && shortLabel.length, id);
+    assert.equal(zoneDisplayName(id), label);
+    assert.equal(shortZone(id), shortLabel);
+  }
+  for (const [id, label, compact] of [
+    ['SE_1', 'Sweden SE1', 'SE1'], ['SE1', 'Sweden SE1', 'SE1'], ['SE2', 'Sweden SE2', 'SE2'],
+    ['DK_1', 'Western Denmark (DK1)', 'DK1'], ['DE_LU', 'Germany and Luxembourg', 'DE'],
+    ['DE', 'Germany and Luxembourg', 'DE'], ['IE_SEM', 'Ireland and Northern Ireland', 'IE'],
+    ['NL', 'The Netherlands', 'NL'], ['MT', 'Malta', 'MT'], ['IT_NORD', 'Northern Italy (NORD)', 'IT NORD'],
+    ['unknown', 'unknown', 'unknown']
+  ]) {
+    assert.equal(zoneDisplayName(id), label);
+    assert.equal(shortZone(id), compact);
+  }
+});
 test('prices preserve negative readings, nulls and discontinuities', () => {
   const points=stepPoints([reading(-5),reading(null,'2026-01-15T12:30:00Z','2026-01-15T12:45:00Z')]);
   assert.equal(points[0][1],-5);

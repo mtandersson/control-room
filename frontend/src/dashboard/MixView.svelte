@@ -6,6 +6,7 @@
   import MixChart from './MixChart.svelte';
   import { FUELS, GROUPS, combine, countriesOf, countryName, countryOf, hasZoneFigures, limits, overlap, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
   import type { Period } from './mix-model';
+  import { zoneDisplayName } from './zone-display';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
   // A whole country is chosen here only. It gives way when the page's zone changes.
@@ -22,7 +23,7 @@
   let areas = $derived([base, ...extras]);
   const nameOf = (area: string) => {
     const [kind, id] = area.split(':');
-    return kind === 'country' ? countryName(id) : anchors.find(a => a.id === id)?.label ?? id;
+    return kind === 'country' ? countryName(id) : zoneDisplayName(id);
   };
   const list = (names: string[]) => new Intl.ListFormat('en-GB').format(names);
   function choose(value: string) {
@@ -74,7 +75,7 @@
       .catch(failure => { if (!request.signal.aborted) error = `The production mix is unavailable. ${reasonOf(failure)}`; });
     return () => request.abort();
   });
-  let zoneName = $derived(anchors.find(a => a.id === zone)?.label ?? zone);
+  let zoneName = $derived(zoneDisplayName(zone));
   let name = $derived(list(areas.map(nameOf)));
   let parts = $derived((mixes ?? []).map((mix, i) => ({ name: nameOf(areas[i] ?? base), status: mix.status, months: withoutLeadingZeros(mix.months) })));
   let silent = $derived(parts.filter(p => p.status === 'unavailable').map(p => p.name));
