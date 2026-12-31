@@ -8,7 +8,7 @@ use std::{
 fn command(dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_control-room"));
     command.current_dir(dir).stderr(Stdio::piped());
-    // The private view reads its sources from the start. Nothing listens here.
+    // The server reads its sources from the start. Nothing listens here.
     command.env("HTTPS_PROXY", "http://127.0.0.1:9");
     command.env_remove("NO_PROXY").env_remove("no_proxy");
     command.env_remove("https_proxy");
@@ -44,12 +44,12 @@ fn env_file_is_read_and_the_environment_wins() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join(".env"),
-        "CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1\nCONTROL_ROOM_BIND=127.0.0.1:0\n",
+        "CONTROL_ROOM_OFFLINE=1\nCONTROL_ROOM_BIND=127.0.0.1:0\n",
     )
     .unwrap();
     let output = startup(command(dir.path()));
     assert!(output.contains("Loaded settings from .env"), "{output}");
-    assert!(output.contains("Private live view enabled"), "{output}");
+    assert!(output.contains("Offline: no source"), "{output}");
 
     // An explicit non-loopback bind overrides the file, and is then refused.
     let mut overridden = command(dir.path());

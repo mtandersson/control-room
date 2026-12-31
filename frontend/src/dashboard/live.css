@@ -16,18 +16,15 @@
 .live:where([data-theme=light]) .brand h1 span { color:#0f7a6c; }
 .live:where([data-theme=light]) .brand-mark { background:#e2f2ef; color:#0f7a6c; }
 .live:where([data-theme=light]) .chart-head strong { color:#0b6b5f; }
-.live:where([data-theme=light]) .notice, .live:where([data-theme=light]) .sort, .live:where([data-theme=light]) .toggle-list { color:#52677a; }
+.live:where([data-theme=light]) .notice, .live:where([data-theme=light]) .sort { color:#52677a; }
 .live:where([data-theme=light]) .error, .live:where([data-theme=light]) .warn { color:#a3360f; }
-.live:where([data-theme=light]) .demo-chip { color:#6d4a0c; background:#fbefd6; border-color:#d9bd85; }
-.live:where([data-theme=light]) .map-wrap { background:#cfe0ef; }
+.live:where([data-theme=light]) div.map-wrap { background:#cfe0ef; }
 .live:where([data-theme=light]) .map-wrap .map-fallback { color:#14202b; }
 .live:where([data-theme=light]) div.online-choice, .live:where([data-theme=light]) div.context-credit { color:var(--muted); }
 .live:where([data-theme=light]) .place-marker, .live:where([data-theme=light]) .place-marker.city::before { color:#33475a; text-shadow:0 1px 3px #fff,0 0 4px #fff; }
 .live:where([data-theme=light]) .place-marker.country { color:#4a5d6f; }
 .live:where([data-theme=light]) .place-marker.road { color:#6b5214; }
-.live:where([data-theme=light]) .map-buttons button, .live:where([data-theme=light]) .context-label, .live:where([data-theme=light]) .map-reference { background:#fff; color:#14202b; }
-.live .map-reference { left:auto; right:10px; bottom:34px; }
-.live .context-label { display:none; }
+.live:where([data-theme=light]) .map-buttons button, .live:where([data-theme=light]) span.map-reference { background:#fff; color:#14202b; }
 .live .table-scroll { overflow-x:auto; }
 .live .live-table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
 .live .live-table th, .live .live-table td { text-align:left; padding:8px 12px 8px 0; border-bottom:1px solid var(--line); vertical-align:top; }

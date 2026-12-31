@@ -264,8 +264,8 @@
     ? 'Drag the line to move the whole arrow, a round handle to move that point, + to add a bend, or the figure. Double-click a bend to remove it. Esc deselects.'
     : 'Drag an arrow, a figure or a zone name to move it. Click an arrow to bend it. Prices and flows are invented.')}</p>
   <div class="area" role="presentation" bind:this={area} onpointerdowncapture={press} onkeydowncapture={markerKey}>
-    <EnergyMap live allFlows {theme} {snapshot} selected={zone} selectedSeries={chosen} onSelect={() => {}} onSelectBorder={id => choose({ border: id })}
-      colorFor={scale.color} showPrice showFlow {layout} onMap={ready}>
+    <EnergyMap allFlows {theme} {snapshot} selected={zone} selectedSeries={chosen} onSelect={() => {}} onSelectBorder={id => choose({ border: id })}
+      colorFor={scale.color} {layout} onMap={ready}>
       {#snippet overlay()}
         {#each handles as h (h.key)}
           <button type="button" class={['handle', h.kind]} data-handle={h.key} style:left={`${h.at[0]}px`} style:top={`${h.at[1]}px`}
@@ -285,7 +285,7 @@
   .hint { margin:0; font-size:13px; min-height:1.4em; }
   .editor .save:not(:disabled) { background:#0f7a6c; border-color:#0f7a6c; color:#fff; }
   .area { flex:1; min-height:0; --overview-map-height:100%; }
-  .area :global(.flow-marker), .area :global(.zone-marker.live-marker) { cursor:move; touch-action:none; }
+  .area :global(.flow-marker), .area :global(.zone-marker) { cursor:move; touch-action:none; }
   .editor .handle { position:absolute; z-index:5; width:16px; height:16px; min-width:0; min-height:0; padding:0; transform:translate(-50%,-50%);
     border:2px solid #14202b; border-radius:50%; background:#ffd84d; color:#14202b; cursor:grab; touch-action:none; font:700 12px/1 system-ui; }
   .editor .handle::before { content:''; position:absolute; inset:-6px; border-radius:50%; }

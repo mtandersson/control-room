@@ -7,4 +7,4 @@
 - Source and limitations: https://electricity-spot.com/data#the-boundaries-and-why-they-exist
 - SHA-256: `046cb5c5df43f4f1164fc94c2fafd28609897fc6f7d1b313fd0416f2a82b69e5`
 
-The lines between zones inside one country keep the source accuracy of about 8 km. Nothing here is a historic zone boundary, an exact grid asset or a cable path. Rendering adds an internal ID mapping and a stylistic overlay. Geometry rights do not grant rights to electricity prices or measurements. The demonstration uses synthetic readings only.
+The lines between zones inside one country keep the source accuracy of about 8 km. Nothing here is a historic zone boundary, an exact grid asset or a cable path. Rendering adds an internal ID mapping and a stylistic overlay. Geometry rights do not grant rights to electricity prices or measurements.

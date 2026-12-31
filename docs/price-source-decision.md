@@ -1,5 +1,8 @@
 # Price data: release decision (issue #8)
 
+*The synthetic price demo mentioned below was removed on 31 December 2026; the app
+is private and shows real prices to its owner only.*
+
 **Research date:** 29 December 2026. **Decision:** conditional GO for an
 attributed, unmodified Iberian day-ahead price view using OMIE's own public
 files. NO-GO for default real-price display in Sweden or a Europe-wide price

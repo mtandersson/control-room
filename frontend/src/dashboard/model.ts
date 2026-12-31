@@ -1,15 +1,9 @@
-export const ZONE_IDS = ['SE3', 'SE4', 'DK2'] as const;
-export type ZoneId = (typeof ZONE_IDS)[number];
-export const isZoneId = (value: string | null): value is ZoneId => ZONE_IDS.some(id => id === value);
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
-export type Zone = { id: string; label: string; longitude: number; latitude: number; demo_price_available?: boolean; price: Reading };
+export type Zone = { id: string; label: string; longitude: number; latitude: number; price?: Reading };
 export type Capacity = { mw: number; kind: 'nordic'|'core'|'ntc'|'offered'; share: number };
 export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity; canonicalA?:string; canonicalB?:string };
-export type Snapshot = { mode: 'demo'; at: string; zones: Zone[]; borders: Border[] };
-export type MapSnapshot = {zones:(Omit<Zone,'price'>&{price?:Reading})[];borders:Border[]};
-export type Series = { mode: 'demo'; series_id: string; points: Reading[] };
+export type MapSnapshot = {zones:Zone[];borders:Border[]};
 export const QUARTER = 15 * 60 * 1000;
-export const DEMO_ANCHOR = '2026-01-15T12:00:00Z';
 const nordicZone = 'Europe/Stockholm';
 // Three decimals, so that a small flow is not rounded to the zero-flow label.
 // Zero has no sign, also when it is reported as -0 or rounds to it.
@@ -29,15 +23,6 @@ export const formatClockRange = (start:string,end:string) =>
 export const period = (r: Pick<Reading,'start'|'end'>) => `${formatDay(r.start)} · ${formatClockRange(r.start,r.end)}`;
 export const chartTick = (ms:number) => `${chartDays.format(ms)}\n${formatTime(iso(ms))}`;
 export const direction = (border: Border) => border.flow.value == null ? 'Unavailable' : border.flow.value === 0 ? 'No net flow' : border.flow.value >= 0 ? `${border.canonicalA??border.a} → ${border.canonicalB??border.b}` : `${border.canonicalB??border.b} → ${border.canonicalA??border.a}`;
-export const flowWidth = (value: number | null) => value === null ? 1 : value === 0 ? 2 : Math.max(2, Math.min(12, 2 + Math.abs(value) / 300));
-export function priceColor(value: number | null | undefined): string {
-  if (value == null) return '#233240';
-  if (value < 0) return '#5479d5';
-  if (value <= 25) return '#296b83';
-  if (value <= 75) return '#2b918f';
-  if (value <= 150) return '#a18c4b';
-  return '#bc6848';
-}
 const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: nordicZone, year: 'numeric', month: '2-digit', day: '2-digit',
 });
@@ -74,17 +59,6 @@ export function dayStart(ms: number, daysOffset = 0): number {
   }
   midnightCache.set(target,high);
   return high;
-}
-export function rangeFor(at: string, range: 'two-days' | 'week'): [string, string] {
-  const ms = Date.parse(at);
-  return range === 'two-days' ? [iso(dayStart(ms)), iso(dayStart(ms, 2))] : [iso(dayStart(ms, -5)), iso(dayStart(ms, 1))];
-}
-export const historyLimit = (latest: string) => Date.parse(latest) - 6 * 24 * 3600000;
-export function parseSelection(search: string, latest: string, allowed: (value:string|null)=>boolean = isZoneId): {zone: string; at: string} {
-  const params = new URLSearchParams(search);
-  const zone = params.get('zone');
-  const parsed = Date.parse(params.get('at') ?? '');
-  return { zone: zone!==null&&allowed(zone) ? zone : 'SE4', at: Number.isFinite(parsed) && parsed >= historyLimit(latest) && parsed <= Date.parse(latest) ? iso(Math.floor(parsed / QUARTER) * QUARTER) : iso(Date.parse(latest)) };
 }
 export async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
   const query = new URLSearchParams(params);

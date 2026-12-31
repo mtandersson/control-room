@@ -53,6 +53,15 @@ pub type Fetch = Arc<dyn Fn(Url) -> BoxFuture<'static, Option<Vec<u8>>> + Send +
 /// many-series read needs it.
 pub type Post = Arc<dyn Fn(Url, Vec<u8>) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
 
+/// Sources that never answer, for a server that must contact none.
+pub(super) fn no_fetch() -> Fetch {
+    Arc::new(|_| Box::pin(async { None }))
+}
+
+pub(super) fn no_post() -> Post {
+    Arc::new(|_, _| Box::pin(async { None }))
+}
+
 pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
     async fn read(client: &Client, request: reqwest::Request) -> Result<Vec<u8>, Failure> {
         let failure = |error| Failure::of(&error);
@@ -1197,11 +1206,6 @@ async fn live(State(service): State<Arc<Service>>, headers: HeaderMap) -> Respon
 pub fn router(service: Arc<Service>) -> Router {
     Router::new()
         .route("/api/v1/live/se", get(live))
-        // Lets the frontend detect the mode without causing upstream requests.
-        .route(
-            "/api/v1/live/se/available",
-            get(|| async { StatusCode::NO_CONTENT }),
-        )
         .with_state(service)
 }
 

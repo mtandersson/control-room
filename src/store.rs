@@ -197,6 +197,8 @@ pub struct Store {
     /// Reads that could not be noted in the file, such as on a full disk. They
     /// count as failed, so that a source is not asked again at once.
     unsaved: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
+    /// The file is only read, see [`Store::only_read`].
+    only_read: bool,
 }
 
 fn time(seconds: i64) -> Result<DateTime<Utc>, sqlx::Error> {
@@ -259,6 +261,7 @@ impl Store {
                 .connect_with(options.pragma("query_only", "ON"))
                 .await?,
             unsaved: Arc::default(),
+            only_read: false,
         })
     }
 
@@ -275,18 +278,33 @@ impl Store {
             writer: only.clone(),
             readers: only,
             unsaved: Arc::default(),
+            only_read: false,
         })
+    }
+
+    /// Leaves the file as it is: every read counts as failed, in this process only.
+    pub fn only_read(self) -> Self {
+        Self {
+            only_read: true,
+            ..self
+        }
     }
 
     /// Stores an answer read at `now`. Values that it repeats are not written
     /// again; one that has changed replaces every stored value it overlaps.
     pub async fn save(&self, answer: Answer<'_>, now: DateTime<Utc>) {
         let job = answer.job;
+        if self.only_read {
+            return self.remember_failed(job, now);
+        }
         self.noted(job, now, self.try_save(&answer, now).await);
     }
 
     /// Notes that a source did not answer. What it gave earlier stays.
     pub async fn save_failure(&self, job: &str, now: DateTime<Utc>) {
+        if self.only_read {
+            return self.remember_failed(job, now);
+        }
         let result = sqlx::query(
             "INSERT INTO fetches(job,attempted_s,failed) VALUES(?,?,1)
              ON CONFLICT(job) DO UPDATE SET attempted_s=excluded.attempted_s, failed=1",
@@ -298,15 +316,20 @@ impl Store {
         self.noted(job, now, result.map(|_| ()));
     }
 
-    fn noted(&self, job: &str, now: DateTime<Utc>, result: Result<(), sqlx::Error>) {
+    fn remember_failed(&self, job: &str, now: DateTime<Utc>) {
         let mut unsaved = self.unsaved.lock().expect("never held across a panic");
+        unsaved.insert(job.to_owned(), now);
+    }
+
+    fn noted(&self, job: &str, now: DateTime<Utc>, result: Result<(), sqlx::Error>) {
         match result {
             Ok(()) => {
+                let mut unsaved = self.unsaved.lock().expect("never held across a panic");
                 unsaved.remove(job);
             }
             Err(error) => {
                 eprintln!("Cannot write to the database: {error}");
-                unsaved.insert(job.to_owned(), now);
+                self.remember_failed(job, now);
             }
         }
     }

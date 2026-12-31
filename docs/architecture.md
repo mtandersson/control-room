@@ -9,7 +9,6 @@ flowchart LR
   subgraph App["One Rust process"]
     L[Private live view] <--> S[(SQLite database)]
     L --> A[Axum API]
-    D[Synthetic demo] --> A
     A --> W[Bundled web assets]
   end
   W --> B[Browser]
@@ -18,8 +17,8 @@ flowchart LR
 
 | Module | What it does |
 | --- | --- |
-| `http`, `demo` | The page's assets and the synthetic demo API. See [demo API](demo-api.md) |
-| `live` | Real values for the owner: reading the sources, keeping them and serving them. Off unless enabled. See [private live view](private-live.md) |
+| `http`, `places` | The page's assets, health, and the names and places of the zones |
+| `live` | Real values for the owner: reading the sources, keeping them and serving them. See [private live view](private-live.md) |
 | `store` | The one [database](database.md): tables, migrations, and writing and reading values |
 | `rights` | Which source and series may be used, by whom and until when. See [provider rights](provider-rights.md) |
 | `basemap` | An optional local map archive. See [local basemap](local-basemap.md) |
@@ -47,7 +46,8 @@ lists what each source would allow.
 ## Tests
 
 `cargo test`, `node --test` for the page's models, and browser tests in Chromium.
-They use invented values and never contact a source.
+They use invented values and never contact a source: the browser tests answer the
+page's requests themselves, from a server started with `CONTROL_ROOM_OFFLINE=1`.
 
 Decisions: [one process, SQLite](adr/0001-single-process-sqlite.md),
 [web rendering](adr/0002-web-rendering.md).

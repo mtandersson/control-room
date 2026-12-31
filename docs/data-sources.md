@@ -1,6 +1,6 @@
 # Data sources, time semantics and usage rights
 
-Research checked 29 December 2026. Data access does not imply publication permission. This is a technical assessment rather than legal advice. Check provider terms and eligible series before enabling any public display, storage or export. No signup, paid access or credential is needed to run the planned synthetic demo.
+Research checked 29 December 2026. Data access does not imply publication permission. This is a technical assessment rather than legal advice. Check provider terms and eligible series before enabling any public display, storage or export.
 
 What the live view's sources allow a public version to show is listed per series in the [public release review](public-release-review.md) (30 December 2026).
 
@@ -31,7 +31,7 @@ See the [physical coverage and rights follow-up](physical-coverage-rights-follow
 
 ## Prices: public display is a release gate
 
-[ENTSO-E legal terms](https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions) link an [allow-list of free reusable data](https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869379729), dated 18 October 2023. Physical flows (12.1.g) are included for eligible publishers; day-ahead prices (12.1.d) are not on the list. Other permitted data also has exceptions, notably Moldova, Turkey, IFA, Nemo Link. A free API token, a downstream website saying “free”, a chart or a public code repository does not clear rights. Confirm the specific source, series, coverage, attribution, retention, display and raw re-export rights. Default disabled unless approved. Demonstrate price charts with obviously synthetic prices until an appropriate source is cleared. Licensed real data and synthetic values must not be silently mixed as observed data.
+[ENTSO-E legal terms](https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions) link an [allow-list of free reusable data](https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869379729), dated 18 October 2023. Physical flows (12.1.g) are included for eligible publishers; day-ahead prices (12.1.d) are not on the list. Other permitted data also has exceptions, notably Moldova, Turkey, IFA, Nemo Link. A free API token, a downstream website saying “free”, a chart or a public code repository does not clear rights. Confirm the specific source, series, coverage, attribution, retention, display and raw re-export rights. Default disabled unless approved. Made-up values must never be mixed with observed data.
 
 - Apply a source/series-specific rights policy on backend ingestion/retention/output paths. Test that blocked data cannot leak through snapshot, charts, exports, logs or metadata.
 - Show a wholesale day-ahead auction price for the delivery interval, with local time and currency; tomorrow when actually published is an auction result, not a forecast. Future not yet published is unavailable, not zero. Any future model forecast gets separate issue time and uncertainty.

@@ -135,7 +135,7 @@ export function boundaryAnchor(shapeA:Shape,shapeB:Shape):FlowAnchor|null {
   return closest&&Number.isFinite(best)?result('gap',middle(...closest),...closest):null;
 }
 
-/** Shared immutable polygon cache for the demo and live maps.
+/** The outlines' anchors, worked out once per border.
  * A reversed lookup returns the same center, with orientation re-ordered. */
 export function pairAnchors(geometries:ReadonlyMap<string,Shape>) {
   const cache=new Map<string,FlowAnchor|null>();

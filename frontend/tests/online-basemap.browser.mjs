@@ -68,57 +68,57 @@ async function evaluate(expression){const r=await call('Runtime.evaluate',{expre
 async function until(expression,timeout=20000){const end=Date.now()+timeout;while(Date.now()<end){if(await evaluate(expression))return;await new Promise(r=>setTimeout(r,150));}throw Error('Timed out: '+expression);}
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const choice='document.querySelector(".online-choice button")';
-const status=text=>until('document.querySelector(".context-label")?.textContent.includes('+JSON.stringify(text)+')');
+const status=context=>until('document.querySelector(".map-wrap")?.dataset.context==='+JSON.stringify(context));
 try{
  await call('Page.enable');await call('Runtime.enable');
  await call('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]});
  await call('Network.setCacheDisabled',{cacheDisabled:true});
  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
  await call('Page.navigate',{url:enabled.href});
- await status('LOCAL OSM CONTEXT');await until(choice+'?.textContent==="Online detailed map"');
+ await status('context');await until(choice+'?.textContent==="Online detailed map"');
  await delay(700);assert.equal(remote.length,0,'No external requests without browser opt-in');
  assert.ok(await evaluate('document.querySelector(".online-choice").textContent.includes("your IP, map area and site origin")'));
- await evaluate(choice+'.click()');await status('ONLINE OSM CONTEXT');
+ await evaluate(choice+'.click()');await status('online');
  await until('document.querySelector(".context-credit")?.textContent.includes("OpenFreeMap")');
+ // The zones stay on top of the geographic context.
+ assert.ok(await evaluate('document.querySelector("[data-zone=SE3]")!==null'));
  for(let i=0;i<10;i++){await evaluate('document.querySelector(".maplibregl-ctrl-zoom-in").click()');await delay(400);}
  await until('[...document.querySelectorAll(".place-marker.road")].some(e=>e.textContent==="Invented Road")');
  await delay(500);
  assert.ok(remote.some(r=>r.zoom>=12),'native street zoom requests after consent');
  assert.ok(remote.some(r=>r.metadata),'stable metadata discovery');
  assert.ok(await evaluate('document.querySelector(".map").querySelector("canvas")!==null'));
- // Existing data interactions remain; no synthetic/geographic value mixing.
- assert.ok(await evaluate('document.querySelectorAll("table tbody tr").length>0'));
- await evaluate(choice+'.click()');await status('LOCAL OSM CONTEXT');
+ await evaluate(choice+'.click()');await status('context');
  const offCount=remote.length;await delay(800);assert.equal(remote.length,offCount,'off stops new external requests');
- await call('Page.reload',{ignoreCache:true});await status('LOCAL OSM CONTEXT');await until(choice+'?.textContent==="Online detailed map"');await delay(700);
+ await call('Page.reload',{ignoreCache:true});await status('context');await until(choice+'?.textContent==="Online detailed map"');await delay(700);
  assert.equal(remote.length,offCount,'revocation survives reload');
  // A browser storage event from another same-origin tab revokes an
  // already-active session. Simulate only the browser-local preference event.
- await evaluate(choice+'.click()');await status('ONLINE OSM CONTEXT');
+ await evaluate(choice+'.click()');await status('online');
  await evaluate('localStorage.removeItem("control-room.openfreemap-consent.2026-12-19");window.dispatchEvent(new StorageEvent("storage",{key:"control-room.openfreemap-consent.2026-12-19",oldValue:"yes",newValue:null,storageArea:localStorage}))');
- await status('LOCAL OSM CONTEXT');await until(choice+'?.textContent==="Online detailed map"');
+ await status('context');await until(choice+'?.textContent==="Online detailed map"');
  // Consent survives reload on this origin. Then force metadata failure,
  // which clears the preference, renders trusted local fallback and stops.
- await evaluate(choice+'.click()');await status('ONLINE OSM CONTEXT');
- const consentCount=remote.length;await call('Page.reload',{ignoreCache:true});await status('ONLINE OSM CONTEXT');await delay(600);assert.ok(remote.length>consentCount);
- await evaluate(choice+'.click()');await status('LOCAL OSM CONTEXT');
- forceFailure=true;await evaluate(choice+'.click()');await status('LOCAL OSM CONTEXT');
+ await evaluate(choice+'.click()');await status('online');
+ const consentCount=remote.length;await call('Page.reload',{ignoreCache:true});await status('online');await delay(600);assert.ok(remote.length>consentCount);
+ await evaluate(choice+'.click()');await status('context');
+ forceFailure=true;await evaluate(choice+'.click()');await status('context');
  await until('document.querySelector(".online-choice [role=status]")?.textContent.includes("Online context unavailable")');
  const fallbackCount=remote.length;await delay(800);assert.equal(remote.length,fallbackCount);
  // Same-origin remembered YES must not bypass operator revocation on reload.
  // Intercept only the capability response; all other same-origin resources
  // are served by the exact embedded binary.
- forceFailure=false;await evaluate(choice+'.click()');await status('ONLINE OSM CONTEXT');
+ forceFailure=false;await evaluate(choice+'.click()');await status('online');
  await until('localStorage.getItem("control-room.openfreemap-consent.2026-12-19")==="yes"');
  // Leave the page first: tiles it is still loading must not count as requests
  // made after the revocation.
  await call('Page.navigate',{url:'about:blank'});await delay(800);
- capDisabled=true;const disabledCount=remote.length;await call('Page.navigate',{url:enabled.href});await status('LOCAL OSM CONTEXT');await delay(1000);
+ capDisabled=true;const disabledCount=remote.length;await call('Page.navigate',{url:enabled.href});await status('context');await delay(1000);
  assert.equal(await evaluate('document.querySelector(".online-choice")'),null);
  assert.equal(remote.length,disabledCount,'same-origin remembered consent cannot bypass disabled capability');
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await delay(500);
  assert.equal(await evaluate('document.documentElement.scrollWidth>innerWidth'),false);
- await call('Page.navigate',{url:disabled.href});await status('APPROXIMATE ZONES');await delay(700);
+ await call('Page.navigate',{url:disabled.href});await status('zones');await delay(700);
  assert.equal(await evaluate('document.querySelector(".online-choice")'),null);assert.equal(remote.length,disabledCount);
  assert.deepEqual(unexpected,[]);assert.equal(exceptions.length,0);
  console.log('PASS: online map opt-in, exact intercepted vector tiles through native z12+, labels, local fallback, remembered consent/revocation, no unexpected requests, mobile layout.');

@@ -1,4 +1,4 @@
-//! Owner-only policy for the opt-in private live view and its local cache. Every grant
+//! Owner-only policy for the private live view and its local cache. Every grant
 //! is `Restricted`, so an anonymous (public) viewer is always denied.
 use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, RightsKey, Viewer};
 
@@ -362,8 +362,8 @@ pub fn private_live_registry() -> Registry<'static> {
 }
 
 impl Viewer<'static> {
-    /// The operator of an explicitly opted-in private instance. Construct only
-    /// behind that opt-in and its bind/Host checks; this is not authentication.
+    /// The operator of a private instance. Construct only behind the
+    /// bind and Host checks; this is not authentication.
     pub(crate) fn local_owner() -> Self {
         Viewer(Some(COHORT))
     }

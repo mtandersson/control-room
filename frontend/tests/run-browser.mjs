@@ -23,17 +23,12 @@ const metadataStart = Number(bytes.readBigUInt64LE(24));
 bytes.fill('x', metadataStart, metadataStart + Number(bytes.readBigUInt64LE(32)));
 await writeFile(broken, bytes);
 
-const demo = {};
+const plain = {};
 const local = { CONTROL_ROOM_BASEMAP: fixture };
 const suites = [
-  { name: 'dashboard-acceptance', servers: [demo] },
-  { name: 'dashboard-acceptance-no-webgl', file: 'dashboard-acceptance', servers: [demo], args: ['--no-webgl'] },
-  { name: 'dashboard-requests', servers: [demo] },
-  { name: 'europe-demo', servers: [demo] },
-  { name: 'map-camera', servers: [demo] },
-  { name: 'live', servers: [demo] },
-  { name: 'basemap', servers: [local, demo, { CONTROL_ROOM_BASEMAP: broken }] },
-  { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, demo] },
+  { name: 'live', servers: [plain] },
+  { name: 'basemap', servers: [local, plain, { CONTROL_ROOM_BASEMAP: broken }] },
+  { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, plain] },
 ];
 
 const running = new Set();
@@ -67,9 +62,10 @@ async function waitFor(what, child, probe) {
 }
 
 async function startServer(settings) {
-  // Only the named settings, and an empty directory so no .env is read.
+  // Only the named settings, and an empty directory so no .env is read. No source
+  // is contacted and nothing is stored: a test brings its own answers.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('CONTROL_ROOM_')));
-  const child = start(server, [], { cwd: work, env: { ...env, ...settings, CONTROL_ROOM_BIND: '127.0.0.1:0' } });
+  const child = start(server, [], { cwd: work, env: { ...env, ...settings, CONTROL_ROOM_OFFLINE: '1', CONTROL_ROOM_DATABASE: '', CONTROL_ROOM_BIND: '127.0.0.1:0' } });
   return waitFor('Server', child, async () => child.output.match(/: (http:\/\/127\.0\.0\.1:\d+)/)?.[1]);
 }
 

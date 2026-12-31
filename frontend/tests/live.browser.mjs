@@ -1,4 +1,4 @@
-// The private live view in a real browser, fed with invented answers: every
+// The app in a real browser, fed with invented answers: every
 // /api/v1/live/ request is answered here, so no source is ever contacted.
 // Also prints the time to the first useful map, with cold and warm cache.
 // Usage: node frontend/tests/live.browser.mjs http://127.0.0.1:9222 http://127.0.0.1:8080 [screenshot.png]
@@ -60,7 +60,6 @@ const trend = zone => ({ mode: 'private-live-trend', zone,
   load: { status: 'ok', days: [day(2, 9000, false)], source: credit('entsoe', 'Invented exchange') } });
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
-  '/api/v1/live/se/available': () => ({ status: 204 }),
   '/api/v1/live/se': () => ({ body: sweden }),
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
@@ -145,7 +144,6 @@ try {
   // The map: Swedish readings win over the overview, which adds the rest.
   await shows('SE_1', 11); await shows('SE4', 84); await shows('DE_LU', 101);
   assert.equal(await priceOf('SE3'), '43');
-  assert.equal(await query('mode'), null, 'live is the default where it is offered');
   await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')!==null`);
   assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE3-SE4]').getAttribute('aria-label')`), /3800 MW, 95 % of capacity$/);
   assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE2-SE3]').getAttribute('aria-label')`), /5000 MW, 80 % of capacity$/);
@@ -230,9 +228,6 @@ try {
   }
   await open('/?view=sources');
   await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
-  await click('button', 'Open the synthetic demo');
-  await until(`document.querySelector('.live-return')!==null`);
-  assert.equal(await query('mode'), 'demo');
 
   // A first answer without every source is shown, then completed.
   let reads = 0;
@@ -290,14 +285,50 @@ try {
   await evaluate(`document.querySelector('.legend .more').click()`);
   await until(`document.querySelector('.legend .keys').getClientRects().length===1`);
 
-  // Where the server does not offer it, the live view is neither shown nor read.
-  answers = { '/api/v1/live/se/available': () => ({ status: 404 }) };
-  requests.length = 0;
-  await call('Page.navigate', { url: app.href });
-  await until(`document.querySelector('.price-table')!==null`);
-  assert.equal(await evaluate(`document.querySelector('main.live, .live-return')`), null);
-  assert.deepEqual(requests, ['/api/v1/live/se/available']);
+  // The map answers to the keyboard and the mouse, and never turns: the arrows
+  // would point the wrong way.
+  answers = { ...normal };
+  await screen(1440, 900);
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await open(); await shows('SE4', 84);
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4] b')!==null`);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.topbar button')).transitionDuration`), '0s');
+  const placeOf = selector => evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+  const places = async () => [await placeOf('[data-zone=SE4]'), await placeOf('[data-zone=SE_1]'), await placeOf('[data-border=SE3-SE4]')];
+  const press = async (key, code, modifiers = 0) => {
+    const event = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers };
+    await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event }); await call('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    await new Promise(resolve => setTimeout(resolve, 500));
+  };
+  const moved = (from, to) => Math.max(...from.flat().map((n, i) => Math.abs(n - to.flat()[i])));
+  await evaluate(`document.querySelector('.map canvas').focus({preventScroll:true})`);
+  const still = await places(), SHIFT = 8;
+  for (const [key, code] of [['ArrowRight', 39], ['ArrowUp', 38], ['ArrowLeft', 37], ['ArrowDown', 40]]) {
+    await press(key, code, SHIFT);
+    assert.ok(moved(still, await places()) < 1, `Shift+${key} neither turns nor tilts the map`);
+  }
+  await press('ArrowRight', 39);
+  assert.ok(moved(still, await places()) > 5, 'ArrowRight pans the map');
+  const mouse = async ([x, y]) => { for (const type of ['mousePressed', 'mouseReleased']) await call('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+  await mouse(await placeOf('.flow-marker[data-border=SE3-SE4]'));
+  await until(`document.querySelector('.link-card')?.textContent.includes('95 % of 4,000 MW')`);
+  await escape();
+  // Beside its tag, the area itself opens too.
+  const [x, y] = await placeOf('[data-zone=SE_1]');
+  await mouse([x, y - 40]);
+  await until(`document.querySelector('.zone-panel h2')?.textContent.includes('SE1')`);
+
+  // Without WebGL the page says so, and every reading is still in the tables.
+  const { identifier } = await call('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{const original=HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext=function(type,...args){return /webgl/.test(type)?null:original.call(this,type,...args);};})()` });
+  await open();
+  await until(`document.querySelector('.map-fallback')?.textContent.includes('Map unavailable')`);
+  await click('nav button', 'Links');
+  await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*95 %/s.test(r.textContent))`);
+  assert.notEqual(await evaluate(`getComputedStyle(document.querySelector('.live-table td')).userSelect`), 'none', 'readings can be copied');
+  await click('nav button', 'Areas'); await until(`document.querySelector('.inspector svg')!==null`);
+  await call('Page.removeScriptToEvaluateOnNewDocument', { identifier });
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
-  console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, no external requests.');
+  console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');
 } finally { ws.close(); }

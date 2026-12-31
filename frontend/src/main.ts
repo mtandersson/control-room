@@ -1,4 +1,4 @@
 import { mount } from 'svelte';
-import App from './App.svelte';
+import LiveDashboard from './dashboard/LiveDashboard.svelte';
 
-mount(App, { target: document.getElementById('app')! });
+mount(LiveDashboard, { target: document.getElementById('app')! });
