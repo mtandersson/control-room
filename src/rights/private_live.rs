@@ -362,8 +362,8 @@ static GRANTS: [ReviewedGrant; 44] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-svk",
         "frequency",
-        "Source: Svenska kraftnät (data.svk.se), CC BY 4.0, via Rebase Grid API. Information only; not for grid operation.",
-        "https://creativecommons.org/licenses/by/4.0/",
+        "Source: Svenska kraftnät via Rebase Grid API. CC BY 4.0 listed by Rebase, not confirmed at source. Private use; information only, not for grid operation.",
+        "https://grid.rebase.energy/docs/v1/guides/sources/",
         "https://data.svk.se/about",
     ),
     scoped(

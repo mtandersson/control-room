@@ -45,7 +45,7 @@ export { shortZone } from './zone-display.ts';
 /** The synchronous area a zone's frequency comes from. */
 export const gridArea = (zone: string) =>
   // Grids of their own, whose frequency is not read.
-  ['IS', 'CY'].includes(zone) ? null : /^(SE|NO|DK2|FI)/.test(zone) ? 'NSA' : zone === 'GB' ? 'GBSA' : zone === 'IE_SEM' ? 'ISA' : 'CESA';
+  ['IS', 'CY', 'IT_SARD'].includes(zone) ? null : /^(SE|NO|DK2|FI)/.test(zone) ? 'NSA' : zone === 'GB' ? 'GBSA' : zone === 'IE_SEM' ? 'ISA' : 'CESA';
 // Effective zoom accounts for the larger labels on wall displays.
 export const ALL_FLOWS_ZOOM = 6;
 export function isMinorFlow(mw: number|null, share: number|undefined, zoom: number) {

@@ -14,6 +14,7 @@ mod entsoe;
 mod epias;
 mod europe;
 mod explorer;
+mod frequency_history;
 mod gb;
 mod grid;
 mod history;

@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_schema_migrations.sql"),
     include_str!("migrations/0003_observation_extrema.sql"),
+    include_str!("migrations/0004_frequency_samples.sql"),
 ];
 /// The first version that keeps a list of them.
 const LISTED_FROM: i64 = 2;
@@ -332,6 +333,84 @@ impl Store {
             only_read: true,
             ..self
         }
+    }
+
+    /// Retain the newest actual frequency sample in each UTC minute. This
+    /// is a separate instantaneous quantity, not a delivery interval. Never
+    /// create history from the fetch time or alter a read-only database.
+    pub(crate) async fn save_frequency(
+        &self,
+        area: &str,
+        source: &str,
+        samples: &[Value],
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        if self.only_read {
+            return Ok(());
+        }
+        let mut minutes = BTreeMap::new();
+        for sample in samples.iter().filter(|v| {
+            v.start <= now
+                && v.value.is_finite()
+                && v.value > 0.0
+                && v.value < 1000.0
+                && !v.estimated
+                && v.end > v.start
+                && v.end - v.start <= Duration::minutes(1)
+        }) {
+            let Some(measured) = sample.start.timestamp_nanos_opt() else {
+                continue;
+            };
+            let minute = sample.start.timestamp().div_euclid(60) * 60;
+            let existing = minutes.entry(minute).or_insert((measured, sample.value));
+            if measured >= existing.0 {
+                *existing = (measured, sample.value);
+            }
+        }
+        if minutes.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.writer.begin().await?;
+        for (minute, (measured, hz)) in minutes {
+            sqlx::query("INSERT INTO frequency_samples(area,source,minute_s,measured_ns,hz) VALUES(?,?,?,?,?)
+                ON CONFLICT(area,source,minute_s) DO UPDATE SET measured_ns=excluded.measured_ns,hz=excluded.hz
+                WHERE excluded.measured_ns>frequency_samples.measured_ns OR
+                (excluded.measured_ns=frequency_samples.measured_ns AND excluded.hz<>frequency_samples.hz)")
+                .bind(area).bind(source).bind(minute).bind(measured).bind(hz).execute(&mut *tx).await?;
+        }
+        tx.commit().await
+    }
+
+    /// The newest stored measurement at or before the instant, never more
+    /// than one minute old. Use the minute key to read at most two buckets.
+    pub(crate) async fn frequency_at(
+        &self,
+        area: &str,
+        source: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Option<(DateTime<Utc>, f64)>, sqlx::Error> {
+        let Some(cutoff) = at.timestamp_nanos_opt() else {
+            return Ok(None);
+        };
+        let Some(from) = cutoff.checked_sub(60_000_000_000) else {
+            return Ok(None);
+        };
+        let start = (at.timestamp() - 60).div_euclid(60) * 60;
+        let end = at.timestamp().div_euclid(60) * 60;
+        let row = sqlx::query_as::<_, (i64, f64)>(
+            "SELECT measured_ns,hz FROM frequency_samples
+            WHERE area=? AND source=? AND minute_s BETWEEN ? AND ? AND measured_ns BETWEEN ? AND ?
+            ORDER BY measured_ns DESC LIMIT 1",
+        )
+        .bind(area)
+        .bind(source)
+        .bind(start)
+        .bind(end)
+        .bind(from)
+        .bind(cutoff)
+        .fetch_optional(&self.readers)
+        .await?;
+        Ok(row.map(|(at, hz)| (DateTime::from_timestamp_nanos(at), hz)))
     }
 
     /// Stores an answer read at `now`. Values that it repeats are not written
@@ -1177,14 +1256,23 @@ mod tests {
             [
                 (1, false, None),
                 (2, true, own.clone()),
-                (3, true, own.clone())
+                (3, true, own.clone()),
+                (4, true, own.clone())
             ]
         );
         store.writer.close().await;
         store.readers.close().await;
 
         let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-        let with = |last| [MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], last];
+        let with = |last| {
+            [
+                MIGRATIONS[0],
+                MIGRATIONS[1],
+                MIGRATIONS[2],
+                MIGRATIONS[3],
+                last,
+            ]
+        };
         let broken = with("ALTER TABLE series ADD COLUMN x TEXT; nonsense;");
         assert!(prepare(&mut connection, &path, &broken).await.is_err());
         let good = with("ALTER TABLE series ADD COLUMN x TEXT;");
@@ -1207,14 +1295,15 @@ mod tests {
             [
                 (2, true, own.clone()),
                 (3, true, own.clone()),
-                (4, true, own)
+                (4, true, own.clone()),
+                (5, true, own)
             ]
         );
         connection.close().await.unwrap();
 
         // The file is now too new for this version.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(4))));
-        let copy = dir.path().join("db.sqlite.v3.bak");
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(5))));
+        let copy = dir.path().join("db.sqlite.v4.bak");
         assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
@@ -1236,7 +1325,7 @@ mod tests {
         .fetch_all(&store.readers)
         .await
         .unwrap();
-        assert_eq!(rows, [(1, true), (2, true), (3, true)]);
+        assert_eq!(rows, [(1, true), (2, true), (3, true), (4, true)]);
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&store.readers)
             .await

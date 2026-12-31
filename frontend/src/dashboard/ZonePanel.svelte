@@ -4,6 +4,7 @@
   import CapacityShareBar from './CapacityShareBar.svelte';
   import DayPrices from './DayPrices.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
+  import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
   import NetLine from './NetLine.svelte';
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
@@ -76,7 +77,7 @@
     <ZoneBalance now={data.now} flowStale={data.connections.some(b => b.flow_status === 'stale')} zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/>
     <ProductionBars production={data.production} usual={data.usual} error={data.productionError}/>
   {:else}<HistoricalZoneDetails zone={data.zoneId} at={data.when} {theme}/>{/if}
-  <div class="panel-foot">{#if gridArea(data.zoneId)}{#if historical}<span class="frequency-unavailable">Grid frequency not stored for this hour.</span>{:else}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}{/if}<button type="button" class="plain-link" onclick={onArea}>{historical ? 'Current area' : 'All about'} {shortZone(data.zoneId)} →</button></div>
+  <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)}/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>{historical ? 'Current area' : 'All about'} {shortZone(data.zoneId)} →</button></div>
 </MapDetailPanel>
 
 <style>
@@ -98,6 +99,5 @@
   .share.full { color: var(--map-full); font-weight: 700; }
   .peak-sources { margin: 8px 0; padding: 0; list-style: none; font-size: 10px; color: var(--muted); }
   .peak-sources li { margin: 4px 0; overflow-wrap: anywhere; }
-  .frequency-unavailable { color:var(--muted); font-size:11px; }
   .panel-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 </style>

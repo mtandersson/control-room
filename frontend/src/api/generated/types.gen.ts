@@ -395,6 +395,7 @@ export type EuropeSnapshot = {
      * When the answer was put together.
      */
     generated_at: string;
+    historical_frequency?: HistoricalFrequency | null;
     /**
      * Names the kind of answer. Always the same.
      */
@@ -603,6 +604,49 @@ export type FrequencySample = {
      * Frequency in Hz; 50 is nominal.
      */
     hz: number;
+};
+
+/**
+ * Stored frequency at one historical instant, with every area represented.
+ */
+export type HistoricalFrequency = {
+    /**
+     * The four supported synchronous areas, never filled from another area.
+     */
+    areas: Array<HistoricalFrequencyArea>;
+    /**
+     * The selected map instant.
+     */
+    at: string;
+};
+
+/**
+ * One of the synchronous areas at the selected instant.
+ */
+export type HistoricalFrequencyArea = {
+    /**
+     * Synchronous area identifier (NSA, CESA, GBSA or ISA).
+     */
+    id: string;
+    sample: HistoricalFrequencySample | null;
+};
+
+/**
+ * One actual frequency measurement, not an interpolation or hourly mean.
+ */
+export type HistoricalFrequencySample = {
+    /**
+     * Actual measurement timestamp, at or before the requested map instant.
+     */
+    at: string;
+    /**
+     * Measured frequency in Hz.
+     */
+    hz: number;
+    /**
+     * Credit of the source of this measurement.
+     */
+    source: Credit;
 };
 
 /**

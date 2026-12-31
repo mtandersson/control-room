@@ -6,6 +6,7 @@
   import AreaView from './AreaView.svelte';
   import EnergyMap from './EnergyMap.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
+  import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
   import ThemeButton from './ThemeButton.svelte';
   import HistoryView from './HistoryView.svelte';
   import DataView from './DataView.svelte';
@@ -148,7 +149,7 @@
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
   {#if view !== 'coverage' && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}

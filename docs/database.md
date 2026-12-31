@@ -24,6 +24,7 @@ The tables are defined by the files in [`src/migrations/`](../src/migrations).
 | --- | --- |
 | `series` | A measure in an area, from one source and in one unit |
 | `observations` | One value of a series for one interval |
+| `frequency_samples` | Actual frequency point in one UTC minute for a synchronous area/source |
 | `fetches` | How the reads of one kind of request have gone, and what range they cover |
 | `schema_migrations` | A version of the tables that the file has had: when it was applied, and by which version of the app |
 
@@ -46,7 +47,16 @@ The tables are defined by the files in [`src/migrations/`](../src/migrations).
   `core`, `ntc`, `offered`). Those measures are not comparable.
 - Figures per day and month are stored as published, with the day or month as the
   interval. What the page shows per day from finer values is worked out on
-  reading. Grid frequency is not stored.
+  reading. Frequency is stored separately as one actual timestamped sample per
+  UTC minute, synchronous area and permitted publisher. Only correctly labelled subminute or one-minute frequency measurements
+  are retained, not coarse hourly readings. The newest sample in
+  a minute wins; its original measurement timestamp (nanoseconds) is retained.
+  The existing live reads supply this history; no extra provider requests or
+  preexisting history is invented. At continuous collection of all four areas
+  the upper bound is about 2.1 million rows per year; a synthetic month of
+  four areas (172,800 rows) occupied 8.7 MB, about 100 MiB/year at that rate
+  before journal/backup overhead. Actual size depends on coverage. Absent
+  reads produce gaps.
 
 For example, the latest prices in SE3:
 
