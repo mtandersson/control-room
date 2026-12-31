@@ -521,6 +521,101 @@ try {
   answers = { ...normal, '/api/v1/live/se': never, '/api/v1/live/frequency': never };
   await open(); await shows('SE4', 84); await shows('DE_LU', 101);
 
+  // The historical zone drawer uses only the stored completed-hour route.
+  // Hold the first request while dragging: only the newest selection may show.
+  const historyCalls = [], storedCredit = credit('fixture','Invented stored source');
+  let firstHistoryAt, releaseHistory, historyActive=0, maxHistoryActive=0;
+  const heldHistory = new Promise(resolve=>releaseHistory=resolve);
+  const storedReading = (type,mw,missing=[],estimated=false)=>({type,mw,missing,estimated,source:mw===null?null:storedCredit});
+  const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:storedCredit,estimated:false});
+  const storedFrame = (zone,at,off) => ({
+    mode:'private-live-zone-history',zone,at,
+    hours:Array.from({length:24},(_,i)=>{
+      const complete = off!==3 || i<17;
+      const start = Date.parse(at)-(24-i)*HOUR;
+      const other = zone==='SE4'?'SE3':'SE4';
+      return {start:iso(start),end:iso(start+HOUR),comparable:complete,
+        generation:complete?[storedReading('solar',off===0?888:zone==='SE4'?120:300,[],i===23)]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
+        load:complete?storedReading('load',90):storedReading('load',90,['invented omitted region']),
+        storage:complete?[storedReading('battery',10)]:[],
+        flows:complete?[storedFlow('FI',zone,20),storedFlow(zone,other,i===0?10:30)]:[storedFlow('FI',zone,null),storedFlow(zone,other,0)],
+        missing:complete?[]:['wind', 'FI flow']};
+    }),
+  });
+  answers = {...normal,
+    '/api/v1/live/europe':query=>{
+      const body=europe(query.get('zone')),at=query.get('at');
+      if(!at)return {body};
+      return {body:{...body,at,zones:body.zones.map(z=>({...z,price:z.price&&{...z.price,start:at,end:iso(Date.parse(at)+HOUR)}})),borders:body.borders.map(b=>({...b,flow:b.flow&&{...b.flow,at}}))}};
+    },
+    '/api/v1/live/zone-history':async query=>{
+      const at=query.get('at'),zone=query.get('zone'),first=firstHistoryAt===undefined;
+      firstHistoryAt??=Date.parse(at);
+      const off=Math.round((firstHistoryAt-Date.parse(at))/HOUR);
+      historyCalls.push({at,zone}); historyActive++; maxHistoryActive=Math.max(maxHistoryActive,historyActive);
+      if(first)await heldHistory;
+      historyActive--;
+      return off===4?{status:503,body:{code:'database_unavailable',message:'Invented stored-history error.'}}:{body:storedFrame(zone,at,off)};
+    },
+  };
+  await open('/?zone=SE4');
+  await until(`document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
+  const earlier = () => evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
+  await earlier(); await until(`document.querySelector('.history-details')?.textContent.includes('Reading stored history')`);
+  for(let tries=0; tries<100&&!historyCalls.length;tries++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(historyCalls.length,1);
+  assert.equal(await evaluate(`document.querySelector('.zone-panel')?.textContent.includes('Production now')`),false);
+  await earlier(); await earlier();
+  assert.equal(historyCalls.length,1);
+  assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('888')`));
+  releaseHistory();
+  await until(`document.querySelector('.history-details .net')?.textContent.includes('+10')`);
+  assert.equal(historyCalls.length,2);
+  assert.equal(Date.parse(historyCalls[1].at),firstHistoryAt-2*HOUR);
+  assert.equal(maxHistoryActive,1);
+  assert.match(await text('.history-details'), /Completed hour:.*end exclusive.*24\/24 comparable hours/s);
+  assert.match(await text('.history-details .residual'), /\+10 MW/);
+  await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
+  assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
+  assert.match(await text('.history-details'), /Grid frequency \/ stations.*No stored historical frequency/s);
+  await click('.history-details .choices button','Net exchange');
+  await click('.history-details summary','Hourly values as a table');
+  assert.match(await text('.history-details .history-table'), /-10.*\+10/s);
+  await click('.history-details summary','Hourly values as a table');
+
+  await earlier();
+  await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
+  assert.match(await text('.history-details'), /Solar.*0 MW.*Wind.*No stored wind interval/s);
+  assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
+  assert.match(await text('.history-details'), /Incomplete flow readings.*Not accounted for.*Unavailable/s);
+  assert.match(await text('.history-details'), /Not enough comparable hours for a daily estimate/);
+  await earlier();
+  await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
+  assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('120 MW')`));
+
+  // Return to a cached frame, and then choose another zone at the same instant.
+  await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
+  await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
+  await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
+  await until(`document.querySelector('.history-details .net')?.textContent.includes('+10')`);
+  const beforeZone=historyCalls.length;
+  await click('.map-buttons button','Nordics'); await click('.zone-marker[data-zone=SE3]');
+  await until(`document.querySelector('.history-details')?.textContent.includes('300 MW')`);
+  assert.equal(historyCalls[beforeZone].zone,'SE3');
+  assert.equal(historyCalls[beforeZone].at,historyCalls[1].at);
+  assert.equal(maxHistoryActive,1);
+  await screen(390,844,true); await theme('light');
+  await until(`document.querySelector('main.live')?.dataset.theme==='light'`);
+  await until(`document.querySelector('.zone-panel').getBoundingClientRect().width<390`);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
+  assert.match(await text('.history-details'), /24\/24 comparable hours/);
+  await screen(1440,900); await theme('dark');
+  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
+  await click('.time-bar button','Now');
+  await until(`document.querySelector('.history-details')===null && document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
+  answers={...normal};
+
   // Failures are stated and nothing is made up.
   answers = { ...normal, '/api/v1/live/se': () => ({ status: 500 }) };
   await open(); await shows('SE4', 84);

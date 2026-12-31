@@ -1,0 +1,103 @@
+import type { HistoryHour, HistoryReading, ZoneHistory } from '../api/generated/types.gen';
+import type { HistoryKey } from './history-frames';
+import type { Reading } from './model';
+import type { Balance } from './balance';
+import type { BalancePart } from './balance-panel';
+import { summarizeBalanceHours } from './balance.ts';
+import { balancePanel } from './balance-panel.ts';
+
+const HOUR = 3_600_000;
+export const HISTORY_HOURS = 24;
+const finite = (value: number|null|undefined): value is number => value != null && Number.isFinite(value);
+
+/** The selected map instant is the end of the last completed hour. Verify
+ * exact identity and all 24 consecutive intervals before showing any frame. */
+export function checkedHistory(frame: ZoneHistory, key: HistoryKey): ZoneHistory {
+  if (frame.mode !== 'private-live-zone-history' || frame.zone !== key.zone || Date.parse(frame.at) !== key.at
+      || !Array.isArray(frame.hours) || frame.hours.length !== HISTORY_HOURS
+      || frame.hours.some((hour,i) => !hour || Date.parse(hour.start) !== key.at - (HISTORY_HOURS-i)*HOUR
+        || Date.parse(hour.end) !== key.at - (HISTORY_HOURS-1-i)*HOUR))
+    throw new Error('Stored history does not match the selected hour.');
+  return frame;
+}
+
+/** Signed from the selected zone's perspective: positive is an export. */
+export function borderNet(zone: string, flow: HistoryHour['flows'][number]): number|null {
+  if (!finite(flow.mw) || (flow.a !== zone && flow.b !== zone)) return null;
+  return flow.a === zone ? flow.mw : -flow.mw;
+}
+const reported = (rows: HistoryReading[]): number|null => {
+  const values = rows.flatMap(r => finite(r.mw) ? [r.mw] : []);
+  return values.length ? values.reduce((a,b)=>a+b,0) : null;
+};
+const complete = (r: HistoryReading) => finite(r.mw) && r.missing.length === 0;
+const sum = (values: number[]) => values.reduce((a,b)=>a+b,0);
+
+/** Keep exact individual reported values even when the whole-zone comparison
+ * is unavailable. The server's comparable flag applies only to known series. */
+export function historicalHour(zone: string, hour: HistoryHour) {
+  const at = Date.parse(hour.start);
+  const production = reported(hour.generation), storage = reported(hour.storage);
+  const load = finite(hour.load?.mw) ? hour.load.mw : null;
+  const productionComplete = hour.generation.length > 0 && hour.generation.every(complete);
+  const loadComplete = !!hour.load && complete(hour.load);
+  const storageComplete = hour.storage.every(complete);
+  const flows = hour.flows.map(flow=>borderNet(zone,flow));
+  const flowComplete = flows.every(finite);
+  const exchangeKnown = flowComplete && flows.length > 0;
+  const imports = exchangeKnown ? sum(flows.map(v=>Math.max(0,-v!))) : null;
+  const exports = exchangeKnown ? sum(flows.map(v=>Math.max(0,v!))) : null;
+  const net = exchangeKnown ? exports! - imports! : null;
+  const comparable = hour.comparable && hour.missing.length === 0 && productionComplete && loadComplete && storageComplete && flowComplete;
+  // Empty storage or connection lists are not measured zeros. For a comparison
+  // of known scopes, omit them from the reported sum and identify that caveat.
+  const supply = comparable ? production! + (imports ?? 0) : null;
+  const demand = comparable ? load! + (storage ?? 0) + (exports ?? 0) : null;
+  const difference = supply !== null && demand !== null ? supply - demand : null;
+  const estimated = hour.generation.some(r=>r.estimated) || !!hour.load?.estimated || hour.storage.some(r=>r.estimated) || hour.flows.some(f=>f.estimated);
+  const reasons: Partial<Record<BalancePart,string>> = {
+    production: hour.generation.length ? 'No generation reading for this hour.' : 'No reported generation series.',
+    load: 'No load reading for this hour.',
+    storage: hour.storage.length ? 'No storage reading for this hour.' : 'No reported storage series.',
+    imports: hour.flows.length ? 'One or more border readings are missing.' : 'No catalog connections.',
+    exports: hour.flows.length ? 'One or more border readings are missing.' : 'No catalog connections.',
+  };
+  return { at, production, storage, load, imports, exports, net, supply, demand, difference,
+    comparable, productionComplete, loadComplete, estimated, reasons, exchangeKnown };
+}
+
+/** Reuse the live operator presentation, but permit totals/residual only for
+ * a comparable stored hour. Known complete border exchange is independent of
+ * gaps in production/load and is never derived from a production surplus. */
+export function historicalBalance(history: ZoneHistory) {
+  const hour = history.hours.at(-1)!;
+  const all = history.hours.map(h=>historicalHour(history.zone,h));
+  const shown = all.at(-1)!;
+  const read = (mw:number|null) => mw === null ? null : { mw, at: shown.at };
+  const day = summarizeBalanceHours(Date.parse(history.at), all.filter(h=>h.supply!==null && h.demand!==null)
+    .map(h=>({at:h.at,supply:h.supply!,demand:h.demand!})));
+  const balance: Balance = {
+    at: shown.comparable ? shown.at : null, production:read(shown.production), load:read(shown.load),
+    storage:read(shown.storage), imports:read(shown.imports), exports:read(shown.exports), difference:shown.difference,
+    missing:hour.missing, lacks:'', loadLacks:'', day,
+  };
+  const parts = balancePanel(balance,false,false,!!hour.flows.length);
+  const netStatus = shown.net !== null ? shown.net > 0 ? 'Net exporter' : shown.net < 0 ? 'Net importer' : 'Balanced exchange'
+    : hour.flows.length ? 'Incomplete flow readings' : 'No catalog connections';
+  return { ...shown, hour, day, panel:{ ...parts, net:shown.net, netStatus },
+    dayEstimated: all.some(h=>h.comparable && h.estimated) };
+}
+
+export type HistoryMetric = 'generation'|'load'|'exchange';
+/** A chart point is one actual completed UTC hour. Incomplete known scope
+ * is a gap; measured zero is retained, and border exchange is signed. */
+export function historicalReadings(history: ZoneHistory, metric: HistoryMetric): Reading[] {
+  return history.hours.map(hour=>{
+    const f = historicalHour(history.zone,hour);
+    const value = metric === 'generation' ? (f.productionComplete ? f.production : null)
+      : metric === 'load' ? (f.loadComplete ? f.load : null) : f.net;
+    const estimated = metric === 'generation' ? hour.generation.some(r=>r.estimated)
+      : metric === 'load' ? !!hour.load?.estimated : hour.flows.some(r=>r.estimated);
+    return {start:hour.start,end:hour.end,value,unit:'MW',source:'',quality:value===null?'missing':estimated?'estimated':'reported'};
+  });
+}

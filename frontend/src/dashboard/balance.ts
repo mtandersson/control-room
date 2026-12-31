@@ -69,11 +69,9 @@ const DAY_HOURS = 24, GAP = .05, PERSISTENCE = .75;
 function dayBalance(now: number, generation: Hours[], load: Hours, storage: Hours[],
   borders: { sign: number; hours: Hours }[]): DayBalance {
   const end = Math.floor(now / HOUR) * HOUR;
-  const day: DayBalance = { end, hours: 0, last: null, percent: null, estimate: null };
   const expected = [...generation, load, ...storage, ...borders.map(b => b.hours)];
-  if (!generation.length || !load.size) return day;
-  let input = 0, output = 0, positive = 0, negative = 0;
-  for (let h = end - DAY_HOURS * HOUR; h < end; h += HOUR) {
+  const reported: HourTotals[] = [];
+  if (generation.length && load.size) for (let h = end - DAY_HOURS * HOUR; h < end; h += HOUR) {
     if (!expected.every(s => s.has(h))) continue;
     let supply = generation.reduce((sum, s) => sum + s.get(h)!, 0);
     let demand = storage.reduce((sum, s) => sum + s.get(h)!, load.get(h)!);
@@ -81,7 +79,19 @@ function dayBalance(now: number, generation: Hours[], load: Hours, storage: Hour
       const netImport = b.sign * b.hours.get(h)!;
       supply += Math.max(netImport, 0); demand += Math.max(-netImport, 0);
     }
-    day.hours++; day.last = h;
+    reported.push({ at: h, supply, demand });
+  }
+  return summarizeBalanceHours(end, reported);
+}
+type HourTotals = { at: number; supply: number; demand: number };
+/** Compare only reported complete hours. The caller establishes the source
+ * and time coverage; no missing hour is extrapolated. */
+export function summarizeBalanceHours(end: number, reported: HourTotals[]): DayBalance {
+  const day: DayBalance = { end, hours: 0, last: null, percent: null, estimate: null };
+  let input = 0, output = 0, positive = 0, negative = 0;
+  for (const { at, supply, demand } of reported) {
+    if (at < end - DAY_HOURS * HOUR || at >= end) continue;
+    day.hours++; day.last = Math.max(day.last ?? at, at);
     input += supply; output += demand;
     const scale = Math.max(supply, demand);
     if (scale > 0) {

@@ -1,7 +1,7 @@
 import { sums } from './balance.ts';
 import type { Balance } from './balance';
 
-type Part = 'production' | 'imports' | 'load' | 'storage' | 'exports';
+export type BalancePart = 'production' | 'imports' | 'load' | 'storage' | 'exports';
 const GROUPS = [
   { key: 'in', label: 'In', parts: [
     { key: 'production', label: 'Production' },
@@ -12,7 +12,7 @@ const GROUPS = [
     { key: 'storage', label: 'Into storage' },
     { key: 'exports', label: 'Export' },
   ] },
-] as const satisfies readonly { key: 'in'|'out'; label: string; parts: readonly { key: Part; label: string }[] }[];
+] as const satisfies readonly { key: 'in'|'out'; label: string; parts: readonly { key: BalancePart; label: string }[] }[];
 
 /** A single scale and hour for the operator panel. Unknown readings stay
  * absent: a missing border is not a measured zero, nor is missing charging. */

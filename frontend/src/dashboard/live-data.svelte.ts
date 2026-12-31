@@ -104,7 +104,7 @@ export class LiveData {
     });
     $effect(() => () => frames.stop());
     // Read production only for a zone someone is looking at.
-    const watched = $derived(this.#watching() ? this.zoneId : null);
+    const watched = $derived(this.#watching() && this.when === null ? this.zoneId : null);
     $effect(() => {
       const zone = watched;
       this.production = null; this.productionError = ''; this.usual = null;
