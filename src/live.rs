@@ -111,6 +111,8 @@ pub async fn router(
     let trend = trend::Trend::new(fetch.clone(), store.clone());
     let power = power::Power::new(fetch, post, store);
     if !offline {
+        // Before the first request, whose answer depends on it.
+        collector.began.get_or_init(std::time::Instant::now);
         tokio::spawn(collector.clone().collect());
     }
     Ok(europe::router(collector.clone())

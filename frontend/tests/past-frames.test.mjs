@@ -6,7 +6,7 @@ import { pastFrames } from '../src/dashboard/past-frames.ts';
 const HOUR = 3_600_000;
 function setup() {
   const requests = [], shown = [];
-  const read = wanted => new Promise((done, fail) => requests.push({ ...wanted, done: () => done({ hour: wanted.at / HOUR, progress: { read: 1, total: 1 } }), fail }));
+  const read = wanted => new Promise((done, fail) => requests.push({ ...wanted, done: () => done({ hour: wanted.at / HOUR, next_change_ms: 60_000, progress: { read: 1, total: 1 } }), fail }));
   const frames = pastFrames(read, (frame, failed) => shown.push(failed ? 'failed' : frame.hour), () => 100 * HOUR);
   const want = hour => frames.want({ at: hour * HOUR, zone: 'SE3' });
   return { requests, shown, frames, want };

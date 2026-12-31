@@ -20,7 +20,7 @@ const maximum = mw => ({ at: iso(quarter), a_to_b: mw, b_to_a: mw });
 const PRICES = { SE1: 11, SE2: 12, SE3: 43, SE4: 84 };
 const credit = (id, attribution) => ({ id, attribution, terms: 'https://example.invalid/terms', source: 'https://example.invalid/' });
 const sweden = {
-  refreshing: false, mode: 'private-live', generated_at: iso(quarter),
+  refreshing: false, mode: 'private-live', generated_at: iso(quarter), next_change_ms: 60_000,
   zones: Object.entries(PRICES).map(([id, value]) => ({ id, price: series(value), load: series(value * 100) })),
   flow_status: 'ok', fingrid_status: null, energinet_status: 'stale', capacity_status: 'ok',
   links: [{ name: 'SouthWest Link', a: 'SE3', b: 'SE4', capacity_now: maximum(1200) }],
@@ -34,20 +34,20 @@ const mapPrices = { SE_1: 11, SE_2: 12, SE3: 43, SE4: 84, DK_1: 95, DE_LU: 101, 
 const flow = (a, b, mw, max, kind = 'nordic', source = 'svk') => ({ a, b, flow: { at: iso(quarter), mw, ...(source && { source }) }, flow_status: 'ok',
   capacity_kind: kind, capacity_now: maximum(max), capacity_at_flow: maximum(max) });
 const europe = zone => ({
-  mode: 'private-live-europe', generated_at: iso(quarter), at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
+  mode: 'private-live-europe', generated_at: iso(quarter), next_change_ms: 60_000, at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
   borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), flow('SE3', 'SE4', 3800, 4000), flow('FI', 'SE3', -120, 1200),
     flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
   series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
 });
 // What the server sends when some sources have not answered yet.
-const partial = { ...sweden, refreshing: true, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
+const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
   zones: sweden.zones.map(z => ({ ...z, load: pending })),
   settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })) };
-const partialMap = zone => { const all = europe(zone); return { ...all, progress: { keyed: true, read: 4, failed: 0, total: 9 },
+const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
-const production = zone => ({ zone, generation_status: 'ok', consumption_status: 'ok', consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
-const frequency = { areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
+const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
+const frequency = { next_change_ms: 60_000, areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
 // A whole year, then a month in which only one fuel is known.
 const mix = (zone, level) => ({
   mode: 'private-live-mix', zone, level: level ?? 'zone', levels: ['zone', 'country'], country: 'SE', status: 'ok',

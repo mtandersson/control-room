@@ -149,10 +149,15 @@ impl Fetched {
     /// Whether to read again: `ttl` after an answer, `retry` after a failure.
     /// A time ahead of the clock says nothing, so then too.
     pub fn due(this: Option<Self>, now: DateTime<Utc>, ttl: Duration, retry: Duration) -> bool {
-        this.is_none_or(|f| {
-            let wait = if f.failed { retry } else { ttl };
-            now < f.attempted || now - f.attempted >= wait
-        })
+        this.is_none_or(|f| f.left(now, ttl, retry).is_zero())
+    }
+    /// How long until it is to be read again.
+    pub fn left(&self, now: DateTime<Utc>, ttl: Duration, retry: Duration) -> Duration {
+        let wait = if self.failed { retry } else { ttl };
+        if now < self.attempted {
+            return Duration::zero();
+        }
+        (self.attempted + wait - now).max(Duration::zero())
     }
     pub fn status(this: Option<Self>) -> &'static str {
         match this {

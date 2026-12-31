@@ -1,8 +1,8 @@
 /** Shapes of the private production and frequency routes. */
 type TypeSeries = { type: string; points: { start: string; end: string; value: number }[] };
 /** `consumption` holds `load`, and what storage took in, which load leaves out. */
-export type Production = { zone: string; generation_status: string; generation: TypeSeries[]; consumption_status: string; consumption: TypeSeries[] };
-export type Frequency = { areas: { id: string; status: string; latest: { at: string; hz: number }|null; samples: { at: string; hz: number }[] }[] };
+export type Production = { next_change_ms: number; zone: string; generation_status: string; generation: TypeSeries[]; consumption_status: string; consumption: TypeSeries[] };
+export type Frequency = { next_change_ms: number; areas: { id: string; status: string; latest: { at: string; hz: number }|null; samples: { at: string; hz: number }[] }[] };
 const NAMES: Record<string, string> = {
   nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
   wind_onshore: 'Wind', wind_offshore: 'Offshore wind', solar: 'Solar', fossil_gas: 'Gas', fossil_hard_coal: 'Hard coal',

@@ -46,7 +46,7 @@
   }
   function selectZone(id: string) {
     data.zone = liveZone(id);
-    void data.readEurope();
+    data.readEurope();
     if (view === 'map') { chosenLink = null; panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
   }
   // The wall view fills the screen when the browser allows it. Opened by its
@@ -83,7 +83,7 @@
     const restore = () => {
       view = viewFrom(); chosenLink = null;
       const asked = new URLSearchParams(location.search).get('zone');
-      if (asked) { data.zone = asked; void data.readEurope(); }
+      if (asked) { data.zone = asked; data.readEurope(); }
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
