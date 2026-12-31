@@ -208,6 +208,12 @@ try {
   // The other views, reached by button and by address.
   await click('nav button', 'Areas'); await until(`document.querySelector('.inspector')!==null`);
   assert.equal(await query('view'), 'area');
+  const swedishChoices = [['SE_1', 'Sweden SE1'], ['SE_2', 'Sweden SE2'], ['SE3', 'Sweden SE3'], ['SE4', 'Sweden SE4']];
+  const choices = selector => evaluate(`Array.from(document.querySelector(${JSON.stringify(selector)}).options, o => [o.value, o.textContent])`);
+  await until(`document.querySelector('.inspector select')?.options.length===53`);
+  const rawZones = (await evaluate(`fetch('/api/v1/zones').then(r=>r.json())`)).map(z => [z.id, z.label]);
+  const expectedChoices = [...swedishChoices, ...rawZones.filter(([id]) => !swedishChoices.some(([se]) => se === id))];
+  assert.deepEqual(await choices('.inspector select'), expectedChoices);
   await until(dailyWarning);
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
@@ -241,6 +247,20 @@ try {
   // The zone chosen last is remembered, and a link that names another wins.
   await open('/?view=history');
   await until(`document.querySelector('#trend-title')?.textContent.includes('SE2')`);
+  const trendSelect = 'section[aria-labelledby=trend-title] select';
+  await until(`document.querySelector(${JSON.stringify(trendSelect)})?.options.length===53`);
+  assert.deepEqual(await choices(trendSelect), expectedChoices);
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(trendSelect)}).value`), 'SE_2');
+  for (const [id, label] of swedishChoices.slice(0, 2)) {
+    const before = requests.length;
+    await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(trendSelect)});s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(`document.querySelector('#trend-title')?.textContent.endsWith(${JSON.stringify(label)})`);
+    await until(`new URLSearchParams(location.search).get('zone')===${JSON.stringify(id.replace('_', ''))}`);
+    await until(`document.querySelector(${JSON.stringify(trendSelect)})?.value===${JSON.stringify(id)}`);
+    // The real browser must exercise the canonical ID, not merely display the option.
+    for (let tries = 0; !requests.slice(before).includes('/api/v1/live/trend?zone=' + id) && tries < 100; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(requests.slice(before).includes('/api/v1/live/trend?zone=' + id));
+  }
   await open('/?view=history&zone=SE3');
   await until(`/2026-01-14/.test(document.body.textContent) && /2025-11/.test(document.body.textContent)`);
 

@@ -7,7 +7,7 @@
   import { shortZone } from './price-scale';
   import type { PriceScale } from './price-scale';
   import type { Theme } from './theme';
-  import { formatInstant, formatValue } from './model';
+  import { formatInstant, formatValue, zoneChoices } from './model';
   import { ENTSOE, shareOfMaximum } from './europe-model';
   import { at, latest, spotValuePerHour } from './live-model';
   import { note, provider, readings, rounded } from './live-text';
@@ -18,7 +18,7 @@
 <aside id="zone-details" class="panel inspector" aria-label="Selected zone details">
   <div class="section-header"><h2>{data.zone}</h2>
     <select aria-label="Select bidding zone" value={data.zoneId} onchange={e => onSelect(e.currentTarget.value)}>
-      {#each data.anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
+      {#each zoneChoices(data.anchors) as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
     </select>
   </div>
   {#if !data.place}

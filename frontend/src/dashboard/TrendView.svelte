@@ -5,7 +5,7 @@
   import { oneOf, recall, remember } from './remember';
   import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
-  import { dayStart, formatValue, iso } from './model';
+  import { dayStart, formatValue, iso, zoneChoices } from './model';
   import { leftOut, perDay, perMonth } from './trend-model';
   import { fromNed, listed } from './live-power';
   import NedCredit from './NedCredit.svelte';
@@ -55,7 +55,7 @@
   <h2 id="trend-title">Price and consumption · {name}</h2>
   <div class="choices">
     <select aria-label="Select zone for price and consumption" value={zone} onchange={e => onSelect(e.currentTarget.value)}>
-      {#each anchors as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
+      {#each zoneChoices(anchors) as anchor (anchor.id)}<option value={anchor.id}>{anchor.label}</option>{/each}
     </select>
     <div class="group" role="group" aria-label="Price or consumption">
       <button type="button" aria-pressed={measure === 'price'} onclick={() => measure = 'price'}>Price</button>
