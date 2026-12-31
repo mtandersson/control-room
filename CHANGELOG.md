@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.6.0](https://github.com/mtandersson/control-room/compare/v0.5.0...v0.6.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* the server always reads its sources, and CONTROL_ROOM_ENABLE_PRIVATE_LIVE is no longer read. Listening on anything but loopback, as in a container, needs CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1. CONTROL_ROOM_OFFLINE=1 starts the server without contacting any source. /api/v1/snapshot, /api/v1/series, /api/v1/sources and /api/v1/borders are gone.
+
+### New features
+
+* **live:** ask for new data when the server expects it ([132cc3c](https://github.com/mtandersson/control-room/commit/132cc3c9b922c0652213e25cd7cc770ce3604b7f))
+* **live:** flag persistent daily zone balance gaps ([9a30969](https://github.com/mtandersson/control-room/commit/9a30969e1612fa7850957e20cd07e8e1de77e37d)), refs [#234](https://github.com/mtandersson/control-room/issues/234)
+* **live:** let the map price colours use a fixed scale ([16ff1b5](https://github.com/mtandersson/control-room/commit/16ff1b582477b9952cd61695293b443a48a27cf3)), refs [#193](https://github.com/mtandersson/control-room/issues/193)
+* **live:** make in and out clear headings with sums in the energy balance ([0bf82a5](https://github.com/mtandersson/control-room/commit/0bf82a566cba9196ae1791c8526db27a12b88f87)), refs [#219](https://github.com/mtandersson/control-room/issues/219)
+* **live:** remember the visitor's choices between visits ([16ff1b5](https://github.com/mtandersson/control-room/commit/16ff1b582477b9952cd61695293b443a48a27cf3)), refs [#194](https://github.com/mtandersson/control-room/issues/194)
+* **live:** show more on the map when zooming in ([73c9c32](https://github.com/mtandersson/control-room/commit/73c9c320a215e4584989a0e20ef85d094487f7dc)), refs [#215](https://github.com/mtandersson/control-room/issues/215)
+* **live:** show the same value everywhere, from one collection for all of Europe ([2d68999](https://github.com/mtandersson/control-room/commit/2d689999bb59c849afe10670739dc6a9c704400f)), refs [#180](https://github.com/mtandersson/control-room/issues/180)
+* **live:** show the theme button as a sun or a moon ([0d3acdc](https://github.com/mtandersson/control-room/commit/0d3acdcecd231f4dc1a76e799f4f01d79cb681b2)), refs [#186](https://github.com/mtandersson/control-room/issues/186)
+* **live:** show what production is normal and what is not reported ([71483c6](https://github.com/mtandersson/control-room/commit/71483c69b5fc8c7453e53ec766d864d99e5792d5))
+* remove the demo mode with invented data ([e64d186](https://github.com/mtandersson/control-room/commit/e64d1860c26a03e4ae711884684926899147eee9)), refs [#185](https://github.com/mtandersson/control-room/issues/185)
+* show directional price spreads and hourly flow values ([#221](https://github.com/mtandersson/control-room/issues/221)) ([c783b1e](https://github.com/mtandersson/control-room/commit/c783b1ee331241cdb8c6d1f553238b9c1ccbf0a0))
+
+
+### Bug fixes
+
+* adjust cross-border flow arrows and set four zone positions ([217fb2a](https://github.com/mtandersson/control-room/commit/217fb2ae65c503d038396daf893438b97bf37cd2))
+* **deps:** update dependency maplibre-gl to v6 ([f516eaf](https://github.com/mtandersson/control-room/commit/f516eaf514ba48ae09ce045680bbb3841675a8c4))
+* **deps:** update rust crate reqwest to 0.13 ([d815c7e](https://github.com/mtandersson/control-room/commit/d815c7e96a271bfe4628b4dcefb5a99ea7425cde))
+* **deps:** update rust crate sha2 to 0.11 ([301760b](https://github.com/mtandersson/control-room/commit/301760b64209720d674d3442332b317b52f015bd))
+* **deps:** update rust crate sqlx to 0.9 ([b1fb50f](https://github.com/mtandersson/control-room/commit/b1fb50f697da3fe9debd05b0970510e05f8d20d1))
+
 ## [0.5.0](https://github.com/mtandersson/control-room/compare/v0.4.0...v0.5.0) (2026-12-30)
 
 
