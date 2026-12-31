@@ -2,6 +2,7 @@
   import MixView from './MixView.svelte';
   import TrendView from './TrendView.svelte';
   import ValuesDisclosure from './ValuesDisclosure.svelte';
+  import CompareTrend from './CompareTrend.svelte';
   import type { Theme } from './theme';
   import { formatValue } from './model';
   import { settledDays } from './live-model';
@@ -11,6 +12,7 @@
 </script>
 
 <TrendView zone={data.zoneId} anchors={data.anchors} {theme} {onSelect}/>
+<CompareTrend zone={data.zoneId} anchors={data.anchors} {theme}/>
 <MixView zone={data.zoneId} anchors={data.anchors} {theme} {onSelect}/>
 {#if data.snapshot?.monthly_status === 'pending'}<p class="notice">Monthly consumption: {note('pending')}</p>{/if}
 {#if !data.snapshot}

@@ -442,6 +442,53 @@ try {
   await until(`document.querySelector('section[aria-labelledby=trend-title] details').open`);
   assert.ok(await evaluate(`(()=>{const e=document.querySelector('[aria-label="History values"]');e.focus();e.scrollTop=e.scrollHeight;return e===document.activeElement&&e.tabIndex===0&&getComputedStyle(e).maxHeight==='380px'&&e.scrollTop>0;})()`));
 
+  // Compare explicitly chosen zones on aligned completed periods. No eager
+  // request for other zones; measure/range switches reuse the loaded series.
+  const comparisonRequests = () => requests.filter(r=>r.startsWith('/api/v1/live/trend?'));
+  const beforeCompare = comparisonRequests().length;
+  assert.ok(await evaluate("document.querySelector('.comparison-chart')===null"));
+  await new Promise(resolve=>setTimeout(resolve,200));
+  assert.equal(comparisonRequests().length,beforeCompare,'no extra history requests until adding a zone');
+  const addCompare = id => evaluate(`(()=>{const s=document.querySelector('.comparison select[aria-label="Add comparison zone"]');s.value=${JSON.stringify(id)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const selectCompare = (label,value) => evaluate(`(()=>{const s=document.querySelector('.comparison select[aria-label="'+${JSON.stringify(label)}+'"]');s.value=String(${JSON.stringify(value)});s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  answers = {...normal, '/api/v1/live/trend': q=>{
+    const zone=q.get('zone'), result=trend(zone);
+    const value=zone==='SE3'?0:zone==='SE4'?-12:zone==='FI'?30:50;
+    return {body:{...result,price:{...result.price,days:[day(4,value+2,true),day(3,value+1,false),day(2,value,false),day(0,9999,false)]},load:{...result.load,sources:zone==='NL'?[{attribution:'Invented NED contribution',source:'https://ned.nl/',terms:'https://ned.nl/terms'}]:result.load.sources}}};
+  }};
+  await addCompare('SE4');
+  await until("document.querySelector('.comparison .comparison-chart svg')!==null");
+  await until("document.querySelector('.comparison tbody').textContent.includes('-12')");
+  assert.ok(comparisonRequests().slice(beforeCompare).includes('/api/v1/live/trend?zone=SE4'));
+  const comparisonCells = () => evaluate("[...document.querySelectorAll('.comparison tbody tr')].map(r=>[...r.cells].map(c=>c.textContent.trim()))");
+  let comparedRows = await comparisonCells();
+  assert.equal(comparedRows.length,90);
+  assert.ok(comparedRows.some(r=>r[1]==='0'&&r[2]==='-12'));
+  assert.ok(comparedRows.every(r=>!r.includes('9999')&&!r.includes('9,999')));
+  assert.ok(comparedRows.some(r=>r.slice(1).every(v=>v==='Unavailable')));
+  await addCompare('FI');
+  await until("[...document.querySelectorAll('.comparison tbody td:nth-child(4)')].some(c=>c.textContent.trim()==='30')");
+  await addCompare('NL');
+  await until("document.querySelector('.comparison select[aria-label=\"Add comparison zone\"]').disabled");
+  await until("[...document.querySelectorAll('.comparison tbody td:nth-child(5)')].some(c=>c.textContent.trim()==='50')");
+  assert.equal(await evaluate("document.querySelectorAll('.comparison thead th').length"),5);
+  const loadedCompare=comparisonRequests().length;
+  await selectCompare('Comparison measure','load');
+  await until("document.querySelector('.comparison h3').textContent.includes('MW')");
+  assert.ok(await evaluate("Array.from(document.querySelectorAll('.comparison .compare-legend li')).some(li=>li.textContent.includes('Netherlands')&&li.querySelector('a[href=\"https://ned.nl\"] img[alt=\"Nationaal Energie Dashboard\"]'))"));
+  assert.match(await text('.comparison'),/trend API provides up to 400 preceding days/);
+  await selectCompare('Comparison range','30');
+  await until("document.querySelectorAll('.comparison tbody tr').length===30");
+  assert.equal(comparisonRequests().length,loadedCompare);
+  await screen(320,800,true);
+  await evaluate("document.querySelector('.comparison details').open=true");
+  await until("innerWidth<=320 && document.documentElement.scrollWidth<=document.documentElement.clientWidth");
+  assert.ok(await evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth"),JSON.stringify(await evaluate("[...document.querySelectorAll('body *')].map(e=>({tag:e.tagName,c:e.className?.baseVal??e.className,x:e.getBoundingClientRect().left,r:e.getBoundingClientRect().right,w:e.clientWidth,s:e.scrollWidth})).filter(e=>e.r>innerWidth+1&&e.x<innerWidth).slice(0,30)")));
+  await screen(1440,900);
+  await evaluate("document.querySelector('.comparison button[aria-label=\"Remove Sweden SE4\"]').click()");
+  await until("document.querySelectorAll('.comparison thead th').length===4");
+  answers=normal;
+
   // The production mix: chart and table per year and month, zone and country.
   const mixRow = n => text(`section[aria-labelledby=mix-title] tbody tr:nth-child(${n})`);
   await until(`document.querySelector('section[aria-labelledby=mix-title] .chart svg path')!==null`);
