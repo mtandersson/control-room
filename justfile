@@ -31,6 +31,10 @@ arrows:
     fi
     cd frontend && exec node node_modules/vite/bin/vite.js --config arrow-editor/vite.config.ts
 
-# Write the page's TypeScript types again after a change to the answers.
+# Regenerate the API contracts after a change to routes or responses.
 types:
-    CONTROL_ROOM_WRITE_TYPES=1 cargo test --locked --lib the_page_has_the_types_of_the_answers
+    bash scripts/api-contract.sh write
+
+# Verify the checked-in contracts without rewriting any files.
+check-types:
+    bash scripts/api-contract.sh check
