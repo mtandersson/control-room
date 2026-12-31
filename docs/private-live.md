@@ -300,14 +300,15 @@ Two routes behind the zone panel and the Areas view, both from the Rebase Grid A
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
 as SE1–SE4) and returns, in MW,
-actual generation by type for the last 30 hours. Most zones use ENTSO-E.
+actual generation by type for the last 30 hours, or 60 for Albania and
+North Macedonia, which report a day at a time during the next morning. Most zones use ENTSO-E.
 DK1 and DK2 use preliminary [Energinet production](https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime)
 via Rebase ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 Only five-minute intervals with both plant size classes, onshore and offshore
 wind and solar are counted. The map averages them over complete hours.
 Danish load still comes from ENTSO-E. The map adds
 `&timeline=true` to include up to 169 hours of stored values.
-Each refresh requests only the latest 30 hours. Older hours appear as
+Each refresh requests only those hours. Older hours appear as
 the database accumulates observations. The response also includes eSett's
 settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
@@ -350,7 +351,7 @@ in those years is not adjusted for.
 - Each day counts once. With fewer than 30 days, or a single year, nothing is
   given for the hour.
 - A type that reported at least three quarters of the time in the last month, but
-  has no value for the last 30 hours, has `silent_since`. The page names it and
+  has no value for those hours, has `silent_since`. The page names it and
   shows no value. After a month without values it is no longer mentioned.
 - The page passes evenly from one hour's figures to the next.
 - What cannot be read is tried again after 15 minutes, one type at a time.
