@@ -165,3 +165,25 @@ test('hours between the national figure and the sum have no net, however long th
   for (const hour of [100, 167]) assert.equal(readNet(series, T0 + hour * HOUR), null);
   assert.deepEqual([readNet(series).at, readNet(series).net], [T0 + 165 * HOUR, -30]);
 });
+test('hours before a source that lacks someone takes over are compared in full', () => {
+  // The Netherlands: NED until hour 1, then ENTSO-E without most small plants.
+  const values = { ...production({ wind_onshore: points([0, 1], 400), combined_heat_and_power: points([0, 1], 100) }, { load: points([0, 1], 500) }),
+    partial: [{ type: 'wind_onshore', missing: ['most small plants'], points: points([2, 3], 90) }],
+    consumption_partial: [{ type: 'load', missing: ['what most small plants supply'], points: points([2, 3], 200) }] };
+  const b = zoneBalance('Z', values, []);
+  assert.deepEqual([b.at, b.difference, b.lacks, b.loadLacks], [T0 + HOUR, 0, '', '']);
+  assert.deepEqual([...localNetSeries(values).history.keys()], [T0, T0 + HOUR]);
+});
+test('consumption without a part of the zone is shown but never compared', () => {
+  const values = { ...production({ wind: points(four, 100) }, {}), consumption_partial: [{ type: 'load', missing: ['Northern Ireland'], points: points(four, 80) }] };
+  const b = zoneBalance('Z', values, []);
+  assert.deepEqual([b.at, b.load.mw, b.difference, b.loadLacks], [null, 80, null, 'Northern Ireland']);
+  assert.equal(b.day.hours, 0);
+  assert.equal(localNetSeries(values).latest, null);
+});
+test('the net of a source that is late is from its own last hour', () => {
+  const values = { ...production({ nuclear: points([0, 1], 100) }, { load: points([0, 1], 150) }), generated_at: new Date(T0 + 12 * HOUR).toISOString(),
+    partial: [{ type: 'nuclear', missing: [], points: points([2, 3], 100) }], consumption_partial: [{ type: 'load', missing: ['x'], points: points([2, 3], 120) }] };
+  const { latest } = localNetSeries(values);
+  assert.deepEqual([latest.at, latest.net, latest.lacks], [T0 + HOUR, -50, '']);
+});

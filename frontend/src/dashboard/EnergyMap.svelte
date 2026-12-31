@@ -9,7 +9,7 @@
   import { zones, isGeometryZone, zoneById } from './geometry';
   import { after, FALLBACK_MS, waitOf } from './repeat';
   import { localNet, localNetSeries } from './balance';
-  import { direction, formatValue, getJson } from './model';
+  import { direction, formatInstant, formatTime, formatValue, getJson } from './model';
   import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
@@ -196,12 +196,14 @@
       const detail = document.createElement('small');
       const mw = (n:number) => formatValue(Math.round(n));
       const amount = Math.sign(net.net) * Math.round(Math.abs(net.net));
-      detail.textContent = `${net.lacks ? '≥ ' : ''}${amount > 0 ? '+' : ''}${mw(amount)} MW`;
+      // A source can be up to a day late. That is told, not passed off as now.
+      const late = netHour === null && Date.now() - net.at > 6 * 3_600_000, hour = new Date(net.at).toISOString();
+      detail.textContent = `${net.lacks ? '≥ ' : ''}${amount > 0 ? '+' : ''}${mw(amount)} ${late ? `at ${formatTime(hour).split(' ')[0]}` : 'MW'}`;
       if (amount > 0) detail.className = 'positive';
       // What is missing could turn a shortage into a surplus.
       if (amount < 0) detail.className = net.lacks ? '' : 'negative';
       element.append(detail);
-      element.title += ` · Net ${detail.textContent} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW${net.lacks ? ` · Incomplete: ${net.lacks}` : ''}`;
+      element.title += ` · Net ${detail.textContent}${late ? ` (${formatInstant(hour)})` : ''} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW${net.lacks ? ` · Incomplete: ${net.lacks}` : ''}`;
       element.setAttribute('aria-label', bare ? element.title : 'Open ' + element.title);
     }
     if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});

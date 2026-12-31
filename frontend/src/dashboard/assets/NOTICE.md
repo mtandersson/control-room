@@ -11,3 +11,6 @@ The lines between zones inside one country keep the source accuracy of about 8 k
 # Lakes and towns
 
 `map-detail.json`, shown when zoomed in, holds lakes and towns from [Natural Earth](https://www.naturalearthdata.com/) 1:10m (public domain). `scripts/make-map-detail.py` rebuilds it.
+# NED logo
+
+`ned-logo.svg` is the logo of [Nationaal Energie Dashboard](https://ned.nl), without its editor's metadata. It is not under this project's licence. [NED's terms](https://ned.nl/nl/algemene-voorwaarden) (article 8.2) ask for it wherever its figures are used, and it is shown for that only.

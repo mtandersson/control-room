@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NedCredit from './NedCredit.svelte';
   import type { LiveData } from './live-data.svelte';
   let { data }: { data: LiveData } = $props();
   // What both answers use is named once.
@@ -20,7 +21,7 @@
     </table></div>
   </section>
 {/if}
-<section class="panel"><h2>Production and grid frequency</h2><p class="notice">Production and consumption come from ENTSO-E via Rebase. Danish generation uses <a href="https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime">Energinet</a> via Rebase, preliminary five-minute values averaged hourly under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Great Britain uses Elexon for generation. Frequency: Svenska kraftnät (Nordic), MAVIR (continental), Elexon BMRS (Great Britain) and EirGrid (Ireland).</p></section>
+<section class="panel"><h2>Production and grid frequency</h2><p class="notice">Production and consumption come from ENTSO-E via Rebase. Danish generation uses <a href="https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime">Energinet</a> via Rebase, preliminary five-minute values averaged hourly under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Great Britain uses Elexon, Türkiye EPİAŞ via Rebase, and Ireland's consumption is EirGrid's via Rebase. The Netherlands uses NED via Rebase, with ENTSO-E for the hours that NED does not have yet. Frequency: Svenska kraftnät (Nordic), MAVIR (continental), Elexon BMRS (Great Britain) and EirGrid (Ireland).</p><NedCredit/></section>
 
 <style>
   section { margin-bottom: 14px; }

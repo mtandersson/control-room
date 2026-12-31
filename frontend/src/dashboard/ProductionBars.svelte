@@ -1,9 +1,11 @@
 <script lang="ts">
   import type { Production, Usual } from './api';
   import { formatInstant, formatTime, formatValue } from './model';
-  import { latestMix, listed } from './live-power';
+  import { latestMix, listed, sourceOf } from './live-power';
+  import NedCredit from './NedCredit.svelte';
   import type { MixRow } from './live-power';
   let { production, usual, error }: { production: Production|null; usual: Usual|null; error: string } = $props();
+  let source = $derived(sourceOf(production));
   let mix = $derived(production ? latestMix(production, usual) : null);
   // More than the usual delay of an hour or two.
   let behind = $derived(production?.generation_status === 'ok' && !!mix?.at && Date.now() - Date.parse(mix.at) > 3 * 3_600_000);
@@ -17,7 +19,7 @@
 <div class="head"><h3>Production now</h3>{#if mix?.rows.length}<span>{whole(mix.total)} MW{mix.rows.some(r => r.missing.length) ? ', incomplete' : ''}</span>{/if}</div>
 {#if mix && (mix.rows.length || mix.silent.length)}
   <ul>{#each mix.rows as row (row.type)}
-    <li title={explain(row.usual)}><span class="name">{row.name}{#if row.apart}<small>at {formatTime(row.at)}</small>{/if}</span>
+    <li title={explain(row.usual)}><span class="name">{row.name}{#if row.apart}<small>at {Date.now() - Date.parse(row.at) > 12 * 3_600_000 ? formatInstant(row.at) : formatTime(row.at)}</small>{/if}</span>
       <span class="track"><i class={[row.level, row.missing.length && 'partial']} style:width={place(row.mw)}></i>{#if row.usual}<b style:left={place(row.usual.normal)}></b>{/if}</span>
       <strong class={row.level}>{#if row.level}<span aria-hidden="true">{row.level === 'above' ? '▲' : '▼'}</span><span class="sr-only">{row.level} normal, </span>{/if} {whole(row.mw)}</strong>{#if row.usual}<span class="sr-only">{explain(row.usual)}</span>{/if}
       {#if row.missing.length}<small class="silent">Incomplete, without {listed(row.missing)}</small>{/if}</li>
@@ -32,7 +34,9 @@
     <p>Normal is the middle value at the same hour, within 15 days of today's date, in up to three earlier years. Above and below are outside what nine days in ten had.</p>
   {:else if usual?.reading}<p>Reading earlier years to show what is normal…</p>{/if}
   {#if behind}<p class="behind">The source is late: most values are from {formatInstant(mix.at!)}.</p>{/if}
-  <p>{production?.generation_source === 'rebase-energinet' ? 'Energinet via Rebase (preliminary)' : production?.generation_source === 'elexon' ? 'Elexon' : 'ENTSO-E via Rebase'}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
+  <p>{source.name}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
+  {#if source.note}<p>{source.note}</p>{/if}
+  {#if production?.generation_source === 'rebase-ned'}<NedCredit/>{/if}
 {:else}
   <p>{error || (production ? 'No production values for this zone.' : 'Reading production…')}</p>
 {/if}

@@ -4,7 +4,8 @@
 use super::catalog::{grid_entity, zone_id};
 use super::grid::{self, Pace};
 use super::net::{Fetch, allowed_in, loopback_host, midnight};
-use super::power::{GENERATION, generation_hours, listing};
+use super::origins::{GENERATION, entsoe_lacks};
+use super::power::{generation_hours, listing};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Series, Store, Value};
@@ -325,9 +326,9 @@ impl Service {
             types: Vec::new(),
             source: None,
         };
-        // The ENTSO-E baseline does not describe Elexon or Energinet plant classes.
+        // The ENTSO-E baseline does not describe other sources' types.
         let Some(credit) =
-            credit().filter(|_| !matches!(entity.as_str(), "GB" | "DK-DK1" | "DK-DK2"))
+            credit().filter(|_| !matches!(entity.as_str(), "GB" | "DK-DK1" | "DK-DK2" | "TR"))
         else {
             return Ok(body);
         };
@@ -371,7 +372,9 @@ impl Service {
             (-1..=length).rev().map(move |n| hour - Duration::hours(n))
         });
         let hours: Vec<_> = hours.collect();
-        let names: BTreeSet<&String> = kinds.keys().chain(silences.keys()).collect();
+        let names = kinds.keys().chain(silences.keys());
+        // What is usual there is as low as the figures.
+        let names: BTreeSet<&String> = names.filter(|k| !entsoe_lacks(&zone, k)).collect();
         body.types = names
             .into_iter()
             .map(|kind| Type {

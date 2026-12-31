@@ -4,10 +4,12 @@
 //! - day-ahead price: Nord Pool N2EX auction as published by NESO, in GBP
 //! - fallback price: Elexon's APX market index, a within-day measure, in GBP
 //! - flows and generation per fuel: Elexon Insights `FUELINST`
+//! - demand: Elexon's initial demand outturn
 //!
 //! None of them needs a key. Pounds are converted to euro in `rates`.
 use super::net::{Fetch, iso, url};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use chrono_tz::Europe::London;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -146,6 +148,44 @@ pub(super) async fn generation(
     Some(kinds)
 }
 
+/// Half-hourly demand on the transmission grid in MW, without what power stations
+/// and pumped storage use and what is exported. Small plants on the local grids
+/// are not in it: they are seen as lower demand.
+pub(super) async fn demand(
+    fetch: &Fetch,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Option<Vec<Point>> {
+    #[derive(Deserialize)]
+    struct Page {
+        data: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        #[serde(rename = "publishTime")]
+        published: DateTime<Utc>,
+        #[serde(rename = "startTime")]
+        start: DateTime<Utc>,
+        #[serde(rename = "initialDemandOutturn")]
+        demand: Option<f64>,
+    }
+    // Asked for by British days.
+    let day = |at: DateTime<Utc>| at.with_timezone(&London).date_naive().to_string();
+    let query = [
+        ("settlementDateFrom", &*day(from)),
+        ("settlementDateTo", &day(to)),
+    ];
+    let body = fetch(url(&format!("{ELEXON}/demand/outturn"), &query)).await?;
+    let mut page: Page = serde_json::from_slice(&body).ok()?;
+    page.data.sort_by_key(|row| row.published);
+    let rows = page.data.into_iter().filter(|row| row.start >= from);
+    let points = rows.filter_map(|row| {
+        let end = row.start + Duration::minutes(30);
+        Some((row.start, (end, row.demand?)))
+    });
+    Some(ordered(points.collect()))
+}
+
 /// The N2EX day-ahead auction, hourly in GMT, GBP/MWh.
 pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
     #[derive(Deserialize)]
@@ -266,6 +306,9 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
                 .collect();
             json!({ "data": data })
         }
+        _ if url.path().ends_with("demand/outturn") => {
+            json!({"data": [{"publishTime": now, "startTime": recent, "initialDemandOutturn": 100}]})
+        }
         _ => {
             json!({"data": [{"startTime": recent, "dataProvider": "APXMIDP", "price": 50, "volume": 1}]})
         }
@@ -323,6 +366,24 @@ mod tests {
             flow(&fetch, "border:DE-LU~FR", Duration::hours(12), Utc::now())
                 .await
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_latest_figure_for_a_half_hour_of_demand_counts() {
+        let row = |start: &str, published: &str, mw: Option<i32>| json!({"publishTime": published, "startTime": start, "initialDemandOutturn": mw});
+        let (first, second) = ("2030-01-01T10:00:00Z", "2030-01-01T10:30:00Z");
+        let fetch = serve(json!({"data": [
+            row(first, second, Some(300)),
+            row(first, first, Some(200)),
+            row(second, second, None),
+            row("2030-01-01T09:30:00Z", second, Some(100)),
+        ]}));
+        let from: DateTime<Utc> = first.parse().unwrap();
+        let points = demand(&fetch, from, from + Duration::hours(1)).await;
+        assert_eq!(
+            points,
+            Some(vec![(from, from + Duration::minutes(30), 300.0)])
         );
     }
 
