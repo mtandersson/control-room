@@ -32,6 +32,7 @@ const ALIVE: Duration = Duration::from_secs(20);
 
 /// An answer that is worth asking for again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Changed {
     /// `/api/v1/live/europe`
@@ -144,6 +145,15 @@ struct Service {
     closing: watch::Receiver<bool>,
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/changes",
+    operation_id = "subscribeChanges",
+    responses(
+        (status = 200, description = "SSE stream; each unnamed data event contains a JSON array, initially and on heartbeat empty. No replay guarantee.", body = Vec<Changed>, content_type = "text/event-stream", headers(("X-Accel-Buffering" = String, description = "no"))),
+        (status = 403, description = "Private live access denied"),
+    )
+))]
 async fn changes(State(service): State<Service>, headers: HeaderMap) -> Response {
     if !loopback_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -164,6 +174,14 @@ pub(super) fn router(collector: Arc<Collector>, closing: watch::Receiver<bool>) 
     Router::new()
         .route("/api/v1/live/changes", get(changes))
         .with_state(service)
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(changes))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

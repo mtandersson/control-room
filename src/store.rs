@@ -106,7 +106,9 @@ pub struct Key {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "Interval")]
+#[cfg_attr(test, schema(as = Interval))]
 pub struct Value {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
@@ -137,6 +139,7 @@ impl Value {
 
 /// What there is to show of something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,

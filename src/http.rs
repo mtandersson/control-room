@@ -25,9 +25,29 @@ pub fn router_with_basemap(basemap: Basemap) -> Router {
     Router::new()
         .route("/health/live", get(health))
         .route("/health/ready", get(health))
-        .route("/api/v1/zones", get(|| async { Json(&ZONES[..]) }))
+        .route("/api/v1/zones", get(zones))
         .merge(crate::basemap::router(basemap))
         .fallback(static_asset)
+}
+
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/zones",
+    operation_id = "getZones",
+    responses(
+        (status = 200, description = "Approximate bidding zone label points", body = Vec<crate::places::Zone>),
+    )
+))]
+async fn zones() -> Json<&'static [crate::places::Zone]> {
+    Json(&ZONES[..])
+}
+
+#[cfg(test)]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(zones))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 /// Always a success while the server runs: restarting it does not help against a

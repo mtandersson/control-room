@@ -9,6 +9,7 @@ use super::origins::{CONSUMPTION, Kind, Origin, Read, TypeSeries, described, ori
 use super::parts::{self, Partial, Parts};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
+use crate::store::Value as Interval;
 use crate::store::{Answer, Fetched, Key, Measure, Status, Store, Value};
 use axum::{
     Json, Router,
@@ -67,7 +68,9 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
 
 /// Energy of one complete market day.
 #[derive(Clone, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "ProductionDay")]
+#[cfg_attr(test, schema(as = ProductionDay))]
 struct Day {
     date: NaiveDate,
     #[serde(rename = "type")]
@@ -159,19 +162,24 @@ impl Part {
 
 /// One type's values from the sources chosen for them.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "TypeSeries")]
+#[cfg_attr(test, schema(as = TypeSeries))]
 struct Shown {
     #[serde(rename = "type")]
     kind: String,
     /// Average power in MW.
-    points: Vec<Value>,
+    points: Vec<Interval>,
     /// Set where some of them are from a second source or lack someone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[cfg_attr(test, schema(value_type = Rest))]
     partial: Option<Rest>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "PartialFrom")]
+#[cfg_attr(test, schema(as = PartialFrom))]
 struct Rest {
     /// The first of those values.
     from: DateTime<Utc>,
@@ -664,8 +672,10 @@ impl Power {
 }
 
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Production {
     #[ts(type = "'private-live-production'")]
+    #[cfg_attr(test, schema(schema_with = super::api::private_live_production))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -673,8 +683,10 @@ pub(super) struct Production {
     zone: String,
     generation_name: &'static str,
     /// What to know of the figures.
+    #[cfg_attr(test, schema(required = true))]
     generation_note: Option<&'static str>,
     generation_status: Status,
+    #[cfg_attr(test, schema(required = true))]
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
     generation: Vec<Shown>,
@@ -687,23 +699,30 @@ pub(super) struct Production {
     sources: Vec<Credit>,
 }
 #[derive(Clone, Copy, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "FrequencySample")]
+#[cfg_attr(test, schema(as = FrequencySample))]
 struct Sample {
     at: DateTime<Utc>,
     hz: f64,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "FrequencyArea")]
+#[cfg_attr(test, schema(as = FrequencyArea))]
 struct Area {
     /// Synchronous area code.
     id: &'static str,
     status: Status,
+    #[cfg_attr(test, schema(required = true))]
     latest: Option<Sample>,
     samples: Vec<Sample>,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Frequency {
     #[ts(type = "'private-live-frequency'")]
+    #[cfg_attr(test, schema(schema_with = super::api::private_live_frequency))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -713,7 +732,10 @@ pub(super) struct Frequency {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::IntoParams))]
+#[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    #[cfg_attr(test, param(required = true, value_type = String))]
     zone: Option<String>,
     #[serde(default)]
     timeline: bool,
@@ -723,6 +745,19 @@ fn reply<T: Serialize>(body: T) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/production",
+    operation_id = "getProduction",
+    params(Selection),
+    responses(
+        (status = 200, description = "Successful response", body = Production, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
+        (status = 403, description = "Private live access denied"),
+        (status = 404, description = "Unknown or unsupported bidding zone"),
+        (status = 500, description = "Could not complete read"),
+    )
+))]
 async fn production(
     State(service): State<Arc<Power>>,
     Query(selection): Query<Selection>,
@@ -746,6 +781,16 @@ async fn production(
     }
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/frequency",
+    operation_id = "getFrequency",
+    responses(
+        (status = 200, description = "Successful response", body = Frequency, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 403, description = "Private live access denied"),
+        (status = 500, description = "Could not complete read"),
+    )
+))]
 async fn frequency(State(service): State<Arc<Power>>, headers: HeaderMap) -> Response {
     if !loopback_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -761,6 +806,14 @@ pub(super) fn router(service: Power) -> Router {
         .route("/api/v1/live/production", get(production))
         .route("/api/v1/live/frequency", get(frequency))
         .with_state(Arc::new(service))
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(production, frequency))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

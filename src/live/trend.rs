@@ -53,7 +53,9 @@ enum Wanted<'a> {
 const PRICE_UNIT: &str = "EUR/MWh";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "TrendDay")]
+#[cfg_attr(test, schema(as = TrendDay))]
 struct Day {
     date: NaiveDate,
     /// Of the values there are, weighted by their length.
@@ -65,6 +67,7 @@ struct Day {
     /// Who the day's figures leave out.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[cfg_attr(test, schema(value_type = String))]
     missing: Option<&'static str>,
     #[serde(skip)]
     #[ts(skip)]
@@ -418,15 +421,19 @@ impl Trend {
 }
 
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "TrendSeries")]
+#[cfg_attr(test, schema(as = TrendSeries))]
 struct SeriesView {
     status: Status,
     /// Oldest first; a day without any value is left out.
     days: Vec<Day>,
     sources: Vec<Credit>,
     /// What to know of the figures.
+    #[cfg_attr(test, schema(required = true))]
     note: Option<&'static str>,
     /// Set where the prices are converted to EUR.
+    #[cfg_attr(test, schema(required = true))]
     rate_source: Option<Credit>,
 }
 impl SeriesView {
@@ -441,9 +448,12 @@ impl SeriesView {
     }
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "Trend")]
+#[cfg_attr(test, schema(as = Trend))]
 pub(super) struct Body {
     #[ts(type = "'private-live-trend'")]
+    #[cfg_attr(test, schema(schema_with = super::api::private_live_trend))]
     mode: &'static str,
     zone: String,
     price: SeriesView,
@@ -451,10 +461,26 @@ pub(super) struct Body {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::IntoParams))]
+#[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    #[cfg_attr(test, param(required = true, value_type = String))]
     zone: Option<String>,
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/trend",
+    operation_id = "getTrend",
+    params(Selection),
+    responses(
+        (status = 200, description = "Successful response", body = Body, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
+        (status = 403, description = "Private live access denied"),
+        (status = 404, description = "Unknown or unsupported bidding zone"),
+        (status = 500, description = "Could not complete read"),
+    )
+))]
 async fn trend(
     State(service): State<Arc<Trend>>,
     Query(selection): Query<Selection>,
@@ -482,6 +508,14 @@ pub(super) fn router(service: Trend) -> Router {
     Router::new()
         .route("/api/v1/live/trend", get(trend))
         .with_state(Arc::new(service))
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(trend))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

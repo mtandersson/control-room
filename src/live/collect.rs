@@ -118,6 +118,7 @@ pub(super) fn in_sweden(spec: &Spec) -> bool {
 
 /// How far the collection has come, counted in reads.
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Progress {
     pub keyed: bool,
     pub read: usize,

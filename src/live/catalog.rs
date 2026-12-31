@@ -66,8 +66,10 @@ impl CatalogCapacity {
 }
 /// Which capacity measure a border has. They are not comparable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 #[ts(rename = "CapacityKind")]
+#[cfg_attr(test, schema(as = CapacityKind))]
 pub(super) enum Kind {
     /// JAO flow-based maximum bilateral exchange, Nordic region.
     Nordic,
