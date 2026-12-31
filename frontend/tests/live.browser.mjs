@@ -171,6 +171,7 @@ try {
   assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE_2-SE3]').getAttribute('aria-label')`), /5000 MW, 80 % of capacity$/);
   assert.equal(await text('.flow-marker[data-border=SE3-SE4] b.full'), '95 %');
   assert.equal(await text('.flow-marker[data-border=SE_2-SE3] b.warn'), '80 %');
+  assert.ok(await evaluate(`(()=>{const group=document.querySelector('.flow-choice'), legend=document.querySelector('.legend .scale');return getComputedStyle(group).position==='absolute' && group.getAttribute('aria-label')==='Which flows to draw' && legend.lastElementChild.textContent==='no price' && getComputedStyle(legend.querySelector('i')).height==='10px';})()`));
   if (process.argv[4]) await writeFile(process.argv[4], Buffer.from((await call('Page.captureScreenshot')).data, 'base64'));
 
   // Small flows are drawn on request.
@@ -432,6 +433,14 @@ try {
   await click('section[aria-labelledby=trend-title] button', 'Consumption');
   await until(`document.querySelector('section[aria-labelledby=trend-title] tbody').textContent.includes('9,000')`);
   assert.match(await evaluate(`document.querySelector('section[aria-labelledby=trend-title]').textContent`), /Incomplete on 1 day, the latest [\d-]+: without an invented region/);
+  // The shared disclosure remains keyboard-operable and its named scroll
+  // region can be focused and scrolled without changing the table's facts.
+  const trendSummary='section[aria-labelledby=trend-title] details > summary';
+  await evaluate(`document.querySelector(${JSON.stringify(trendSummary)}).focus()`);
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await until(`document.querySelector('section[aria-labelledby=trend-title] details').open`);
+  assert.ok(await evaluate(`(()=>{const e=document.querySelector('[aria-label="History values"]');e.focus();e.scrollTop=e.scrollHeight;return e===document.activeElement&&e.tabIndex===0&&getComputedStyle(e).maxHeight==='380px'&&e.scrollTop>0;})()`));
 
   // The production mix: chart and table per year and month, zone and country.
   const mixRow = n => text(`section[aria-labelledby=mix-title] tbody tr:nth-child(${n})`);
@@ -465,6 +474,13 @@ try {
 
   assert.equal(await evaluate(`document.body.textContent.split('Invented exchange').length`), 2, 'a source is named once');
   assert.match(await evaluate(`document.querySelector('[aria-labelledby=rates-title]').textContent`), /GBP\s*0\.8\s*2026-01-14\s*Invented bank/);
+  assert.ok(await evaluate(`(()=>{const links=[...document.querySelectorAll('[aria-labelledby=rates-title] a')];return links.length===2 && links[0].textContent==='Invented bank' && links[1].href==='https://example.invalid/terms' && links.every(a=>a.target==='_blank'&&a.rel==='noreferrer');})()`));
+  // The same legend and utilization components preserve the wall's single
+  // bar and scale (no map-only "no price" item) rather than a diverging bar.
+  await open('/?view=wall');
+  await until(`document.querySelector('.wall-panel .link .track i')!==null`);
+  const wallBar=await evaluate(`(()=>{const track=document.querySelector('.wall-panel .link .track'), i=track.querySelector('i'), legend=document.querySelector('.wall-panel .scale');return {share:track.parentElement.querySelector('b').textContent,ratio:i.getBoundingClientRect().width/track.getBoundingClientRect().width,level:i.className,legend:legend.textContent,height:getComputedStyle(legend.querySelector('i')).height};})()`);
+  assert.ok(Math.abs(wallBar.ratio-.95)<.01 && wallBar.level.includes('full') && !wallBar.legend.includes('no price') && Math.abs(parseFloat(wallBar.height)-10)<.1,JSON.stringify(wallBar));
 
   // Towns are named once the map is zoomed in, and not before.
   await open(); await until(`document.querySelector('.maplibregl-ctrl-zoom-in')!==null && document.querySelector('.zone-marker')!==null`);
@@ -747,11 +763,16 @@ try {
   await open();
   await until(`document.querySelector('.legend .error')?.textContent === 'Prices and flows: Invented reason.'`);
   assert.equal(await priceOf('SE4'), null);
-  answers = { ...normal, '/api/v1/live/production': failing(404, 'unknown_zone', 'Invented reason.'), '/api/v1/live/trend': failing(503, 'database_unavailable', 'Invented reason.') };
+  answers = { ...normal, '/api/v1/live/production': failing(404, 'unknown_zone', 'Invented reason.'), '/api/v1/live/trend': failing(503, 'database_unavailable', 'Invented reason.'), '/api/v1/live/mix': failing(503, 'database_unavailable', 'Invented mix reason.') };
   await open('/?view=area&zone=SE4');
   await until(`document.body.textContent.includes('Production is unavailable. Invented reason.')`);
   await open('/?view=history&zone=SE4');
   await until(`document.body.textContent.includes('The history is unavailable. Invented reason.')`);
+  await until(`document.querySelector('section[aria-labelledby=mix-title] [role=alert]')?.textContent.includes('Invented mix reason.')`);
+  answers={...normal};
+  await click('section[aria-labelledby=trend-title] [role=alert] button','Try again');
+  await click('section[aria-labelledby=mix-title] [role=alert] button','Try again');
+  await until(`document.querySelector('section[aria-labelledby=trend-title] .chart svg')!==null && document.querySelector('section[aria-labelledby=mix-title] .chart svg')!==null`);
   answers = { ...normal, '/api/v1/live/se': () => ({ body: { ...sweden, mode: 'synthetic' } }) };
   await open(); await until(`document.querySelector('[role=alert]')?.textContent.includes('Unexpected mode')`);
   answers = { ...normal };
@@ -842,13 +863,13 @@ try {
   // The explorer sends a fresh query for each sort/filter and uses the
   // server cursor only when extending the same result.
   const calls = [], chartCalls = [];
-  let denyPage=false, denyChart=false, completeExport=false;
+  let denyPage=false, denyChart=false, completeExport=false, chartHasValues=false;
   const catalog = ['a','b'].map((source,i) => ({ id:i+1, measure:'physical_flow', area_kind:'border',
     area:'SE3', to_area:'SE4', source, variant:'', unit:'MW' }));
   answers = { ...normal,
     '/api/v1/live/data/chart': (_,request) => {
-      chartCalls.push(JSON.parse(request.postData));
-      return denyChart ? failing(503,'database_unavailable','Invented fault.')() : {body:{covered:0,count:0,points:[]}};
+      const q=JSON.parse(request.postData);chartCalls.push(q);
+      return denyChart ? failing(503,'database_unavailable','Invented fault.')() : chartHasValues ? {body:{covered:120,count:2,points:[[q.ids[0],q.from,q.from+60,0,0,q.from],[q.ids[0],q.from+120,q.from+180,12,0,q.from+120]]}} : {body:{covered:0,count:0,points:[]}};
     },
     '/api/v1/live/data': (_,request) => {
       if (request.method === 'GET') return {body:catalog};
@@ -867,6 +888,18 @@ try {
   assert.deepEqual(calls.at(-1).ids,[1,2]);
   assert.deepEqual(chartCalls.at(-1),{ids:[1,2],from:calls.at(-1).from,to:calls.at(-1).to});
   assert.equal(await text('.explorer tbody tr td:nth-child(5)'),'0','zero is a recorded value');
+  assert.match(await text('.explorer section:first-of-type'),/No stored observations overlap this window/);
+  chartHasValues=true;
+  await click('.explorer button','Refresh');
+  await until(`document.querySelector('.explorer section:first-of-type svg')!==null`);
+  const explorerChartWidth=()=>evaluate(`document.querySelector('.explorer section:first-of-type svg')?.getBoundingClientRect().width`);
+  const explorerWide=await explorerChartWidth();
+  await screen(390,844,true); await theme('light');
+  await until(`document.querySelector('.explorer section:first-of-type svg')?.getBoundingClientRect().width < ${explorerWide/2}`);
+  assert.ok(await evaluate(`document.querySelector('.explorer .scroll').scrollWidth>document.querySelector('.explorer .scroll').clientWidth && getComputedStyle(document.querySelector('.explorer th')).position==='sticky'`));
+  await screen(1440,900); await theme('dark');
+  await until(`document.querySelector('.explorer section:first-of-type svg')?.getBoundingClientRect().width >= ${explorerWide*.8}`);
+  assert.ok(await evaluate(`(()=>{const svg=document.querySelector('.explorer section:first-of-type svg');const container=svg.parentElement.parentElement;return Math.abs(svg.getBoundingClientRect().width-container.clientWidth)<3;})()`), 'chart resizes to its actual container rather than the old viewport');
   await click('.explorer summary','Sources');
   await click('.explorer details[open] label','b');
   await until("document.querySelectorAll('.explorer tbody tr').length===100");
@@ -915,6 +948,8 @@ try {
   await click('.explorer button','Refresh');
   await until("document.querySelector('.explorer td.missing')");
   assert.equal(await text('.explorer [role=alert]'),null);
+  await click('nav button','Links');
+  await until(`document.querySelector('.explorer')===null && document.querySelector('.live-table')!==null`);
 
   // Capacity bars split about a common 0; each half is 100% of the measured
   // direction's own maximum (NOT a common MW scale). Use invented readings

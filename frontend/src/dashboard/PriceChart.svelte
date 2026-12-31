@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { mountSvgChart } from './chart-lifecycle';
   import * as echarts from 'echarts/core';
   import { CustomChart, LineChart } from 'echarts/charts';
   import { GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components';
@@ -12,12 +13,7 @@
   let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false, zeroLine = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean; zeroLine?:boolean } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
-  onMount(() => {
-    const instance = echarts.init(container, undefined, { renderer: 'svg' });
-    chart = instance;
-    const resize = new ResizeObserver(() => instance.resize()); resize.observe(container);
-    return () => { resize.disconnect(); instance.dispose(); };
-  });
+  onMount(() => mountSvgChart(container, instance => chart = instance));
   $effect(() => {
     const data = stepPoints(readings);
     const referenceInstant = Date.parse(reference);

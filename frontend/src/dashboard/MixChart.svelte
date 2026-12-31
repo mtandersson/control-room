@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { mountSvgChart } from './chart-lifecycle';
   import * as echarts from 'echarts/core';
   import { BarChart } from 'echarts/charts';
   import { GridComponent, TooltipComponent } from 'echarts/components';
@@ -13,12 +14,7 @@
   let container: HTMLDivElement;
   let chart = $state<EChartsType|null>(null);
   let width = $state(0);
-  onMount(() => {
-    const instance = echarts.init(container, undefined, { renderer: 'svg' });
-    chart = instance;
-    const resize = new ResizeObserver(() => { instance.resize(); width = container.clientWidth; }); resize.observe(container);
-    return () => { resize.disconnect(); instance.dispose(); };
-  });
+  onMount(() => mountSvgChart(container, instance => chart = instance, () => width = container.clientWidth));
   const twh = (gwh: number) => `${(gwh / 1000).toFixed(gwh < 9950 ? 2 : 1)} TWh`;
   function describe(p: Period) {
     const line = (name: string, gwh: number, key: string) => `${name}${p.short.has(key) ? '†' : ''}  ${share(gwh, p.total)?.toFixed(1) ?? '–'} %  ${twh(gwh)}`;

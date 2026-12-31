@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { EuropeBorder } from '../api/generated/types.gen';
   import type { Snippet } from 'svelte';
+  import ScrollRegion from './ScrollRegion.svelte';
+  import SortHeader from './SortHeader.svelte';
   import { formatInstant, formatValue } from './model';
   import { ENTSOE, capacityName, flowValue, isTradeLimit, largestFlows, maximumAlongFlow, orderedBorders, outdatedCapacity, shareOfMaximum, type BorderColumn, type BorderOrder } from './europe-model';
   import { note, provider } from './live-text';
@@ -22,17 +24,10 @@
   ];
 </script>
 
-<div class={['table-scroll', long && 'long']}><table class="live-table"><thead><tr>
+<ScrollRegion className={long ? 'table-scroll long' : 'table-scroll'} maxHeight={long ? '560px' : undefined}><table class="live-table"><thead><tr>
   {#each headers as [column, label, unit] (column)}
     {const direction = $derived(sortable && order.column === column ? order.direction : undefined)}
-    <th scope="col" aria-sort={direction}>
-      {#if sortable}
-        <button type="button" class="sort-header" onclick={() => sortBy(column)}>
-          {label} <span aria-hidden="true">{direction === 'ascending' ? '▴' : direction === 'descending' ? '▾' : '↕'}</span>
-          {#if unit}<small>{unit}{column === 'latest' ? ' · sort by →' : ''}</small>{/if}
-        </button>
-      {:else}{label}{#if unit}<small>{unit}</small>{/if}{/if}
-    </th>
+    <SortHeader {label} {direction} unit={unit ? unit + (sortable && column==='latest' ? ' · sort by →' : '') : undefined} sort={sortable ? () => sortBy(column) : undefined}/>
   {/each}
 </tr></thead>
   <tbody>{#each rows as b (b.a + b.b)}
@@ -43,17 +38,10 @@
       <td>{value == null ? '—' : signed.format(value)}</td>
       <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{:else if maximumAlongFlow(b) != null && isTradeLimit(b)}<small>limits trade, not the flow</small>{/if}</td>
       <td>{#if b.capacity_kind}{mw(b.capacity_now?.a_to_b)} / {mw(b.capacity_now?.b_to_a)}<small>{capacityName[b.capacity_kind]}{outdatedCapacity(b, generatedAt) ? ` · latest, for ${formatInstant(outdatedCapacity(b, generatedAt)!)}` : ''}</small>{:else}—<small>No capacity series</small>{/if}</td></tr>
-  {/each}{@render children?.()}</tbody></table></div>
+  {/each}{@render children?.()}</tbody></table></ScrollRegion>
 
 <p class="notice">Price spread is the receiving zone’s price minus the sending zone’s price at the flow timestamp. Flow value multiplies this spread by the measured MW. Negative values mean power flows towards a cheaper zone. This estimate excludes losses and trading costs.</p>
 
 {#if sortable}
   <p class="notice">The capacity measures are not comparable. Flow-based maximum is what one connection could carry on its own; the values cannot all be reached at once and must not be added. NTC is what the grid operators state can be traded across the border day-ahead. Offered day-ahead is what was given to the auction on borders without an NTC. Physical flow can exceed any of them, for example through transit flows.</p>
 {/if}
-
-<style>
-  .long { overflow: auto; max-height: 560px; }
-  .sort-header { background: transparent; color: inherit; border: 0; padding: 2px; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
-  .sort-header:hover, th[aria-sort] .sort-header span { color: var(--accent); }
-  .sort-header:focus-visible { outline: 2px solid var(--accent); }
-</style>

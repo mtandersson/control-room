@@ -1,4 +1,6 @@
 <script lang="ts">
+  import CapacityFillBar from './CapacityFillBar.svelte';
+  import ColourLegend from './ColourLegend.svelte';
   import type { Frequency, LiveSnapshot } from '../api/generated/types.gen';
   import { onMount } from 'svelte';
   import FrequencyChip from './FrequencyChip.svelte';
@@ -66,7 +68,7 @@
     <h2>Fullest Nordic connections <span>MW · share</span></h2>
     <ul>{#each full as b (b.id)}
       <li class="link"><span>{shortZone(b.flow.value! > 0 ? b.a : b.b)} → {shortZone(b.flow.value! > 0 ? b.b : b.a)}</span><strong>{formatValue(Math.round(Math.abs(b.flow.value!)))}</strong>
-        <span class="track"><i class={loadLevel(b.capacity!.share)} style:width={`${Math.min(100, b.capacity!.share!)}%`}></i></span>
+        <CapacityFillBar share={b.capacity!.share!}/>
         <b class={loadLevel(b.capacity!.share)}>{b.capacity!.share} %</b></li>
     {:else}<li>No capacity known yet.</li>{/each}</ul>
     {#if measured}<p class={{ old: isOld(measured, clock) }}>Measured {hour(measured)} or later</p>{/if}
@@ -75,7 +77,7 @@
   <footer>
     {#if hz?.latest}<FrequencyChip {frequency} area="NSA"/>{#if hz.status !== 'ok' || isOld(hz.latest.at, clock, 0.5)}<p class="old">Frequency from {hour(hz.latest.at)}</p>{/if}
     {:else if frequency}<p>Nordic grid frequency unavailable</p>{/if}
-    <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}</div>
+    <ColourLegend variant="wall" bins={scale.bins}/>
     <ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/>
     <p>Map colours: day-ahead price, €/MWh. Arrows: MW, <b class="warn">70–90&nbsp;%</b> and <b class="full">over 90&nbsp;%</b> of capacity.</p>
   </footer>
@@ -98,15 +100,9 @@
   svg { width:100%; height:46px; }
   line { stroke:currentColor; stroke-width:1.2; vector-effect:non-scaling-stroke; }
   .link { grid-template-columns:82px 44px minmax(0,1fr) 46px; padding:5px 0; }
-  .track { height:7px; border-radius:4px; background:var(--track); overflow:hidden; }
-  .track i { display:block; height:7px; background:var(--accent); }
-  .track i.warn { background:var(--map-warn); } .track i.full { background:var(--map-full); }
   b.warn { color:var(--map-warn); } b.full { color:var(--map-full); }
   .error { font-size:12px; color:var(--map-full); margin:0; }
   .use small { display:block; font-size:10px; color:var(--muted); }
   .use small.old, p.old { color:var(--map-warn); }
   footer { color:inherit; padding:0; margin-top:auto; display:grid; gap:8px; }
-  .scale { display:flex; font-size:10.5px; text-align:center; color:var(--muted); }
-  .scale span { flex:1; }
-  .scale i { display:block; height:10px; margin-bottom:3px; }
 </style>

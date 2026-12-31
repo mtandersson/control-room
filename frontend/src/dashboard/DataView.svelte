@@ -3,6 +3,8 @@
   import { reasonOf } from '../api/client';
   import DataSelect from './DataSelect.svelte';
   import DataChart from './DataChart.svelte';
+  import ScrollRegion from './ScrollRegion.svelte';
+  import SortHeader from './SortHeader.svelte';
   import { csv, detail, measureLabel, place, readCatalog, readChart, readPage, stamp, status, unique } from './explorer';
   import type { Cursor, Observation, StoredSeries, StoredSummary } from '../api/generated/types.gen.ts';
   import type { Theme } from './theme';
@@ -162,10 +164,10 @@
         <button onclick={()=>{clear();low=high=undefined;}}>Clear filters</button>
       </div>
       <p class="hint">Coverage uses the full time window. Missing marks uncovered time, including future intervals. Positive flows follow the arrow.</p>
-      <div class="scroll" bind:this={scroller} onscroll={more}>
+      <ScrollRegion className="scroll" bind:element={scroller} onscroll={more} maxHeight="58vh" marginBottom="10px">
         <table>
           <thead><tr>{#each columns as [key,title]}
-            <th aria-sort={sort===key?(desc?'descending':'ascending'):'none'}><button onclick={()=>order(key)}>{title} {sort===key?(desc?'▾':'▴'):'↕'}</button></th>
+            <SortHeader label={title} direction={sort===key?(desc?'descending':'ascending'):'none'} sort={()=>order(key)} variant="explorer"/>
           {/each}</tr></thead>
           <tbody>{#each rows as row}
             <tr onclick={()=>inspect(row)}>
@@ -176,7 +178,7 @@
             </tr>
           {/each}</tbody>
         </table>
-      </div>
+      </ScrollRegion>
       {#if error}<p role="alert">Could not load observations. {error} <button onclick={()=>loadPage(next,controller.signal)}>Retry</button></p>
       {:else if next}<button disabled={busy} onclick={()=>loadPage(next,controller.signal)}>Load more</button>
       {:else if !busy && !rows.length}<p>No matching observations.</p>{/if}
@@ -199,11 +201,9 @@
   label:first-child{flex-basis:185px}
   select,input{display:block;width:100%;height:42px;margin-top:5px;border:1px solid var(--line);border-radius:7px;padding:8px;color:var(--normal);background:var(--card)}
   section{margin-bottom:20px}
-  .scroll{overflow:auto;max-height:58vh;margin-bottom:10px}
   table{font-size:14px;white-space:nowrap}
-  th,td{padding:11px 9px;vertical-align:middle}
-  th{position:sticky;top:0;background:var(--card);font-size:14px}
-  th button{border:0;background:none;color:inherit;padding:5px 0}
+  :global(.explorer th),td{padding:11px 9px;vertical-align:middle}
+  :global(.explorer th){position:sticky;top:0;background:var(--card);font-size:14px}
   tr{cursor:pointer}
   tbody tr:hover{background:var(--track)}
   td:nth-child(5){text-align:right;font-weight:650}

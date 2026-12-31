@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SourceCredit from './SourceCredit.svelte';
   import MapDetailPanel from './MapDetailPanel.svelte';
   import CapacityShareBar from './CapacityShareBar.svelte';
   import DayPrices from './DayPrices.svelte';
@@ -66,7 +67,7 @@
   {:else}<li>No measured connections{historical ? ' for this instant' : ''}.</li>{/each}</ul>
   {#if connectionScale === 'observed' && peakSources.length}
     <ul class="peak-sources" aria-label="Observed peak sources">{#each peakSources as credit}
-      <li><strong>{credit.neighbors.join(', ')}:</strong> <a href={credit.source} rel="noreferrer" target="_blank">{credit.attribution}</a> · <a href={credit.terms} rel="noreferrer" target="_blank">Terms</a></li>
+      <li><strong>{credit.neighbors.join(', ')}:</strong> <SourceCredit {credit} dot/></li>
     {/each}</ul>
   {/if}
   {/if}

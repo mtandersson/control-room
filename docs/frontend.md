@@ -50,3 +50,29 @@ Verify 390px mobile and 1440px desktop, keyboard navigation, selection/copy, red
 Chromium. `live` covers the views, partial and failed answers, both themes, phone
 widths, keyboard and mouse on the map, and the tables without WebGL; `basemap` and
 `online-basemap` cover the optional background maps.
+
+### Shared dashboard building blocks
+
+Reuse the components in `frontend/src/dashboard` instead of copying their
+markup or lifecycle. The view still owns the data, time range, formatting
+rules, coverage/missing states, and source rights.
+
+- `chart-lifecycle.ts`: `mountSvgChart` creates the SVG ECharts instance,
+  observes its own container and disconnects/disposes on unmount. Register
+  the chart-specific ECharts modules and options in the calling chart.
+- `SeriesChart`: the existing single-series `PriceChart` + `PriceTable` pair,
+  with an optional `between` snippet for the view's notice. `PriceTable` still
+  inserts explicit gaps; charts don't fabricate zero measurements.
+- `ValuesDisclosure` and `ScrollRegion`: common disclosure/scroll shells.
+  Provide a region label where the scroller is keyboard-reachable; the view
+  supplies table headings, body rows, sizing and any pagination handler.
+  `SortHeader` renders the heading, direction indicator and button; callers
+  retain their sorting state and chosen ordering.
+- `ChoiceGroup`, `ZoneSelect`, `RetryNotice`, `SourceCredit`: shared controlled
+  selection, retry and attribution markup. `ChoiceGroup` variants retain the
+  joined buttons, map controls, day chooser, colour-scale and history styles.
+  `SourceCredit` is the individual source/terms link, not a rights policy;
+  keep the existing NED logo/other required credits wherever figures are used.
+- `ColourLegend`: same swatch markup with map, wall, Area and mix display
+  variants. `CapacityFillBar` is for the single utilization track; use the
+  existing `CapacityShareBar` for signed, diverging connection bars instead.
