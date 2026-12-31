@@ -18,20 +18,35 @@ export type Balance = {
   difference: number|null;
   /** Reported by the zone at times, or expected, but not in the shown hour. */
   missing: string[];
+  day: DayBalance;
 };
 const HOUR = 3_600_000;
 
 /** Means of the hours that are covered in full. Sources report per 5, 15, 30
  * or 60 minutes, so an hour is the shortest period they have in common. */
 export function hourly(points: Interval[]): Hours {
-  const sums = new Map<number, { covered: number; energy: number }>();
+  const buckets = new Map<number, { start: number; end: number; value: number }[]>();
   for (const p of points) {
-    const start = Date.parse(p.start), length = Date.parse(p.end) - start;
-    const hour = Math.floor(start / HOUR) * HOUR;
-    const sum = sums.get(hour) ?? { covered: 0, energy: 0 };
-    sums.set(hour, { covered: sum.covered + length, energy: sum.energy + p.value * length });
+    const start = Date.parse(p.start), end = Date.parse(p.end);
+    // These are sub-hourly or hourly power samples, not market-day averages.
+    if (!(end > start && end - start <= HOUR) || !Number.isFinite(p.value)) continue;
+    for (let h = Math.floor(start / HOUR) * HOUR; h < end; h += HOUR) {
+      const bucket = buckets.get(h) ?? [];
+      bucket.push({ start: Math.max(h, start), end: Math.min(h + HOUR, end), value: p.value });
+      buckets.set(h, bucket);
+    }
   }
-  return new Map([...sums].flatMap(([hour, s]) => s.covered === HOUR ? [[hour, s.energy / HOUR]] : []));
+  const means: Hours = new Map();
+  for (const [hour, samples] of buckets) {
+    let cursor = hour, energy = 0;
+    for (const sample of samples.sort((a, b) => a.start - b.start)) {
+      if (sample.start !== cursor) { cursor = NaN; break; } // gap or overlap
+      energy += (sample.end - sample.start) * sample.value;
+      cursor = sample.end;
+    }
+    if (cursor === hour + HOUR) means.set(hour, energy / HOUR);
+  }
+  return means;
 }
 /** Series that report most of the time. One that only reports now and then,
  * such as a reserve plant, must not decide which hours can be shown. */
@@ -42,9 +57,52 @@ function steady(all: Hours[]): Hours[] {
 const newestShared = (all: Hours[]): number|null =>
   all.length ? [...all[0].keys()].filter(hour => all.every(h => h.has(hour))).reduce<number|null>((a, b) => a === null || b > a ? b : a, null) : null;
 
+type DayBalance = {
+  end: number; hours: number; last: number|null;
+  /** In minus out, as a signed percentage of the larger energy total. */
+  percent: number|null; estimate: 'production'|'consumption'|null;
+};
+export const MIN_DAY_HOURS = 18;
+const DAY_HOURS = 24, GAP = .05, PERSISTENCE = .75;
+
+/** Compare the last 24 *finished* UTC hours. Each included hour contributes
+ * one hour of energy on both sides; never extrapolate a missing interval. */
+function dayBalance(now: number, generation: Hours[], load: Hours, storage: Hours[],
+  borders: { sign: number; hours: Hours }[]): DayBalance {
+  const end = Math.floor(now / HOUR) * HOUR;
+  const day: DayBalance = { end, hours: 0, last: null, percent: null, estimate: null };
+  const expected = [...generation, load, ...storage, ...borders.map(b => b.hours)];
+  if (!generation.length || !load.size) return day;
+  let input = 0, output = 0, positive = 0, negative = 0;
+  for (let h = end - DAY_HOURS * HOUR; h < end; h += HOUR) {
+    if (!expected.every(s => s.has(h))) continue;
+    let supply = generation.reduce((sum, s) => sum + s.get(h)!, 0);
+    let demand = storage.reduce((sum, s) => sum + s.get(h)!, load.get(h)!);
+    for (const b of borders) {
+      const netImport = b.sign * b.hours.get(h)!;
+      supply += Math.max(netImport, 0); demand += Math.max(-netImport, 0);
+    }
+    day.hours++; day.last = h;
+    input += supply; output += demand;
+    const scale = Math.max(supply, demand);
+    if (scale > 0) {
+      if (supply - demand >= GAP * scale) positive++;
+      if (demand - supply >= GAP * scale) negative++;
+    }
+  }
+  const scale = Math.max(input, output);
+  if (day.hours < MIN_DAY_HOURS || scale <= 0) return day;
+  day.percent = 100 * (input - output) / scale;
+  if (Math.abs(day.percent) >= GAP * 100
+    && (day.percent > 0 ? positive : negative) >= PERSISTENCE * day.hours) {
+    day.estimate = day.percent > 0 ? 'consumption' : 'production';
+  }
+  return day;
+}
+
 /** What a zone produced, exchanged and used in the newest hour that all of it
  * is reported for. `flows` holds each of the zone's borders once. */
-export function zoneBalance(zone: string, production: Production, flows: FlowSeries[]): Balance {
+export function zoneBalance(zone: string, production: Production, flows: FlowSeries[], now = Date.now()): Balance {
   const named = (list: Production['generation']) => list.map(s => ({ name: typeName(s.type), type: s.type, hours: hourly(s.points) }));
   const generation = named(production.generation), used = named(production.consumption);
   const load = used.find(s => s.type === 'load')?.hours ?? new Map();
@@ -74,6 +132,7 @@ export function zoneBalance(zone: string, production: Production, flows: FlowSer
     hour === null ? [] : series.filter(s => !s.hours.has(hour)).map(s => prefix + s.name);
   return {
     at, ...result,
+    day: dayBalance(now, generation.map(s => s.hours), load, stores.map(s => s.hours), borders),
     difference: at === null ? null : mw(result.production) + mw(result.imports) - mw(result.load) - mw(result.storage) - mw(result.exports),
     missing: [...absent(madeAt, generation), ...absent(crossedAt, borders), ...absent(loadAt, stores, 'charging of ')],
   };

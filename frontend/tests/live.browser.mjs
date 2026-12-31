@@ -33,12 +33,15 @@ const place = (id, value) => ({ id, label: id, longitude: 0, latitude: 0, status
 const mapPrices = { SE_1: 11, SE_2: 12, SE3: 43, SE4: 84, DK_1: 95, DE_LU: 101, FI: 21, NO_1: 55 };
 const flow = (a, b, mw, max, kind = 'nordic', source = 'svk') => ({ a, b, flow: { at: iso(quarter), mw, ...(source && { source }) }, flow_status: 'ok',
   capacity_kind: kind, capacity_now: maximum(max), capacity_at_flow: maximum(max) });
+const hourNow = Math.floor(quarter / HOUR) * HOUR;
+const measured = value => Array.from({ length: 24 }, (_, i) => hourNow + (i - 24) * HOUR)
+  .map(start => ({ start: iso(start), end: iso(start + HOUR), value }));
 const europe = zone => ({
   mode: 'private-live-europe', generated_at: iso(quarter), next_change_ms: 60_000, at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
   borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), flow('SE3', 'SE4', 3800, 4000), flow('FI', 'SE3', -120, 1200),
     flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
-  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
+  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(0) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
 });
 // What the server sends when some sources have not answered yet.
 const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
@@ -46,8 +49,7 @@ const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_st
   settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })) };
 const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
-const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] });
-const hourNow = Math.floor(quarter / HOUR) * HOUR;
+const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
   { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
   { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
@@ -192,9 +194,14 @@ try {
   assert.ok(requests.includes('/api/v1/live/europe?zone=DE_LU'));
   assert.match(await text('.zone-panel .connections'), /from DK1\s*1,500\s*60 %/);
 
+  const dailyWarning = `document.querySelector('[aria-label="Energy balance"]')?.textContent.includes('Reported production may be too low')`;
+  await until(dailyWarning);
+  assert.match(await text('[aria-label="Energy balance"]'), /24\/24 complete hours compared.*In minus out: -10%/s);
+
   // The other views, reached by button and by address.
   await click('nav button', 'Areas'); await until(`document.querySelector('.inspector')!==null`);
   assert.equal(await query('view'), 'area');
+  await until(dailyWarning);
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
   assert.equal(await query('zone'), 'SE2');
