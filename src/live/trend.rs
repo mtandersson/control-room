@@ -1,18 +1,23 @@
-//! Daily day-ahead price and consumption of one zone, about a year back, from
-//! the Rebase Grid API. Read when asked for; the daily figures are worked out
-//! from the stored values. Prices set in another currency than the euro are
-//! those that the collection has stored, each converted with its own day's rate. A day is a Central European calendar day, so it has 23 or 25 hours
+//! Daily day-ahead price and consumption of one zone, about a year back, from the
+//! same sources as the other views. Read when asked for; the daily figures are
+//! worked out from the stored values. Prices set in another currency than the
+//! euro are those that the collection has stored, each converted with its own
+//! day's rate. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
-use super::catalog::{grid_entity, zone_id};
+use super::catalog::{CATALOG, CatalogZone, PRICE, grid_entity, zone_id};
+use super::choice;
+use super::collect;
+use super::gb;
 use super::grid;
 use super::national::{self, Foreign};
 use super::net::{Fetch, allowed_in, loopback_host, midnight};
+use super::origins::{Origin, Read, TypeSeries, loads};
 use super::parse::whole_hours;
 use super::rates::{self, in_euro};
-use super::series;
+use super::series::{self, LOAD};
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
-use crate::store::{self, Answer, Area, Fetched, Key, Status, Store, Value};
+use crate::store::{Answer, Area, Fetched, Key, Measure, Status, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -35,30 +40,17 @@ const AGAIN_DAYS: i64 = 40;
 const CHUNK_DAYS: i64 = 90;
 const TTL: Duration = Duration::hours(6);
 const RETRY: Duration = Duration::minutes(5);
-const SOURCE: &str = "rebase-entsoe";
+/// Elexon answers for about four weeks at most. These can touch two days more.
+const BRITISH_DAYS: i64 = 26;
 
+/// What a trend is read from.
 #[derive(Clone, Copy)]
-struct Measure {
-    name: &'static str,
-    unit: &'static str,
-    scope: &'static str,
-    rights: &'static str,
-    stored: store::Measure,
+enum Wanted<'a> {
+    /// The price that ENTSO-E has for the Grid entity.
+    Price(&'a str),
+    Load(&'static Origin, &'a str),
 }
-const PRICE: Measure = Measure {
-    name: "price.day_ahead.day_ahead_auction_price",
-    unit: "EUR/MWh",
-    scope: PRIVATE_LIVE_EUROPE_SCOPE,
-    rights: "day-ahead-price",
-    stored: store::Measure::DayAheadPrice,
-};
-const LOAD: Measure = Measure {
-    name: "consumption.realised_load.total_load",
-    unit: "MW",
-    scope: PRIVATE_LIVE_POWER_SCOPE,
-    rights: "total-load",
-    stored: store::Measure::Load,
-};
+const PRICE_UNIT: &str = "EUR/MWh";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
 #[ts(rename = "TrendDay")]
@@ -70,6 +62,13 @@ struct Day {
     max: f64,
     /// Some of the day has no value.
     partial: bool,
+    /// Who the day's figures leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    missing: Option<&'static str>,
+    #[serde(skip)]
+    #[ts(skip)]
+    seconds: i64,
 }
 
 fn local_date(at: DateTime<Utc>) -> NaiveDate {
@@ -101,9 +100,45 @@ fn daily(values: &[Value], first: NaiveDate, last: NaiveDate) -> Vec<Day> {
                 min,
                 max,
                 partial: seconds < length.num_seconds(),
+                missing: None,
+                seconds,
             })
         })
         .collect()
+}
+
+/// The days of the best source, and those of the next where it has nothing or
+/// less than half as much. A day is of one source: a part of it from another
+/// would shift its mean.
+fn filled(best: Vec<Day>, next: Vec<Day>) -> Vec<Day> {
+    let mut days: BTreeMap<_, _> = next.into_iter().map(|d| (d.date, d)).collect();
+    for day in best {
+        let other = days.get(&day.date).map_or(0, |d| d.seconds);
+        if day.seconds * 2 >= other {
+            days.insert(day.date, day);
+        }
+    }
+    days.into_values().collect()
+}
+
+/// The first and the last day shown, and when they begin and end.
+fn shown() -> (NaiveDate, NaiveDate, DateTime<Utc>, DateTime<Utc>) {
+    let today = local_date(Utc::now());
+    let first = today - Duration::days(SHOWN_DAYS);
+    let after = midnight(today + Duration::days(1));
+    (first, today, midnight(first), after)
+}
+
+/// The time in parts of so many days.
+fn spans(
+    from: DateTime<Utc>,
+    end: DateTime<Utc>,
+    days: i64,
+) -> impl Iterator<Item = (DateTime<Utc>, DateTime<Utc>)> {
+    let step = Duration::days(days);
+    let starts = std::iter::successors(Some(from), move |&at| Some(at + step));
+    let starts = starts.take_while(move |&at| at < end);
+    starts.map(move |at| (at, (at + step).min(end)))
 }
 
 pub(super) struct Trend {
@@ -125,88 +160,137 @@ impl Trend {
     /// Every request must answer, or the earlier days are kept as they are.
     async fn read(
         &self,
-        entity: &str,
-        measure: Measure,
+        wanted: Wanted<'_>,
         first: NaiveDate,
         last: NaiveDate,
     ) -> Option<Vec<Value>> {
-        let wanted = grid::Wanted {
-            entity,
-            name: measure.name,
-            provider: "entsoe",
-            unit: measure.unit,
-        };
-        let mut found = BTreeMap::new();
         let end = midnight(last.succ_opt()?);
-        let mut from = midnight(first);
-        while from < end {
-            let to = (from + Duration::days(CHUNK_DAYS)).min(end);
-            let values = grid::labelled(&self.fetch, wanted, from, to).await?;
-            found.extend(values.into_iter().map(|v| (v.start, v)));
-            from = to;
+        let whole = async |entity, name, provider, unit| {
+            let wanted = grid::Wanted {
+                entity,
+                name,
+                provider,
+                unit,
+            };
+            let mut found = BTreeMap::new();
+            for (from, to) in spans(midnight(first), end, CHUNK_DAYS) {
+                let values = grid::labelled(&self.fetch, wanted, from, to).await?;
+                found.extend(values.into_iter().map(|v| (v.start, v)));
+            }
+            Some(found.into_values().collect::<Vec<_>>())
+        };
+        match wanted {
+            Wanted::Price(entity) => {
+                let values = whole(entity, PRICE, "entsoe", PRICE_UNIT).await?;
+                Some(grid::timed(values))
+            }
+            Wanted::Load(origin, _) if origin.provider == "elexon" => {
+                let mut found = BTreeMap::new();
+                for (from, to) in spans(midnight(first), end, BRITISH_DAYS) {
+                    let values =
+                        gb::demand(&self.fetch, from, to.min(Utc::now()).max(from)).await?;
+                    found.extend(values.into_iter().map(|v| (v.0, v)));
+                }
+                let value = |(start, end, value)| Value::new(start, end, value);
+                Some(found.into_values().map(value).collect())
+            }
+            Wanted::Load(origin, entity) => {
+                let mut parts = Vec::new();
+                for entity in origin.entities(entity) {
+                    let values = whole(entity, LOAD, origin.provider, origin.unit).await?;
+                    let series = vec![TypeSeries {
+                        kind: "total_load".into(),
+                        points: origin.in_mw(values),
+                    }];
+                    parts.push(Read {
+                        series,
+                        failed: Vec::new(),
+                    });
+                }
+                Some(origin.shaped(parts)?.series.pop()?.points)
+            }
         }
-        Some(grid::timed(found.into_values().collect()))
     }
 
-    /// The measure's days, read again first if they are due.
-    async fn series(&self, entity: &str, measure: Measure) -> Result<SeriesView, sqlx::Error> {
-        let zone = zone_id(entity).unwrap_or(entity);
-        let mut view = SeriesView::empty();
-        // After the review period earlier values are not shown either.
-        let Some(credit) = allowed_in(measure.scope, SOURCE, measure.rights) else {
-            return Ok(view);
-        };
-        let job = format!("trend/{}/{zone}", measure.rights);
-        let area = Area::Zone(zone.to_owned());
+    /// Reads the job again if it is due, and tells how it stands.
+    async fn refresh(
+        &self,
+        job: &str,
+        wanted: Wanted<'_>,
+        key: Key,
+    ) -> Result<Option<Fetched>, sqlx::Error> {
         let now = Utc::now();
         let today = local_date(now);
-        let mut read = self.store.fetched(&job).await?;
+        let read = self.store.fetched(job).await?;
         // A new day has values of its own, however fresh the last read.
         let new_day = read.is_some_and(|r| !r.failed && local_date(r.attempted) != today);
-        if new_day || Fetched::due(read, now, TTL, RETRY) {
-            // Far back again if the last read is too old to overlap.
-            let back = match read.and_then(|r| r.covered) {
-                Some((_, to)) if now - to < Duration::days(AGAIN_DAYS - 1) => AGAIN_DAYS,
-                _ => SHOWN_DAYS,
-            };
-            let first = today - Duration::days(back);
-            let result = self.read(entity, measure, first, today).await;
-            // Waiting for the source can take longer than the retry spacing.
-            let read_at = Utc::now();
-            match result {
-                Some(values) => {
-                    let key = Key {
-                        measure: measure.stored,
-                        area: area.clone(),
-                        variant: String::new(),
-                        source: SOURCE,
-                        unit: measure.unit,
-                    };
-                    let answer = Answer {
-                        covers: Some((midnight(first), now)),
-                        ..Answer::new(&job, vec![(key, values)])
-                    };
-                    self.store.save(answer, read_at).await;
-                }
-                None => self.store.save_failure(&job, read_at).await,
-            }
-            read = self.store.fetched(&job).await?;
+        if !new_day && !Fetched::due(read, now, TTL, RETRY) {
+            return Ok(read);
         }
-        view.status = Fetched::status(read);
-        // What other views have read of it is there too, but is not a trend.
-        if read.and_then(|r| r.succeeded).is_none() {
+        // Far back again if the last read is too old to overlap.
+        let back = match read.and_then(|r| r.covered) {
+            Some((_, to)) if now - to < Duration::days(AGAIN_DAYS - 1) => AGAIN_DAYS,
+            _ => SHOWN_DAYS,
+        };
+        let first = today - Duration::days(back);
+        let result = self.read(wanted, first, today).await;
+        // Waiting for the source can take longer than the retry spacing.
+        let read_at = Utc::now();
+        match result {
+            Some(values) => {
+                let answer = Answer {
+                    covers: Some((midnight(first), now)),
+                    ..Answer::new(job, vec![(key, values)])
+                };
+                self.store.save(answer, read_at).await;
+            }
+            None => self.store.save_failure(job, read_at).await,
+        }
+        self.store.fetched(job).await
+    }
+
+    /// Prices in euro, read again first if they are due.
+    async fn euro(&self, zone: &CatalogZone) -> Result<SeriesView, sqlx::Error> {
+        let mut view = SeriesView::empty();
+        // After the review period earlier values are not shown either.
+        let allowed = |(provider, rights)| collect::allowed(provider, rights);
+        if allowed(("rebase-entsoe", "day-ahead-price")).is_none() {
             return Ok(view);
         }
-        let first = today - Duration::days(SHOWN_DAYS);
-        let (from, to) = (midnight(first), midnight(today + Duration::days(1)));
-        let found = self.store.read(measure.stored, &area, from, to).await?;
-        let own = found.iter().find(|s| s.source == SOURCE);
-        view.days = own.map_or(Vec::new(), |s| match measure.stored {
-            store::Measure::Load => daily(whole_hours(&s.values), first, today),
-            _ => daily(&s.values, first, today),
+        let area = Area::Zone(zone.id.clone());
+        let read = if zone.entsoe_only {
+            // Only the collection can read them.
+            let job = series::job(&zone.entity, PRICE);
+            self.store.fetched(&job).await?
+        } else {
+            let key = Key {
+                measure: Measure::DayAheadPrice,
+                area: area.clone(),
+                variant: String::new(),
+                source: "rebase-entsoe",
+                unit: PRICE_UNIT,
+            };
+            let job = format!("trend/day-ahead-price/{}", zone.id);
+            self.refresh(&job, Wanted::Price(&zone.entity), key).await?
+        };
+        view.status = Fetched::status(read);
+        let (first, today, from, to) = shown();
+        let mut found = self
+            .store
+            .read(Measure::DayAheadPrice, &area, from, to)
+            .await?;
+        found.retain(|s| {
+            let known = choice::PRICES.into_iter().find(|p| *p == s.source);
+            known.is_some_and(|p| allowed((p, "day-ahead-price")).is_some())
         });
+        let (values, used) = choice::stored_price(found);
+        view.days = daily(&values, first, today);
         if !view.days.is_empty() {
-            view.source = Some(credit);
+            // There are those that the collection has read for the map.
+            if view.status == Status::Unavailable {
+                view.status = Status::Stale;
+            }
+            view.sources = used.into_iter().filter_map(allowed).collect();
         }
         Ok(view)
     }
@@ -217,20 +301,21 @@ impl Trend {
         let (name, source) = own.price;
         let allowed = |provider, rights| allowed_in(PRIVATE_LIVE_EUROPE_SCOPE, provider, rights);
         let (Some(credit), Some(rate_credit)) = (
-            allowed(source, PRICE.rights),
+            allowed(source, "day-ahead-price"),
             allowed(own.currency.source, "exchange-rate"),
         ) else {
             return Ok(view);
         };
         let read = self.store.fetched(&series::job(own.zone, name)).await?;
-        let today = local_date(Utc::now());
-        let first = today - Duration::days(SHOWN_DAYS);
-        let (from, to) = (midnight(first), midnight(today + Duration::days(1)));
+        let (first, today, from, to) = shown();
         let area = Area::Zone(own.zone.to_owned());
-        let prices = self.store.read(PRICE.stored, &area, from, to).await?;
+        let prices = self
+            .store
+            .read(Measure::DayAheadPrice, &area, from, to)
+            .await?;
         let area = Area::Currency(own.currency.code.to_owned());
         let before = from - Duration::days(rates::RATE_DAYS);
-        let measure = store::Measure::ExchangeRate;
+        let measure = Measure::ExchangeRate;
         let rates = self.store.read(measure, &area, before, to).await?;
         let prices = prices.iter().find(|s| s.source == source);
         let rates = rates.iter().find(|s| s.source == own.currency.source);
@@ -240,24 +325,76 @@ impl Trend {
         }
         if !view.days.is_empty() {
             view.status = Fetched::status(read);
-            view.source = Some(credit);
+            view.sources = vec![credit];
             view.rate_source = Some(rate_credit);
         }
         Ok(view)
     }
 
-    async fn price(&self, entity: &str) -> Result<SeriesView, sqlx::Error> {
-        match zone_id(entity).and_then(national::foreign) {
-            Some(own) => self.converted(own).await,
-            None => self.series(entity, PRICE).await,
+    async fn price(&self, id: &str) -> Result<SeriesView, sqlx::Error> {
+        if let Some(own) = national::foreign(id) {
+            return self.converted(own).await;
+        }
+        match CATALOG.zones.iter().find(|z| z.id == id && z.price) {
+            Some(zone) => self.euro(zone).await,
+            None => Ok(SeriesView::empty()),
         }
     }
 
-    async fn load(&self, entity: &str) -> Result<SeriesView, sqlx::Error> {
-        if zone_id(entity).and_then(grid_entity).is_none() {
-            return Ok(SeriesView::empty());
+    /// Consumption from the sources that the zone panel uses, in the same order.
+    async fn load(&self, id: &str, entity: &str) -> Result<SeriesView, sqlx::Error> {
+        let mut view = SeriesView::empty();
+        if grid_entity(id).is_none() {
+            return Ok(view);
         }
-        self.series(entity, LOAD).await
+        let (first, today, from, to) = shown();
+        let mut reads = Vec::new();
+        for origin in loads(id) {
+            let rights = |origin: &Origin| {
+                allowed_in(PRIVATE_LIVE_POWER_SCOPE, origin.source, origin.rights)
+            };
+            let Some(credit) = rights(origin) else {
+                continue;
+            };
+            let area = origin.area(id);
+            let key = Key {
+                measure: Measure::Load,
+                area: area.clone(),
+                variant: String::new(),
+                source: origin.source,
+                unit: "MW",
+            };
+            let job = origin.job(id).replace("production/", "trend/");
+            let read = self.refresh(&job, Wanted::Load(origin, entity), key);
+            let read = read.await?;
+            reads.push(Fetched::status(read));
+            if read.and_then(|r| r.succeeded).is_none() {
+                continue;
+            }
+            let found = self.store.read(Measure::Load, &area, from, to).await?;
+            let own = found.iter().find(|s| s.source == origin.source);
+            let mut days = own.map_or(Vec::new(), |s| daily(whole_hours(&s.values), first, today));
+            for day in &mut days {
+                day.missing = origin.without("load");
+            }
+            let before = view.days.clone();
+            view.days = filled(before.clone(), days);
+            if view.days != before {
+                view.sources.push(credit);
+            }
+        }
+        view.status = if reads.iter().all(|&s| s == Status::Unavailable) {
+            Status::Unavailable
+        } else if reads.iter().any(|&s| s != Status::Ok) {
+            Status::Stale
+        } else {
+            Status::Ok
+        };
+        view.note = (id == "GB").then_some(
+            "Demand on the transmission grid. What small plants on the local grids deliver \
+             is not in it.",
+        );
+        Ok(view)
     }
 
     async fn trend(&self, id: String, entity: String) -> Result<Body, sqlx::Error> {
@@ -269,7 +406,8 @@ impl Trend {
             .or_default()
             .clone();
         let _only = lock.lock().await;
-        let (price, load) = tokio::try_join!(self.price(&entity), self.load(&entity))?;
+        let zone = zone_id(&entity).unwrap_or(&entity);
+        let (price, load) = tokio::try_join!(self.price(zone), self.load(zone, &entity))?;
         Ok(Body {
             mode: "private-live-trend",
             zone: id,
@@ -285,7 +423,9 @@ struct SeriesView {
     status: Status,
     /// Oldest first; a day without any value is left out.
     days: Vec<Day>,
-    source: Option<Credit>,
+    sources: Vec<Credit>,
+    /// What to know of the figures.
+    note: Option<&'static str>,
     /// Set where the prices are converted to EUR.
     rate_source: Option<Credit>,
 }
@@ -294,7 +434,8 @@ impl SeriesView {
         Self {
             status: Status::Unavailable,
             days: Vec::new(),
-            source: None,
+            sources: Vec::new(),
+            note: None,
             rate_source: None,
         }
     }
@@ -386,7 +527,7 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             let path: Vec<&str> = url.path().split('/').collect();
             let (entity, name) = (path[4].to_owned(), path[6].to_owned());
-            let unit = if name == PRICE.name { "EUR/MWh" } else { "MW" };
+            let unit = if name == PRICE { "EUR/MWh" } else { "MW" };
             // A whole hour, and then a quarter that is far too high.
             let hour = midnight(local_date(Utc::now()));
             let rows = [0, 15, 30, 45, 60].map(|minute| {
@@ -466,8 +607,16 @@ mod tests {
                 .await;
         };
         let (zone, currency) = (Area::Zone("TR".into()), Area::Currency("TRY".into()));
-        let measure = store::Measure::ExchangeRate;
-        save(PRICE.stored, zone, "epias", "TRY/MWh", [100.0, 100.0], 1).await;
+        let measure = Measure::ExchangeRate;
+        save(
+            Measure::DayAheadPrice,
+            zone,
+            "epias",
+            "TRY/MWh",
+            [100.0, 100.0],
+            1,
+        )
+        .await;
         // A price without a rate is not shown.
         assert!(read().await.days.is_empty());
         save(measure, currency, "ecb", "EUR/TRY", [0.5, 0.25], 24).await;
@@ -476,6 +625,136 @@ mod tests {
         let means: Vec<f64> = price.days.iter().map(|d| d.mean).collect();
         assert_eq!(means, [50.0, 25.0]);
         assert!(price.rate_source.is_some());
+    }
+
+    /// Hours with one value for each provider: the last 14 days from ENTSO-E, and
+    /// the last days from the others, up to noon today.
+    fn several(down: &'static [&'static str]) -> Fetch {
+        Arc::new(move |url: reqwest::Url| {
+            let path: Vec<&str> = url.path().split('/').collect();
+            let (entity, name) = (path[4].to_owned(), path[6].to_owned());
+            let asked = |key| url.query_pairs().find(|(k, _)| k == key).unwrap().1;
+            let provider = asked("provider").into_owned();
+            let (days, until, unit, value) = match (&*provider, &*entity) {
+                ("ned", _) => (2, 12, "kWh", 9_000_000.0),
+                ("smartgriddashboard", "IE") => (2, 12, "MW", 4000.0),
+                ("smartgriddashboard", _) => (2, 12, "MW", 700.0),
+                _ => (14, 20, "MW", 3000.0),
+            };
+            let day = midnight(local_date(Utc::now()));
+            let (from, to) = (asked("start").into_owned(), asked("end").into_owned());
+            // The clocks may have changed since.
+            let first = midnight(local_date(Utc::now()) - Duration::days(days));
+            let rows: Vec<_> = (0..(day - first).num_hours() + until)
+                .map(|hour| iso(first + Duration::hours(hour)))
+                .filter(|at| (&from..&to).contains(&at))
+                .map(|at| serde_json::json!({"valid_time": at, "value": value}))
+                .collect();
+            let body = serde_json::json!({"entity":entity,"name":name,"provider":provider,
+                "unit":unit,"resolution":"PT1H","points":rows});
+            let up = !down.contains(&&*provider);
+            Box::pin(async move { up.then(|| serde_json::to_vec(&body).unwrap()) })
+        })
+    }
+
+    #[tokio::test]
+    async fn consumption_is_from_the_zones_own_source_and_before_it_from_the_next() {
+        for (zone, own, missing) in [
+            ("NL", 9000.0, "what most small plants supply"),
+            ("IE_SEM", 4700.0, "Northern Ireland"),
+        ] {
+            let store = Store::in_memory().await.unwrap();
+            let service = Trend::new(several(&[]), store);
+            let entity = grid_entity(zone).unwrap();
+            let load = service.trend(zone.into(), entity).await.unwrap().load;
+            assert_eq!((load.status, load.days.len()), (Status::Ok, 15), "{zone}");
+            let brief = |d: &Day| (d.mean, d.missing);
+            assert_eq!(brief(&load.days[11]), (3000.0, Some(missing)));
+            // Today too, although the next source has more of it.
+            for day in &load.days[12..] {
+                assert_eq!(brief(day), (own, None));
+            }
+            assert!(load.days[14].partial);
+            assert_eq!(load.sources.len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn without_the_zones_own_source_the_next_has_all_days() {
+        let store = Store::in_memory().await.unwrap();
+        let service = Trend::new(several(&["ned"]), store);
+        let load = service.trend("NL".into(), "NL".into()).await.unwrap().load;
+        assert_eq!((load.status, load.days.len()), (Status::Stale, 15));
+        assert!(load.days.iter().all(|d| d.missing.is_some()));
+        assert_eq!(load.sources.len(), 1);
+    }
+
+    #[test]
+    fn a_day_with_little_of_the_best_source_is_from_the_next() {
+        let day = date(1, 15);
+        let of = |count, value| daily(&grid::timed(quarters(day, count, value)), day, day);
+        let mean = |best, next| filled(of(best, 1.0), of(next, 2.0))[0].mean;
+        assert_eq!((mean(48, 96), mean(47, 96), mean(4, 0)), (1.0, 2.0, 1.0));
+    }
+
+    #[tokio::test]
+    async fn british_consumption_is_read_in_parts_and_described() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = calls.clone();
+        let fetch: Fetch = Arc::new(move |url| {
+            if url.path().ends_with("demand/outturn") {
+                let days: Vec<NaiveDate> =
+                    url.query_pairs().map(|(_, v)| v.parse().unwrap()).collect();
+                asked.lock().unwrap().push((days[1] - days[0]).num_days());
+            }
+            let at = iso(midnight(local_date(Utc::now())));
+            let body = serde_json::json!({"data": [{"publishTime": at, "startTime": at, "initialDemandOutturn": 100}]});
+            Box::pin(async move { serde_json::to_vec(&body).ok() })
+        });
+        let service = Trend::new(fetch, Store::in_memory().await.unwrap());
+        let load = service.trend("GB".into(), "GB".into()).await.unwrap().load;
+        assert_eq!(load.status, Status::Ok);
+        assert!(load.note.is_some());
+        let calls = calls.lock().unwrap();
+        // At most 28 days, both ends counted.
+        assert!(calls.len() == 16 && calls.iter().all(|days| (0..28).contains(days)));
+    }
+
+    #[tokio::test]
+    async fn what_entsoe_lacks_of_a_swedish_price_is_filled_in_as_on_the_map() {
+        let store = Store::in_memory().await.unwrap();
+        let day = |back| midnight(local_date(Utc::now()) - Duration::days(back));
+        for (source, back, value) in [
+            ("elprisetjustnu", 3, 7.0),
+            ("elprisetjustnu", 2, 7.0),
+            ("entsoe", 2, 5.0),
+        ] {
+            let key = Key {
+                measure: Measure::DayAheadPrice,
+                area: Area::Zone("SE3".into()),
+                variant: String::new(),
+                source,
+                unit: PRICE_UNIT,
+            };
+            let value = Value::new(day(back), day(back) + Duration::hours(1), value);
+            let job = format!("{source}{back}");
+            let answer = Answer::new(&job, vec![(key, vec![value])]);
+            store.save(answer, Utc::now()).await;
+        }
+        let price = async |down: bool, store: &Store| {
+            let down = Arc::new(AtomicBool::new(down));
+            let service = Trend::new(fake(Arc::default(), down), store.clone());
+            let body = service.trend("SE3".into(), "SE-SE3".into()).await;
+            body.unwrap().price
+        };
+        // They are there when the year could not be read, too.
+        let short = price(true, &store).await;
+        assert_eq!((short.status, short.days.len()), (Status::Stale, 2));
+        store.age(Duration::hours(7)).await;
+        let price = price(false, &store).await;
+        let means: Vec<f64> = price.days.iter().map(|d| d.mean).collect();
+        assert_eq!(means[..2], [7.0, 5.0]);
+        assert_eq!((means.len(), price.sources.len()), (3, 3));
     }
 
     #[tokio::test]
@@ -487,6 +766,6 @@ mod tests {
         );
         let body = service.trend("SE3".into(), "SE-SE3".into()).await.unwrap();
         assert_eq!(body.price.status, Status::Unavailable);
-        assert!(body.price.days.is_empty() && body.price.source.is_none());
+        assert!(body.price.days.is_empty() && body.price.sources.is_empty());
     }
 }

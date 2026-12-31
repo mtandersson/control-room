@@ -148,9 +148,13 @@ test('historic production does not appear on live tags', () => {
   assert.equal(readNet(series), null);
   assert.equal(readNet(series, T0).net, 10);
 });
+/** The same with values of a type after its own, which others report. */
+const then = (values, list, type, missing, hours, value) => ({ ...values, [list]: [
+  ...values[list].filter(s => s.type !== type),
+  { type, points: [...values[list].find(s => s.type === type)?.points ?? [], ...points(hours, value)], partial: { from: points(hours, 0)[0].start, missing } }] });
 test('what only some operators report counts as production, and the map says so', () => {
-  const values = { ...production({ nuclear: points(four, 100), solar: points([0, 1], 40) }, { load: points(four, 150) }),
-    partial: [{ type: 'solar', missing: ['X'], points: points([2, 3], 30) }] };
+  const values = then(production({ nuclear: points(four, 100), solar: points([0, 1], 40) }, { load: points(four, 150) }),
+    'generation', 'solar', ['X'], [2, 3], 30);
   assert.equal(zoneBalance('Z', values, []).difference, -20);
   const series = localNetSeries(values);
   assert.deepEqual([readNet(series, T0).net, readNet(series, T0).lacks], [-10, '']);
@@ -158,8 +162,8 @@ test('what only some operators report counts as production, and the map says so'
 });
 test('hours between the national figure and the sum have no net, however long the outage', () => {
   const week = Array.from({ length: 168 }, (_, i) => i);
-  const values = { ...production({ gas: points(week, 100), wind: points(week.slice(0, 90), 50) }, { load: points(week, 150) }),
-    partial: [{ type: 'wind', missing: ['X'], points: points(week.slice(140, 166), 20) }] };
+  const values = then(production({ gas: points(week, 100), wind: points(week.slice(0, 90), 50) }, { load: points(week, 150) }),
+    'generation', 'wind', ['X'], week.slice(140, 166), 20);
   const series = localNetSeries(values);
   assert.equal(readNet(series, T0 + 89 * HOUR).net, 0);
   for (const hour of [100, 167]) assert.equal(readNet(series, T0 + hour * HOUR), null);
@@ -167,23 +171,22 @@ test('hours between the national figure and the sum have no net, however long th
 });
 test('hours before a source that lacks someone takes over are compared in full', () => {
   // The Netherlands: NED until hour 1, then ENTSO-E without most small plants.
-  const values = { ...production({ wind_onshore: points([0, 1], 400), combined_heat_and_power: points([0, 1], 100) }, { load: points([0, 1], 500) }),
-    partial: [{ type: 'wind_onshore', missing: ['most small plants'], points: points([2, 3], 90) }],
-    consumption_partial: [{ type: 'load', missing: ['what most small plants supply'], points: points([2, 3], 200) }] };
+  const values = then(then(production({ wind_onshore: points([0, 1], 400), combined_heat_and_power: points([0, 1], 100) }, { load: points([0, 1], 500) }),
+    'generation', 'wind_onshore', ['most small plants'], [2, 3], 90), 'consumption', 'load', ['what most small plants supply'], [2, 3], 200);
   const b = zoneBalance('Z', values, []);
   assert.deepEqual([b.at, b.difference, b.lacks, b.loadLacks], [T0 + HOUR, 0, '', '']);
   assert.deepEqual([...localNetSeries(values).history.keys()], [T0, T0 + HOUR]);
 });
 test('consumption without a part of the zone is shown but never compared', () => {
-  const values = { ...production({ wind: points(four, 100) }, {}), consumption_partial: [{ type: 'load', missing: ['Northern Ireland'], points: points(four, 80) }] };
+  const values = then(production({ wind: points(four, 100) }, {}), 'consumption', 'load', ['Northern Ireland'], four, 80);
   const b = zoneBalance('Z', values, []);
   assert.deepEqual([b.at, b.load.mw, b.difference, b.loadLacks], [null, 80, null, 'Northern Ireland']);
   assert.equal(b.day.hours, 0);
   assert.equal(localNetSeries(values).latest, null);
 });
 test('the net of a source that is late is from its own last hour', () => {
-  const values = { ...production({ nuclear: points([0, 1], 100) }, { load: points([0, 1], 150) }), generated_at: new Date(T0 + 12 * HOUR).toISOString(),
-    partial: [{ type: 'nuclear', missing: [], points: points([2, 3], 100) }], consumption_partial: [{ type: 'load', missing: ['x'], points: points([2, 3], 120) }] };
+  const values = { ...then(then(production({ nuclear: points([0, 1], 100) }, { load: points([0, 1], 150) }), 'generation', 'nuclear', [], [2, 3], 100),
+    'consumption', 'load', ['x'], [2, 3], 120), generated_at: new Date(T0 + 12 * HOUR).toISOString() };
   const { latest } = localNetSeries(values);
   assert.deepEqual([latest.at, latest.net, latest.lacks], [T0 + HOUR, -50, '']);
 });

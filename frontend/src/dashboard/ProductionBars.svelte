@@ -1,11 +1,10 @@
 <script lang="ts">
   import type { Production, Usual } from './api';
   import { formatInstant, formatTime, formatValue } from './model';
-  import { latestMix, listed, sourceOf } from './live-power';
+  import { fromNed, latestMix, listed } from './live-power';
   import NedCredit from './NedCredit.svelte';
   import type { MixRow } from './live-power';
   let { production, usual, error }: { production: Production|null; usual: Usual|null; error: string } = $props();
-  let source = $derived(sourceOf(production));
   let mix = $derived(production ? latestMix(production, usual) : null);
   // More than the usual delay of an hour or two.
   let behind = $derived(production?.generation_status === 'ok' && !!mix?.at && Date.now() - Date.parse(mix.at) > 3 * 3_600_000);
@@ -34,9 +33,9 @@
     <p>Normal is the middle value at the same hour, within 15 days of today's date, in up to three earlier years. Above and below are outside what nine days in ten had.</p>
   {:else if usual?.reading}<p>Reading earlier years to show what is normal…</p>{/if}
   {#if behind}<p class="behind">The source is late: most values are from {formatInstant(mix.at!)}.</p>{/if}
-  <p>{source.name}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
-  {#if source.note}<p>{source.note}</p>{/if}
-  {#if production?.generation_source === 'rebase-ned'}<NedCredit/>{/if}
+  <p>{production?.generation_name}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
+  {#if production?.generation_note}<p>{production.generation_note}</p>{/if}
+  {#if production && fromNed(production.sources)}<NedCredit/>{/if}
 {:else}
   <p>{error || (production ? 'No production values for this zone.' : 'Reading production…')}</p>
 {/if}

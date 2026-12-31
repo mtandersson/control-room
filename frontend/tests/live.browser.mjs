@@ -52,7 +52,7 @@ const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_st
   settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })) };
 const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
-const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], partial: [{ type: 'wind_offshore', missing: ['TenneT'], points: [{ start: iso(quarter), value: 512 }] }], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
+const production = zone => ({ next_change_ms: 900_000, zone, generation_name: 'Invented source', generation_note: null, sources: [], generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], generation: [{ type: 'wind_offshore', partial: { from: iso(quarter), missing: ['TenneT'] }, points: [{ start: iso(quarter), value: 512 }] }, { type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
   { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
   { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
@@ -68,8 +68,8 @@ const mix = (zone, level) => ({
 // Two days with a gap between them, the older one incomplete and negative.
 const day = (ago, mean, partial) => ({ date: new Date(Date.now() - ago * 24 * HOUR).toISOString().slice(0, 10), mean, min: mean - 1, max: mean + 1, partial });
 const trend = zone => ({ mode: 'private-live-trend', zone,
-  price: { status: 'ok', days: [day(4, -2, true), day(2, 40, false)], source: credit('entsoe', 'Invented exchange') },
-  load: { status: 'ok', days: [day(2, 9000, false)], source: credit('entsoe', 'Invented exchange') } });
+  price: { status: 'ok', days: [day(4, -2, true), day(2, 40, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] },
+  load: { status: 'ok', days: [{ ...day(3, 7000, false), missing: 'an invented region' }, day(2, 9000, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] } });
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
   '/api/v1/live/se': () => ({ body: sweden }),
@@ -231,6 +231,7 @@ try {
   assert.ok(rows.some(r => /40.*39.*41/.test(r)) && rows.some(r => /-2.*-3.*-1.*Part of the day/.test(r)) && rows.some(r => /No value/.test(r)));
   await click('section[aria-labelledby=trend-title] button', 'Consumption');
   await until(`document.querySelector('section[aria-labelledby=trend-title] tbody').textContent.includes('9,000')`);
+  assert.match(await evaluate(`document.querySelector('section[aria-labelledby=trend-title]').textContent`), /Incomplete on 1 day, the latest [\d-]+: without an invented region/);
 
   // The production mix: chart and table per year and month, zone and country.
   const mixRow = n => text(`section[aria-labelledby=mix-title] tbody tr:nth-child(${n})`);

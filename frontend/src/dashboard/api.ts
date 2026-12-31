@@ -196,14 +196,13 @@ gwh: [Array<number | null>, Array<number | null>, Array<number | null>, Array<nu
  */
 export type Observation = [number, number, number, number | null, number | null, number | null];
 
-export type PartialSeries = { type: string, 
+export type PartialFrom = { 
 /**
- * What the others produced together, only for intervals that all have,
- * from where the national figure ends.
+ * The first of those values.
  */
-points: Array<Interval>, 
+from: string, 
 /**
- * Who is left out. Empty when the sum is all there is.
+ * Who they leave out. Empty when they are all there is.
  */
 missing: Array<string>, };
 
@@ -211,19 +210,19 @@ export type Production = { mode: 'private-live-production', generated_at: string
 /**
  * When to ask again, in milliseconds from now.
  */
-next_change_ms: number, zone: string, generation_source: string, generation_status: Status, generation_fetched_at: string | null, 
+next_change_ms: number, zone: string, generation_name: string, 
+/**
+ * What to know of the figures.
+ */
+generation_note: string | null, generation_status: Status, generation_fetched_at: string | null, 
 /**
  * Actual generation per type; types may end at different times.
  */
-generation: Array<TypeSeries>, 
-/**
- * What follows where a type's own figures end, and types that lack someone.
- */
-partial: Array<PartialSeries>, consumption_status: Status, 
+generation: Array<TypeSeries>, consumption_status: Status, 
 /**
  * `load`, and what storage took in per type, which `load` leaves out.
  */
-consumption: Array<TypeSeries>, consumption_partial: Array<PartialSeries>, settled_status: Status, 
+consumption: Array<TypeSeries>, settled_status: Status, 
 /**
  * Settled net production per type and complete day; trails by days.
  */
@@ -283,23 +282,38 @@ mean: number, min: number, max: number,
 /**
  * Some of the day has no value.
  */
-partial: boolean, };
+partial: boolean, 
+/**
+ * Who the day's figures leave out.
+ */
+missing?: string, };
 
 export type TrendSeries = { status: Status, 
 /**
  * Oldest first; a day without any value is left out.
  */
-days: Array<TrendDay>, source: Credit | null, 
+days: Array<TrendDay>, sources: Array<Credit>, 
+/**
+ * What to know of the figures.
+ */
+note: string | null, 
 /**
  * Set where the prices are converted to EUR.
  */
 rate_source: Credit | null, };
 
+/**
+ * One type's values from the sources chosen for them.
+ */
 export type TypeSeries = { type: string, 
 /**
  * Average power in MW.
  */
-points: Array<Interval>, };
+points: Array<Interval>, 
+/**
+ * Set where some of them are from a second source or lack someone.
+ */
+partial?: PartialFrom, };
 
 export type Usual = { mode: 'private-live-usual', 
 /**
