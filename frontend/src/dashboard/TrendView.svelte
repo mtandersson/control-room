@@ -59,7 +59,7 @@
     </div>
   </div>
   {#if error || series?.status === 'unavailable'}
-    <p class="error" role="alert">{error || 'The Grid API has no figures for this zone, or did not answer. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
+    <p class="error" role="alert">{error || 'There are no figures for this zone, or the source did not answer. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
   {:else if !series}
     <p role="status">Reading a year of values… The first time can take a minute.</p>
   {:else if !readings.length}
@@ -79,6 +79,7 @@
       An average covers only the values there are.
       {#if series.status === 'stale'}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
       {#if series.source}<a href={series.source.source} rel="noreferrer" target="_blank">{series.source.attribution}</a> (<a href={series.source.terms} rel="noreferrer" target="_blank">terms</a>){/if}
+      {#if series.rate_source}Converted to € with the rate of each day: <a href={series.rate_source.source} rel="noreferrer" target="_blank">{series.rate_source.attribution}</a> (<a href={series.rate_source.terms} rel="noreferrer" target="_blank">terms</a>){/if}
     </p>
   {/if}
 </section>

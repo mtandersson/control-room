@@ -1,11 +1,15 @@
 //! Daily day-ahead price and consumption of one zone, about a year back, from
 //! the Rebase Grid API. Read when asked for; the daily figures are worked out
-//! from the stored values. A day is a Central European calendar day, so it has 23 or 25 hours
+//! from the stored values. Prices set in another currency than the euro are
+//! those that the collection has stored, each converted with its own day's rate. A day is a Central European calendar day, so it has 23 or 25 hours
 //! when the clocks change.
 use super::catalog::{grid_entity, zone_id};
 use super::grid;
+use super::national::{self, Foreign};
 use super::net::{Fetch, allowed_in, loopback_host, midnight};
 use super::parse::whole_hours;
+use super::rates::{self, in_euro};
+use super::series;
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
 use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
@@ -145,11 +149,7 @@ impl Trend {
     /// The measure's days, read again first if they are due.
     async fn series(&self, entity: &str, measure: Measure) -> Result<SeriesView, sqlx::Error> {
         let zone = zone_id(entity).unwrap_or(entity);
-        let mut view = SeriesView {
-            status: "unavailable",
-            days: Vec::new(),
-            source: None,
-        };
+        let mut view = SeriesView::empty();
         // After the review period earlier values are not shown either.
         let Some(credit) = allowed_in(measure.scope, SOURCE, measure.rights) else {
             return Ok(view);
@@ -209,6 +209,48 @@ impl Trend {
         Ok(view)
     }
 
+    /// The price of a zone with another currency, from what is stored.
+    async fn converted(&self, own: Foreign) -> Result<SeriesView, sqlx::Error> {
+        let mut view = SeriesView::empty();
+        let (name, source) = own.price;
+        let allowed = |provider, rights| allowed_in(PRIVATE_LIVE_EUROPE_SCOPE, provider, rights);
+        let (Some(credit), Some(rate_credit)) = (
+            allowed(source, PRICE.rights),
+            allowed(own.currency.source, "exchange-rate"),
+        ) else {
+            return Ok(view);
+        };
+        let read = self.store.fetched(&series::job(own.zone, name)).await?;
+        let today = local_date(Utc::now());
+        let first = today - Duration::days(SHOWN_DAYS);
+        let (from, to) = (midnight(first), midnight(today + Duration::days(1)));
+        let area = Area::Zone(own.zone.to_owned());
+        let prices = self.store.read(PRICE.stored, &area, from, to).await?;
+        let area = Area::Currency(own.currency.code.to_owned());
+        let before = from - Duration::days(rates::RATE_DAYS);
+        let measure = store::Measure::ExchangeRate;
+        let rates = self.store.read(measure, &area, before, to).await?;
+        let prices = prices.iter().find(|s| s.source == source);
+        let rates = rates.iter().find(|s| s.source == own.currency.source);
+        if let (Some(prices), Some(rates)) = (prices, rates) {
+            let euro = in_euro(&prices.values, &rates.values, own.time);
+            view.days = daily(&euro.collect::<Vec<_>>(), first, today);
+        }
+        if !view.days.is_empty() {
+            view.status = Fetched::status(read);
+            view.source = Some(credit);
+            view.rate_source = Some(rate_credit);
+        }
+        Ok(view)
+    }
+
+    async fn price(&self, entity: &str) -> Result<SeriesView, sqlx::Error> {
+        match zone_id(entity).and_then(national::foreign) {
+            Some(own) => self.converted(own).await,
+            None => self.series(entity, PRICE).await,
+        }
+    }
+
     async fn trend(&self, id: String, entity: String) -> Result<Body, sqlx::Error> {
         let lock = self
             .reading
@@ -218,8 +260,7 @@ impl Trend {
             .or_default()
             .clone();
         let _only = lock.lock().await;
-        let (price, load) =
-            tokio::try_join!(self.series(&entity, PRICE), self.series(&entity, LOAD))?;
+        let (price, load) = tokio::try_join!(self.price(&entity), self.series(&entity, LOAD))?;
         Ok(Body {
             mode: "private-live-trend",
             zone: id,
@@ -235,6 +276,18 @@ struct SeriesView {
     /// Oldest first; a day without any value is left out.
     days: Vec<Day>,
     source: Option<Credit>,
+    /// Set where the prices are converted to EUR.
+    rate_source: Option<Credit>,
+}
+impl SeriesView {
+    fn empty() -> Self {
+        Self {
+            status: "unavailable",
+            days: Vec::new(),
+            source: None,
+            rate_source: None,
+        }
+    }
 }
 #[derive(Serialize)]
 struct Body {
@@ -366,6 +419,46 @@ mod tests {
         down.store(true, Ordering::SeqCst);
         let body = read(&again).await;
         assert_eq!((body.price.status, body.price.days.len()), ("stale", 1));
+    }
+
+    #[tokio::test]
+    async fn a_price_in_another_currency_has_the_rate_of_each_day() {
+        let store = Store::in_memory().await.unwrap();
+        let service = Trend::new(Arc::new(|_| Box::pin(async { None })), store.clone());
+        let read = async || {
+            let body = service.trend("TR".into(), "TR".into()).await;
+            body.unwrap().price
+        };
+        assert_eq!(read().await.status, "unavailable");
+        let now = Utc::now();
+        let noon = |back| midnight(local_date(now) - Duration::days(back)) + Duration::hours(12);
+        let own = national::foreign("TR").unwrap();
+        let save = async |measure, area, source, unit, values: [f64; 2], hours| {
+            let key = Key {
+                measure,
+                area,
+                variant: String::new(),
+                source,
+                unit,
+            };
+            let value = |(back, v)| Value::new(noon(back), noon(back) + Duration::hours(hours), v);
+            let values = [40, 2].into_iter().zip(values).map(value).collect();
+            let job = series::job("TR", own.price.0);
+            store
+                .save(Answer::new(&job, vec![(key, values)]), now)
+                .await;
+        };
+        let (zone, currency) = (Area::Zone("TR".into()), Area::Currency("TRY".into()));
+        let measure = store::Measure::ExchangeRate;
+        save(PRICE.stored, zone, "epias", "TRY/MWh", [100.0, 100.0], 1).await;
+        // A price without a rate is not shown.
+        assert!(read().await.days.is_empty());
+        save(measure, currency, "ecb", "EUR/TRY", [0.5, 0.25], 24).await;
+        let price = read().await;
+        assert_eq!(price.status, "ok");
+        let means: Vec<f64> = price.days.iter().map(|d| d.mean).collect();
+        assert_eq!(means, [50.0, 25.0]);
+        assert!(price.rate_source.is_some());
     }
 
     #[tokio::test]

@@ -3,10 +3,11 @@
 use super::catalog::{
     Catalog, CatalogBorder, Kind, PRICE, border as border_area, grid_entity, zone_id,
 };
+use super::rates::{self, Currency};
 use super::sources::{self, Source};
 use super::{gb, national};
 use crate::store::{Area, Key, Measure, Value};
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Brussels;
 
 /// How far back values are kept in memory and the first read reaches. Earlier
@@ -32,6 +33,8 @@ pub(super) struct Keys {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Group {
     Price,
+    /// Of the euro, for prices set in another currency.
+    Rate,
     Flow,
     Capacity,
     /// Of the Swedish zones, as the two below.
@@ -43,6 +46,7 @@ impl Group {
     pub fn rights(self) -> &'static str {
         match self {
             Group::Price => "day-ahead-price",
+            Group::Rate => "exchange-rate",
             Group::Flow => "physical-flow",
             Group::Capacity => "transfer-capacity",
             Group::Load => "total-load",
@@ -55,6 +59,8 @@ impl Group {
         Duration::days(match self {
             Group::Settlement => sources::SETTLED_DAYS,
             Group::Monthly => 500,
+            // The oldest prices may need one from before a holiday.
+            Group::Rate => KEPT_DAYS + rates::RATE_DAYS,
             _ => KEPT_DAYS,
         })
     }
@@ -85,8 +91,17 @@ pub(super) struct Spec {
     pub variant: &'static str,
     /// Read before the others when due, for the zones shown in most detail.
     pub first: bool,
+    /// Where its history starts, if all of it is to be read.
+    pub since: Option<NaiveDate>,
 }
 impl Spec {
+    /// How far back the first read goes, and any later one at most.
+    pub fn reach(&self, now: DateTime<Utc>) -> Duration {
+        let kept = self.group.kept();
+        self.since.map_or(kept, |day| {
+            kept.max(now - day.and_time(NaiveTime::MIN).and_utc())
+        })
+    }
     /// The source of its values, read from ENTSO-E itself or not.
     pub fn source(&self, direct: bool) -> &'static str {
         match self.own {
@@ -107,7 +122,7 @@ impl Spec {
         match (self.own, self.group) {
             (Some(own), _) => own.refresh(),
             (None, Group::Load) => Duration::minutes(5),
-            (None, Group::Price) => Duration::hours(1),
+            (None, Group::Price | Group::Rate) => Duration::hours(1),
             (None, Group::Flow) => Duration::minutes(30),
             (None, _) => Duration::hours(6),
         }
@@ -117,6 +132,7 @@ impl Spec {
         match (self.own, self.group) {
             (Some(own), _) => (own.again(), 0),
             (None, Group::Price) => (24, 48),
+            (None, Group::Rate) => (24, 0),
             (None, Group::Capacity) => (36, 24),
             (None, _) => (36, 0),
         }
@@ -134,13 +150,18 @@ pub(super) enum Direct {
     Offered(String, String),
 }
 
+/// Names the reads of a series in the database.
+pub(super) fn job(entity: &str, name: &str) -> String {
+    format!("europe/{entity}/{name}")
+}
+
 /// An ENTSO-E token adds what only it can read: zones the Grid API lacks, and
 /// NTC on connections it has no capacity measure for. An EPİAŞ account adds
 /// Türkiye, and a Fingrid key its measurements.
 pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
     let Keys { entsoe, epias, .. } = keys;
     let spec = |group, entity: &str, name: String, provider, unit, direct, measure, area| Spec {
-        job: format!("europe/{entity}/{name}"),
+        job: job(entity, &name),
         id: SeriesId {
             entity: entity.to_owned(),
             name,
@@ -148,6 +169,7 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
         group,
         own: None,
         first: false,
+        since: None,
         provider,
         unit,
         direct,
@@ -197,7 +219,19 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
         }
     }
     let zone = |id: &str| Area::Zone(id.to_owned());
-    let currency = |code: &str| Area::Currency(code.to_owned());
+    let rate = |zone: &str, currency: &Currency| Spec {
+        since: (currency.source == "ecb").then_some(rates::ECB_SINCE),
+        ..spec(
+            Group::Rate,
+            zone,
+            currency.series.into(),
+            currency.source,
+            currency.unit,
+            None,
+            Measure::ExchangeRate,
+            Area::Currency(currency.code.to_owned()),
+        )
+    };
     for (name, provider, unit, measure, area) in [
         (
             gb::DAY_AHEAD,
@@ -213,13 +247,6 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
             Measure::MarketIndexPrice,
             zone("GB"),
         ),
-        (
-            gb::RATE,
-            "ecb",
-            "EUR/GBP",
-            Measure::ExchangeRate,
-            currency("GBP"),
-        ),
     ] {
         let name = name.into();
         specs.push(spec(
@@ -233,11 +260,12 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
             area,
         ));
     }
+    specs.push(rate("GB", &rates::GBP));
     for own in national::ZONES.iter().filter(|n| n.readable(entsoe, epias)) {
         let direct = own
             .needs_entsoe()
-            .then(|| Direct::Price(eic(own.zone), own.currency));
-        let ((price, publisher), (rate, bank)) = (own.price, own.rate);
+            .then(|| Direct::Price(eic(own.zone), own.currency.code));
+        let (price, publisher) = own.price;
         specs.push(Spec {
             direct_only: own.needs_entsoe(),
             ..spec(
@@ -251,16 +279,7 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
                 zone(own.zone),
             )
         });
-        specs.push(spec(
-            Group::Price,
-            own.zone,
-            rate.into(),
-            bank,
-            own.rate_unit,
-            None,
-            Measure::ExchangeRate,
-            currency(own.currency),
-        ));
+        specs.push(rate(own.zone, own.currency));
     }
     for border in &catalog.borders {
         let area = Area::Border(border.a.clone(), border.b.clone());
@@ -355,6 +374,7 @@ fn swedish(catalog: &Catalog, fingrid: bool) -> Vec<Spec> {
             ""
         },
         first: true,
+        since: None,
     };
     let mut specs = Vec::new();
     for own in [Source::Svk, Source::Fingrid, Source::Energinet] {
@@ -557,7 +577,7 @@ mod tests {
         // Not flows, nor the series of zones with sources of their own.
         let flow = find(Group::Flow, FLOW);
         assert_eq!(minutes(flow, today, "2026-07-14T10:50:00Z"), 30);
-        let rate = find(Group::Price, gb::RATE);
+        let rate = find(Group::Rate, rates::GBP.series);
         assert_eq!(minutes(rate, today, "2026-07-14T10:50:00Z"), 60);
     }
 }

@@ -169,7 +169,7 @@ carried past the end of the period ENTSO-E published. Within a period, a value
 that was never reported cannot be told apart from a repeated one.
 
 The first read of each series reaches seven days back, except the exchange rates
-from the ECB (the latest only). Later ones overlap the one before, and reach back
+from the ECB (from 1 January 2025). Later ones overlap the one before, and reach back
 over the time the server was stopped, seven days at most.
 The server reads one series at a time, around the clock, whether the page is
 open or not. With `REBASE_GRID` it sends about 200 requests a minute and fills
@@ -190,6 +190,24 @@ across everything that uses it.
 Flows and capacity older than 12 hours are not shown. The list of zones and
 connections is fixed in `src/live/europe_catalog.json`.
 
+## Exchange rates
+
+Some zones set their price in another currency. The database keeps the original
+price, and the rates as series of their own. A price is converted to EUR when it
+is shown, with the rate of its own delivery day in the zone's local time. Banks
+set no rate on weekends and holidays; the last one before applies then, and also
+until today's is out. A price without a rate within a week of it is not shown.
+The Sources view lists the currencies with the latest rate, its date and its
+source.
+
+| Currency | Source | History |
+| --- | --- | --- |
+| GBP, TRY | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), from its data API | From 1 January 2025. Set on working days around 16:00 Central European time |
+| UAH | [National Bank of Ukraine](https://bank.gov.ua/en/markets/exchangerates) | From a week before the first start |
+| MDL | [National Bank of Moldova](https://www.bnm.md/en/official_exchange_rates) | From a week before the first start |
+
+A currency is read only when a price in it is. No key is needed.
+
 ## Great Britain
 
 Great Britain left the day-ahead coupling that the other zones' prices come
@@ -199,7 +217,7 @@ from, so it is read from its own sources. None needs a key.
 | --- | --- | --- |
 | Day-ahead price | NESO data portal, "N2EX GB Day-Ahead Price" (Nord Pool auction) | GBP, hourly, GMT |
 | Price when the auction has none for the hour | Elexon Insights market index, `APXMIDP` | GBP, half-hourly, a within-day measure; labelled as such |
-| GBP to EUR | ECB daily reference rate | The rate and its date are shown with the price |
+| GBP to EUR | ECB daily reference rate | See [exchange rates](#exchange-rates) |
 | Flows on the six GB borders | Elexon `FUELINST`, five minutes, summed over the border's links | The Grid API's ENTSO-E series is used if Elexon has nothing recent |
 | Generation per fuel (`/api/v1/live/production?zone=GB`) | Elexon `FUELINST` | Transmission-connected plants only, so embedded solar and wind are missing |
 
@@ -212,7 +230,7 @@ the Elexon data under the
 
 Both set their day-ahead price in their own currency. It is converted to EUR
 with the country's own central bank rate, and the original price, the rate and
-its date are shown with it. The whole chart uses the same rate.
+its date are shown with it. See [exchange rates](#exchange-rates).
 
 | Shown | Source | Notes |
 | --- | --- | --- |
@@ -239,7 +257,7 @@ and does not try again until it is restarted.
 | Shown | Source | Notes |
 | --- | --- | --- |
 | Day-ahead price | EPİAŞ, market clearing price | TRY, Turkish time |
-| TRY to EUR | ECB daily reference rate | The original price, the rate and its date are shown with the price |
+| TRY to EUR | ECB daily reference rate | See [exchange rates](#exchange-rates) |
 
 No terms of use for the data were found on EPİAŞ' sites, so it is for private
 use only.
@@ -430,7 +448,10 @@ and highest, and whether part of the day is missing. A day is a Central European
 calendar day. Both come from the Rebase Grid API (ENTSO-E). A zone is read when
 asked for, about 400 days in five requests per series the first time and the
 last 40 days after that, at most every six hours; the values are kept in the
-database and the daily figures worked out from them. Great Britain has neither here.
+database and the daily figures worked out from them. Great Britain has no
+consumption here. The prices of zones with another currency are not read for this:
+they are the ones the server has collected since it was first started, converted
+with the rate of each day.
 
 ## Database
 

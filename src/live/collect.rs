@@ -8,6 +8,7 @@ use super::gb;
 use super::grid::{self, Pace};
 use super::national;
 use super::net::{Fetch, Post, allowed_in};
+use super::rates;
 use super::series::{Direct, Group, KEPT_DAYS, Keys, SeriesId, Spec, next_read, specs};
 use super::sources::{self, Source};
 use crate::rights::{Credit, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE};
@@ -58,12 +59,12 @@ pub(super) struct Entry {
 }
 impl Entry {
     /// How far back the next read reaches: over what was missed, such as while
-    /// the server was stopped, and as far as is kept on the first one.
+    /// the server was stopped, and all of it on the first one.
     pub fn lookback(&self, spec: &Spec, now: DateTime<Utc>) -> Duration {
-        let kept = spec.group.kept();
-        self.covered.map_or(kept, |until| {
+        let reach = spec.reach(now);
+        self.covered.map_or(reach, |until| {
             let missed = (now - until).max(Duration::zero());
-            (missed + Duration::hours(spec.window().0)).min(kept)
+            (missed + Duration::hours(spec.window().0)).min(reach)
         })
     }
     pub fn values(&self) -> &[Value] {
@@ -280,7 +281,7 @@ impl Collector {
         let on_map = |s: &&Spec| s.group <= Group::Capacity;
         for spec in self.specs.iter().filter(on_map) {
             let days = match spec.measure {
-                Measure::ExchangeRate => gb::RATE_DAYS,
+                Measure::ExchangeRate => rates::RATE_DAYS,
                 _ => 2,
             };
             let (from, to) = (at - Duration::days(days), at + Duration::days(2));
@@ -334,11 +335,13 @@ impl Collector {
         let own = match spec.id.name.as_str() {
             gb::DAY_AHEAD => Some(whole(gb::day_ahead(&self.fetch).await)),
             gb::INDEX => Some(whole(gb::market_index(&self.fetch, back, now).await)),
-            gb::RATE => Some(whole(gb::rate(&self.fetch, "GBP", now).await)),
             gb::FLOW => Some(whole(
                 gb::flow(&self.fetch, &spec.id.entity, back, now).await,
             )),
-            name => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
+            name => match rates::read(&self.fetch, name, back, now).await {
+                Some(rates) => Some(rates),
+                None => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
+            },
         };
         if let Some(points) = own {
             let value = |(start, end, value)| Value::new(start, end, value);
@@ -454,7 +457,7 @@ impl Collector {
         let (back, requested) = {
             let cache = self.cache.lock().await;
             let entry = cache.entries.get(&spec.id);
-            let usual = entry.map_or(spec.group.kept(), |e| e.lookback(spec, asked));
+            let usual = entry.map_or_else(|| spec.reach(asked), |e| e.lookback(spec, asked));
             let requested = entry.and_then(|e| e.requested);
             // Include the interval containing the requested instant, even at
             // the oldest hour of the slider and across a slow collector queue.
@@ -466,9 +469,8 @@ impl Collector {
         match result {
             Some(mut reply) => {
                 // Up to the last value, because what came late is still to be
-                // read. A partial answer is read again from the start, and the
-                // ECB gives only the latest rate.
-                let whole = !reply.partial && spec.provider != "ecb";
+                // read. A partial answer is read again from the start.
+                let whole = !reply.partial;
                 let values = reply.series.iter().flat_map(|(_, values)| values);
                 let until = values.map(|v| v.end).max().map(|end| end.min(asked));
                 let until = until.filter(|&until| whole && until > asked - back);
@@ -695,6 +697,7 @@ pub(super) mod tests {
             if url.host_str() != Some("grid.rebase.energy") {
                 let body = sources::fake(&url)
                     .or_else(|| national::fake(&url))
+                    .or_else(|| rates::fake(&url))
                     .or_else(|| gb::fake(&url));
                 return Box::pin(async move { body });
             }

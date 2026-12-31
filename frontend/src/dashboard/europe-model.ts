@@ -9,6 +9,7 @@ export const ENTSOE = 'entsoe';
 export type CapacityKind = 'nordic'|'core'|'ntc'|'offered';
 export type EuropeBorder = { price_spread?: number|null; a: string; b: string; flow: { at: string; mw: number; source?: string }|null; flow_status: string; capacity_kind: CapacityKind|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type EuropeZone = { id: string; label: string; longitude: number; latitude: number; status: 'ok'|'stale'|'pending'|'unavailable'|'none'; price: { start: string; end: string; value: number }|null; source?: string; note?: string };
+type Credit = { attribution: string; terms: string; source: string };
 export type EuropeSnapshot = {
   mode: 'private-live-europe'; generated_at: string; next_change_ms: number;
   /** Set when an earlier time was asked for. */
@@ -21,7 +22,9 @@ export type EuropeSnapshot = {
   series: LivePoint[];
   /** Flows on each border of `series_zone`. */
   flow_series: FlowSeries[];
-  sources: { attribution: string; terms: string; source: string }[];
+  sources: Credit[];
+  /** The latest exchange rate of each currency that prices are converted from. */
+  rates: { currency: string; per_euro: number; date: string; status: string; source: Credit }[];
 };
 export const capacityName: Record<CapacityKind, string> = { nordic: 'Flow-based max, Nordic', core: 'Flow-based max, Core', ntc: 'Day-ahead NTC', offered: 'Offered day-ahead' };
 

@@ -7,7 +7,7 @@ use super::net::loopback_host;
 use super::series::{Group, KEPT_DAYS, Spec};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
-use crate::store::Value;
+use crate::store::{Area, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -15,7 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -222,7 +222,31 @@ fn view(
         series,
         flow_series,
         sources: credited(used),
+        rates: rates(collector, cache, now),
     }
+}
+
+/// The exchange rates in use, whether or not a price needs one right now.
+fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Vec<RateView> {
+    let specs = collector.specs.iter().filter(|s| s.group == Group::Rate);
+    let view = |spec: &Spec| {
+        let Area::Currency(currency) = &spec.area else {
+            return None;
+        };
+        let entry = cache.entries.get(&spec.id)?;
+        let rate = entry.values().iter().rfind(|v| v.start <= now)?;
+        // The day's name where the bank is, as its midnight may be the evening
+        // before in UTC.
+        let date = (rate.start + (rate.end - rate.start) / 2).date_naive();
+        Some(RateView {
+            currency: currency.clone(),
+            per_euro: 1.0 / rate.value,
+            date,
+            status: entry.status(),
+            source: allowed(spec.provider, Group::Rate.rights())?,
+        })
+    };
+    specs.filter_map(view).collect()
 }
 
 #[derive(Serialize)]
@@ -283,6 +307,16 @@ struct Snapshot {
     /// Flows on every border of that zone, also those without values.
     flow_series: Vec<FlowSeries>,
     sources: Vec<Credit>,
+    rates: Vec<RateView>,
+}
+/// The latest exchange rate of a currency that prices are converted from.
+#[derive(Serialize)]
+struct RateView {
+    currency: String,
+    per_euro: f64,
+    date: NaiveDate,
+    status: &'static str,
+    source: Credit,
 }
 /// Positive is `a` → `b`.
 #[derive(Serialize)]
@@ -423,8 +457,16 @@ mod tests {
         // Ukraine's price takes an ENTSO-E token.
         assert_eq!(zone("UA")["status"], "none");
         let sources = body["sources"].to_string();
-        assert!(sources.contains("OPEM") && sources.contains("National Bank of Moldova"));
-        assert!(!sources.contains("National Bank of Ukraine"));
+        assert!(sources.contains("OPEM") && !sources.contains("National Bank"));
+        // Exchange rates are sources of their own.
+        let rates = body["rates"].as_array().unwrap();
+        let seen = rates.iter().map(|r| r["currency"].as_str().unwrap());
+        assert_eq!(seen.collect::<Vec<_>>(), ["GBP", "MDL"]);
+        assert_eq!(rates[1]["per_euro"], 20.0);
+        let today = Utc::now().with_timezone(&chrono_tz::Europe::Chisinau);
+        assert_eq!(rates[1]["date"], today.date_naive().to_string());
+        let source = rates[1]["source"].to_string();
+        assert!(source.contains("National Bank of Moldova"));
     }
 
     #[tokio::test]
