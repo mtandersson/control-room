@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.0](https://github.com/mtandersson/control-room/compare/v0.7.0...v0.8.0) (2026-12-31)
+
+
+### New features
+
+* **api:** derive OpenAPI contract and test real HTTP responses ([90522d3](https://github.com/mtandersson/control-room/commit/90522d3c3ba8260f5e79711e3a8e7f3ffc078d56))
+* **explorer:** use typed data and basemap API operations ([aecbc0a](https://github.com/mtandersson/control-room/commit/aecbc0a08974d3919cbfd0671ff1836afd6813a7))
+* **frontend:** generate typed API SDK and migrate dashboard reads ([4bff061](https://github.com/mtandersson/control-room/commit/4bff06125d6232a9f820dfa68de4e2c5206374ee))
+* **live:** show history from the same sources as the zone panel ([0e89e27](https://github.com/mtandersson/control-room/commit/0e89e278a1465b998baa57183616e932b884a8cc)), refs [#252](https://github.com/mtandersson/control-room/issues/252)
+
 ## [0.7.0](https://github.com/mtandersson/control-room/compare/v0.6.0...v0.7.0) (2026-12-31)
 
 
