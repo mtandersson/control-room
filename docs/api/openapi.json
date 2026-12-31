@@ -457,7 +457,7 @@
       "get": {
         "tags": [],
         "summary": "Get the grid frequency",
-        "description": "The last 45 minutes in four synchronous areas. Asking is what makes the\nserver read the sources, at most once a minute.",
+        "description": "The last 45 minutes in four synchronous areas. Rolling unattended reads\nshare the cache with on-demand refreshes (at most once a minute).",
         "operationId": "getFrequency",
         "responses": {
           "200": {

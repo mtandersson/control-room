@@ -1,5 +1,5 @@
 //! Electricity production per type is served from storage while the selected
-//! zone refreshes in the background. Frequency remains an on-demand read.
+//! zone refreshes in the background. Frequency uses shared recent reads.
 use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series};
@@ -43,6 +43,12 @@ const SELECTED_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 /// Do not busy-loop when a zone has another collector holding its lock.
 const SELECTED_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
+// Four areas, at most 48 routine requests an hour keyed or 24 without a key.
+// A rolling 45-minute window catches late observations from the same existing
+// source endpoint, not an assertion of older archive availability.
+const FREQUENCY_UNATTENDED_KEYED: Duration = Duration::minutes(5);
+const FREQUENCY_UNATTENDED_OPEN: Duration = Duration::minutes(10);
+const FREQUENCY_UNATTENDED_RETRY: Duration = Duration::minutes(20);
 pub(super) const GENERATION_HOURS: i64 = 30;
 /// Albania and North Macedonia report a whole day at a time, during the next
 /// morning. Just before that, their newest values are a day and a half old. The
@@ -330,7 +336,7 @@ pub(super) struct Power {
     selected: Arc<SyncMutex<SelectedQueue>>,
     batch_limit: usize,
     /// One lock per area, so a hanging source holds up only its own.
-    frequency: [Mutex<Samples>; AREAS.len()],
+    frequency: Arc<[Mutex<Samples>; AREAS.len()]>,
     store: Store,
     parts: Arc<Parts>,
 }
@@ -405,7 +411,7 @@ impl Power {
             foreground: self.foreground.clone(),
             selected: self.selected.clone(),
             batch_limit: if keyed { 8 } else { 2 },
-            frequency: Default::default(),
+            frequency: self.frequency.clone(),
             store: self.store.clone(),
             parts: self.parts.clone(),
         }
@@ -1015,33 +1021,127 @@ impl Power {
         Some(steps.into_values().collect())
     }
 
+    /// One actual answer from the approved rolling window. Both readers share
+    /// this state and the same persisted attempt marker; a failed/empty read
+    /// never fabricates historical coverage or erases previously stored data.
+    async fn keep_frequency(
+        &self,
+        index: usize,
+        slot: &mut Samples,
+        result: Option<Vec<Value>>,
+        now: DateTime<Utc>,
+    ) {
+        let (id, _, rights) = AREAS[index];
+        if self.store.is_read_only() || !frequency_history::can_collect(rights) {
+            return;
+        }
+        let saved = match result {
+            Some(samples) => {
+                let saved = frequency_history::save(&self.store, id, rights, &samples, now).await;
+                slot.data = samples;
+                saved
+            }
+            None => false,
+        };
+        if !saved && frequency_history::can_collect(rights) {
+            self.store
+                .save_failure(&frequency_history::job(id, rights), now)
+                .await;
+        }
+        slot.read = Some(Fetched {
+            attempted: now,
+            succeeded: if saved {
+                Some(now)
+            } else {
+                slot.read.and_then(|r| r.succeeded)
+            },
+            failed: !saved,
+            covered: None,
+        });
+    }
+
+    /// One low-priority rolling frequency read. Foreground reads take the
+    /// same area lock and can cancel the request (including waiting for pace).
+    /// Deferral and shutdown are not failed source attempts.
+    pub(super) async fn background_frequency(
+        &self,
+        index: usize,
+        keyed: bool,
+        deferred: &AtomicBool,
+    ) -> Result<bool, sqlx::Error> {
+        deferred.store(false, Ordering::Relaxed);
+        let (id, provider, rights) = AREAS[index];
+        if self.store.is_read_only() || !frequency_history::can_collect(rights) {
+            return Ok(false);
+        }
+        let mut foreground = self.foreground_interest();
+        if *foreground.borrow() != 0 {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        }
+        let Ok(mut slot) = self.frequency[index].try_lock() else {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let now = Utc::now();
+        let ttl = if keyed {
+            FREQUENCY_UNATTENDED_KEYED
+        } else {
+            FREQUENCY_UNATTENDED_OPEN
+        };
+        // Persisted attempts maintain pacing across restarts. In-memory
+        // attempts also matter if the previous write failed.
+        let stored = self
+            .store
+            .fetched(&frequency_history::job(id, rights))
+            .await?;
+        let read = [stored, slot.read]
+            .into_iter()
+            .flatten()
+            .max_by_key(|r| r.attempted);
+        if !Fetched::due(read, now, ttl, FREQUENCY_UNATTENDED_RETRY) {
+            return Ok(false);
+        }
+        let result = tokio::select! {
+            biased;
+            _ = foreground.wait_for(|count| *count != 0) => {
+                deferred.store(true, Ordering::Relaxed);
+                return Ok(false);
+            },
+            result = self.samples(id, provider, now) => result,
+        };
+        if deferred.load(Ordering::Relaxed)
+            || *foreground.borrow() != 0
+            || !frequency_history::can_collect(rights)
+        {
+            return Ok(false);
+        }
+        self.keep_frequency(index, &mut slot, result, now).await;
+        Ok(true)
+    }
+
     async fn area(&self, index: usize, now: DateTime<Utc>) -> (Area, Option<Credit>) {
         let (id, provider, rights) = AREAS[index];
         let mut slot = self.frequency[index].lock().await;
         let credit = allowed(rights, "frequency");
-        if Fetched::due(slot.read, now, FREQUENCY_TTL, FREQUENCY_RETRY) {
-            let result = match credit {
-                Some(_) => self.samples(id, provider, now).await,
-                None => None,
-            };
-            slot.read = Some(Fetched {
-                attempted: now,
-                succeeded: match result {
-                    Some(_) => Some(now),
-                    None => slot.read.and_then(|r| r.succeeded),
-                },
-                failed: result.is_none(),
-                covered: None,
-            });
-            if let Some(samples) = result {
-                frequency_history::save(&self.store, id, rights, &samples, now).await;
-                slot.data = samples;
-            }
+        if !self.store.is_read_only()
+            && credit.is_some()
+            && frequency_history::can_collect(rights)
+            && Fetched::due(slot.read, now, FREQUENCY_TTL, FREQUENCY_RETRY)
+        {
+            let result = self.samples(id, provider, now).await;
+            self.keep_frequency(index, &mut slot, result, now).await;
         }
+        // The review may have expired while waiting for the provider.
+        let credit = allowed(rights, "frequency");
         let samples: Vec<Sample> = slot
             .data
             .iter()
-            .filter(|v| credit.is_some() && now - v.start < Duration::minutes(FREQUENCY_MINUTES))
+            .filter(|v| {
+                credit.is_some()
+                    && v.start <= now
+                    && now - v.start < Duration::minutes(FREQUENCY_MINUTES)
+            })
             .map(|v| Sample {
                 at: v.start,
                 hz: v.value,
@@ -1213,8 +1313,8 @@ async fn production(
 
 /// Get the grid frequency
 ///
-/// The last 45 minutes in four synchronous areas. Asking is what makes the
-/// server read the sources, at most once a minute.
+/// The last 45 minutes in four synchronous areas. Rolling unattended reads
+/// share the cache with on-demand refreshes (at most once a minute).
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/frequency",
@@ -2400,6 +2500,227 @@ mod tests {
             Some((last.at, last.hz))
         );
         assert_eq!(calls.load(Ordering::SeqCst), AREAS.len());
+    }
+
+    #[tokio::test]
+    async fn unattended_frequency_reuses_cache_and_resumes_with_real_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("frequency.sqlite");
+        let store = Store::open(&db).await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let live = Power::new(fetch.clone(), post.clone(), store.clone(), true);
+        let background = live.background_reader(fetch.clone(), post.clone(), true);
+        let deferred = AtomicBool::new(false);
+        assert!(
+            background
+                .background_frequency(0, true, &deferred)
+                .await
+                .unwrap()
+        );
+        let (area, _) = live.area(0, Utc::now()).await;
+        let measured = area.latest.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "shared cache");
+        let job = frequency_history::job("NSA", "rebase-svk");
+        let attempt = store.fetched(&job).await.unwrap().unwrap();
+        assert!(!attempt.failed && attempt.covered.is_none());
+        assert_eq!(
+            store
+                .frequency_at("NSA", "rebase-svk", measured.at)
+                .await
+                .unwrap(),
+            Some((measured.at, measured.hz))
+        );
+        // Missing minutes outside the returned samples remain unknown.
+        assert!(
+            store
+                .frequency_at("NSA", "rebase-svk", measured.at - Duration::minutes(2))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop((live, background, store));
+        let store = Store::open(&db).await.unwrap();
+        let restarted = Power::new(fetch.clone(), post.clone(), store.clone(), true);
+        assert!(
+            !restarted
+                .background_frequency(0, true, &deferred)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "restart respects persisted pacing"
+        );
+        assert_eq!(
+            store
+                .frequency_at("NSA", "rebase-svk", measured.at)
+                .await
+                .unwrap(),
+            Some((measured.at, measured.hz))
+        );
+        store.age(FREQUENCY_UNATTENDED_KEYED).await;
+        assert!(
+            restarted
+                .background_frequency(0, true, &deferred)
+                .await
+                .unwrap()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // The older actual sample cannot be replaced by an earlier sample in
+        // the overlapping minute, and restarts do not create synthetic rows.
+        assert!(
+            store
+                .frequency_at("NSA", "rebase-svk", measured.at + Duration::minutes(2))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let offline = Power::new(fetch, post, store.clone().only_read(), true);
+        for index in 0..AREAS.len() {
+            assert!(
+                !offline
+                    .background_frequency(index, true, &deferred)
+                    .await
+                    .unwrap()
+            );
+            assert!(offline.area(index, Utc::now()).await.0.samples.is_empty());
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "offline does not contact source"
+        );
+    }
+
+    #[tokio::test]
+    async fn unattended_frequency_failure_is_persisted_but_not_pacing_deferral() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        let failing: Fetch = Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { None })
+        });
+        let deferred = Arc::new(AtomicBool::new(false));
+        let reader = Power::new(
+            failing.clone(),
+            super::super::net::no_post(),
+            store.clone(),
+            false,
+        );
+        assert!(
+            reader
+                .background_frequency(1, false, &deferred)
+                .await
+                .unwrap()
+        );
+        let job = frequency_history::job("CESA", "rebase-mavir");
+        let attempt = store.fetched(&job).await.unwrap().unwrap();
+        assert!(attempt.failed && attempt.succeeded.is_none());
+        let restarted = Power::new(failing, super::super::net::no_post(), store.clone(), false);
+        assert!(
+            !restarted
+                .background_frequency(1, false, &deferred)
+                .await
+                .unwrap()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        store.age(FREQUENCY_UNATTENDED_RETRY).await;
+        assert!(
+            restarted
+                .background_frequency(1, false, &deferred)
+                .await
+                .unwrap()
+        );
+        let refused = deferred.clone();
+        let not_now: Fetch = Arc::new(move |_| {
+            refused.store(true, Ordering::Relaxed);
+            Box::pin(async { None })
+        });
+        let background = restarted.background_reader(not_now, super::super::net::no_post(), false);
+        assert!(
+            !background
+                .background_frequency(2, false, &deferred)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .fetched(&frequency_history::job("GBSA", "rebase-bmrs"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // A restart after the retry window can recover from a transient
+        // failure. Its old failure no longer overrides the real measurements.
+        store.age(FREQUENCY_UNATTENDED_RETRY).await;
+        let (fetch, post) = fake(calls.clone());
+        let recovered = Power::new(fetch, post, store.clone(), true);
+        assert!(
+            recovered
+                .background_frequency(1, true, &deferred)
+                .await
+                .unwrap()
+        );
+        let marker = store.fetched(&job).await.unwrap().unwrap();
+        assert!(!marker.failed && marker.succeeded.is_some() && marker.covered.is_none());
+        let area = recovered.area(1, Utc::now()).await.0;
+        let sample = area.latest.unwrap();
+        assert_eq!(
+            store
+                .frequency_at("CESA", "rebase-mavir", sample.at)
+                .await
+                .unwrap(),
+            Some((sample.at, sample.hz))
+        );
+    }
+
+    #[tokio::test]
+    async fn foreground_cancels_frequency_background_without_a_failure_or_duplicate_lock() {
+        let store = Store::in_memory().await.unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let signal = started.clone();
+        let hanging: Fetch = Arc::new(move |_| {
+            let signal = signal.clone();
+            Box::pin(async move {
+                signal.notify_one();
+                std::future::pending().await
+            })
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let live = Arc::new(Power::new(fetch, post.clone(), store.clone(), true));
+        let background = live.background_reader(hanging, post, true);
+        let deferred = Arc::new(AtomicBool::new(false));
+        let flag = deferred.clone();
+        let turn = tokio::spawn(async move {
+            background
+                .background_frequency(0, true, &flag)
+                .await
+                .unwrap()
+        });
+        started.notified().await;
+        let foreground = live.foreground();
+        assert!(
+            !tokio::time::timeout(std::time::Duration::from_secs(2), turn)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert!(deferred.load(Ordering::Relaxed));
+        assert!(
+            store
+                .fetched(&frequency_history::job("NSA", "rebase-svk"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let area = live.area(0, Utc::now()).await.0;
+        assert!(area.latest.is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        drop(foreground);
     }
 
     #[tokio::test]

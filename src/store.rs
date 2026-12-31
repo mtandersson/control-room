@@ -342,6 +342,7 @@ impl Store {
         &self,
         area: &str,
         source: &str,
+        job: &str,
         samples: &[Value],
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
@@ -367,9 +368,6 @@ impl Store {
                 *existing = (measured, sample.value);
             }
         }
-        if minutes.is_empty() {
-            return Ok(());
-        }
         let mut tx = self.writer.begin().await?;
         for (minute, (measured, hz)) in minutes {
             sqlx::query("INSERT INTO frequency_samples(area,source,minute_s,measured_ns,hz) VALUES(?,?,?,?,?)
@@ -378,7 +376,15 @@ impl Store {
                 (excluded.measured_ns=frequency_samples.measured_ns AND excluded.hz<>frequency_samples.hz)")
                 .bind(area).bind(source).bind(minute).bind(measured).bind(hz).execute(&mut *tx).await?;
         }
-        tx.commit().await
+        // Commit the attempt along with the actual measurements. Coverage is
+        // deliberately NULL: a returned window may contain missing minutes.
+        sqlx::query("INSERT INTO fetches(job,attempted_s,succeeded_s,failed) VALUES(?1,?2,?2,0)
+            ON CONFLICT(job) DO UPDATE SET attempted_s=excluded.attempted_s,succeeded_s=excluded.succeeded_s,
+            failed=0,covered_from_s=NULL,covered_to_s=NULL")
+            .bind(job).bind(now.timestamp()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        self.noted(job, now, Ok(()));
+        Ok(())
     }
 
     /// The newest stored measurement at or before the instant, never more
@@ -977,6 +983,58 @@ mod tests {
     fn value(start: i64, end: i64, value: f64) -> Value {
         Value::new(at(start), at(end), value)
     }
+    #[tokio::test]
+    async fn frequency_overlapping_windows_keep_one_actual_sample_per_area_minute() {
+        let (_dir, store) = fresh().await;
+        let start = at(0);
+        let latest = start + Duration::seconds(58);
+        let job = "frequency/NSA/rebase-svk";
+        let sample = |when, hz| Value::new(when, when + Duration::seconds(1), hz);
+        let values = [sample(start, 49.9), sample(latest, 50.03)];
+        store
+            .save_frequency("NSA", "rebase-svk", job, &values, at(1))
+            .await
+            .unwrap();
+        for _ in 0..10 {
+            store
+                .save_frequency("NSA", "rebase-svk", job, &values[..1], at(2))
+                .await
+                .unwrap();
+        }
+        store
+            .save_frequency(
+                "CESA",
+                "rebase-mavir",
+                "frequency/CESA/rebase-mavir",
+                &values,
+                at(2),
+            )
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM frequency_samples")
+            .fetch_one(&store.readers)
+            .await
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(
+            store
+                .frequency_at("NSA", "rebase-svk", at(1))
+                .await
+                .unwrap(),
+            Some((latest, 50.03))
+        );
+        assert!(
+            store
+                .frequency_at("NSA", "rebase-svk", at(2))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let read = store.fetched(job).await.unwrap().unwrap();
+        assert_eq!(read.succeeded, Some(at(2)));
+        assert!(!read.failed && read.covered.is_none());
+    }
+
     fn key(source: &'static str, variant: &str) -> Key {
         Key {
             measure: Measure::Generation,

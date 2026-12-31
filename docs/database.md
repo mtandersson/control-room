@@ -51,9 +51,11 @@ The tables are defined by the files in [`src/migrations/`](../src/migrations).
   UTC minute, synchronous area and permitted publisher. Only correctly labelled subminute or one-minute frequency measurements
   are retained, not coarse hourly readings. The newest sample in
   a minute wins; its original measurement timestamp (nanoseconds) is retained.
-  The existing live reads supply this history; no extra provider requests or
-  preexisting history is invented. At continuous collection of all four areas
-  the upper bound is about 2.1 million rows per year; a synthetic month of
+  Unattended bounded rolling-window reads and live refreshes supply this history;
+  the four `frequency/<area>/<source>` fetch jobs retain attempt status, not a
+  claim of complete intervals. Successful attempt and actual sampled rows commit
+  together. Older archive coverage is unverified and is not invented. At
+  continuous collection of all four areas the upper bound is about 2.1 million rows per year; a synthetic month of
   four areas (172,800 rows) occupied 8.7 MB, about 100 MiB/year at that rate
   before journal/backup overhead. Actual size depends on coverage. Absent
   reads produce gaps.
