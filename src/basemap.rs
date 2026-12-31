@@ -111,8 +111,12 @@ impl Basemap {
         if after.len() != len || after.modified()? != modified {
             return Err(invalid_archive());
         }
-        let etag = HeaderValue::from_str(&format!("\"{:x}\"", digest.finalize()))
-            .map_err(|_| invalid_archive())?;
+        let hex: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let etag = HeaderValue::from_str(&format!("\"{hex}\"")).map_err(|_| invalid_archive())?;
         Ok(Self {
             archive: Some(Arc::new(Archive {
                 path,
