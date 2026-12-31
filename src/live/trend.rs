@@ -251,6 +251,13 @@ impl Trend {
         }
     }
 
+    async fn load(&self, entity: &str) -> Result<SeriesView, sqlx::Error> {
+        if zone_id(entity).and_then(grid_entity).is_none() {
+            return Ok(SeriesView::empty());
+        }
+        self.series(entity, LOAD).await
+    }
+
     async fn trend(&self, id: String, entity: String) -> Result<Body, sqlx::Error> {
         let lock = self
             .reading
@@ -260,7 +267,7 @@ impl Trend {
             .or_default()
             .clone();
         let _only = lock.lock().await;
-        let (price, load) = tokio::try_join!(self.price(&entity), self.series(&entity, LOAD))?;
+        let (price, load) = tokio::try_join!(self.price(&entity), self.load(&entity))?;
         Ok(Body {
             mode: "private-live-trend",
             zone: id,
@@ -313,7 +320,9 @@ async fn trend(
     let Some(id) = selection.zone else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(entity) = grid_entity(&id) else {
+    // Iceland has a price, but nothing in the Grid API.
+    let own = || national::foreign(&id).map(|own| own.zone.to_owned());
+    let Some(entity) = grid_entity(&id).or_else(own) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     // A task of its own: a disconnecting client must not cancel the read.

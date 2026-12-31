@@ -3,16 +3,19 @@
 //!
 //! - Ukraine: the hryvnia price ENTSO-E publishes, needs its token
 //! - Moldova: the leu price of the exchange OPEM, no key
+//! - Iceland: the króna price of the exchange Elma, no key (`elma`)
 //! - Türkiye: the lira price of the exchange EPİAŞ, needs an account (`epias`)
 //!
 //! Each is converted with a central bank rate (`rates`).
 use super::catalog::PRICE;
+use super::elma;
 use super::epias;
 use super::gb::{self, Point};
 use super::net::{Fetch, Post, url};
 use super::rates::{self, Currency};
 use chrono::{DateTime, Days, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::{
+    Atlantic::Reykjavik,
     Europe::{Chisinau, Istanbul, Kyiv, London},
     Tz,
 };
@@ -50,7 +53,7 @@ impl National {
     }
 }
 
-pub(super) const ZONES: [National; 3] = [
+pub(super) const ZONES: [National; 4] = [
     National {
         zone: "UA",
         currency: &rates::UAH,
@@ -66,6 +69,14 @@ pub(super) const ZONES: [National; 3] = [
         price_unit: "MDL/MWh",
         measure: "Moldovan day-ahead from OPEM",
         time: Chisinau,
+    },
+    National {
+        zone: "IS",
+        currency: &rates::ISK,
+        price: (elma::PRICE, "elma"),
+        price_unit: "ISK/MWh",
+        measure: "Icelandic day-ahead from Elma",
+        time: Reykjavik,
     },
     National {
         zone: "TR",
@@ -105,12 +116,21 @@ pub(super) fn foreign(zone: &str) -> Option<Foreign> {
     })
 }
 
+/// The exchanges that take more than a `Fetch` to read.
+#[derive(Default)]
+pub(super) struct Exchanges {
+    /// Asks EPİAŞ, logged in; Türkiye has no price without it.
+    pub epias: Option<Post>,
+    /// Asks Elma for earlier days than its page has.
+    pub elma: Option<elma::Call>,
+}
+
 /// Reads a series that is neither the Grid API's nor ENTSO-E's; the outer
 /// `None` says that `name` is not one of these. The flag says that some of the
 /// days could not be read.
 pub(super) async fn read(
     fetch: &Fetch,
-    epias: Option<&Post>,
+    exchanges: &Exchanges,
     name: &str,
     back: Duration,
     now: DateTime<Utc>,
@@ -118,7 +138,8 @@ pub(super) async fn read(
     let whole = |points: Option<Vec<Point>>| points.map(|p| (p, false));
     Some(match name {
         OPEM_PRICE => opem(fetch, now - back, now).await,
-        EPIAS_PRICE => match epias {
+        elma::PRICE => elma::day_ahead(fetch, exchanges.elma.as_ref(), now - back).await,
+        EPIAS_PRICE => match &exchanges.epias {
             Some(post) => whole(epias::day_ahead(post, now - back, now).await),
             None => None,
         },
@@ -335,7 +356,9 @@ mod tests {
             let count = async |fetch: Fetch| {
                 let read = match rates::read(&fetch, name, back, now).await {
                     Some(rates) => rates,
-                    None => read(&fetch, None, name, back, now).await.unwrap(),
+                    None => read(&fetch, &Exchanges::default(), name, back, now)
+                        .await
+                        .unwrap(),
                 };
                 let (points, partial) = read?;
                 assert!(points.is_sorted_by_key(|p| p.0));

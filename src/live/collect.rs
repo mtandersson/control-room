@@ -6,8 +6,8 @@ use super::catalog::{CATALOG, Catalog, PRICE};
 use super::entsoe;
 use super::gb;
 use super::grid::{self, Pace};
-use super::national;
-use super::net::{Fetch, Post, allowed_in};
+use super::national::{self, Exchanges};
+use super::net::{Fetch, allowed_in};
 use super::rates;
 use super::series::{Direct, Group, KEPT_DAYS, Keys, SeriesId, Spec, next_read, specs};
 use super::sources::{self, Source};
@@ -27,7 +27,7 @@ use tokio::sync::{Mutex, MutexGuard};
 const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
 /// Older flows and capacity are no longer shown as the latest ones.
 pub(super) const SHOWN_HOURS: i64 = 12;
-const RETRY: Duration = Duration::minutes(5);
+pub(super) const RETRY: Duration = Duration::minutes(5);
 /// Reads that start this close to each other are waited for together.
 const BURST: Duration = Duration::seconds(30);
 /// But a page does not wait longer than this for all of them.
@@ -52,6 +52,8 @@ pub(super) struct Entry {
     pub reading: bool,
     pub requested: Option<DateTime<Utc>>,
     pub retry_gap: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// When earlier values were last asked for without getting all of them.
+    pub tried: Option<DateTime<Utc>>,
     /// Where the values came from, as the rights registry names it.
     pub sources: Vec<&'static str>,
     /// Everything there was until then has been read.
@@ -62,9 +64,10 @@ impl Entry {
     /// the server was stopped, and all of it on the first one.
     pub fn lookback(&self, spec: &Spec, now: DateTime<Utc>) -> Duration {
         let reach = spec.reach(now);
+        let again = Duration::hours(spec.window().0);
         self.covered.map_or(reach, |until| {
             let missed = (now - until).max(Duration::zero());
-            (missed + Duration::hours(spec.window().0)).min(reach)
+            (missed + again).min(reach)
         })
     }
     pub fn values(&self) -> &[Value] {
@@ -115,8 +118,7 @@ pub(super) struct Collector {
     /// Shared with the other views, which ask the Grid API when somebody looks.
     pub pace: Arc<Pace>,
     pub keys: Keys,
-    /// Asks EPİAŞ, logged in; Türkiye has no price without it.
-    epias: Option<Post>,
+    exchanges: Exchanges,
     pub catalog: &'static Catalog,
     pub specs: Vec<Spec>,
     pub cache: Mutex<Cache>,
@@ -176,17 +178,17 @@ fn until_interval(now: DateTime<Utc>) -> Duration {
 
 impl Collector {
     /// `fetch` must authenticate to the sources that `keys` and `keyed` name,
-    /// and `epias` log in to EPİAŞ.
+    /// and `exchanges` log in to EPİAŞ.
     pub fn new(
         fetch: Fetch,
-        epias: Option<Post>,
+        exchanges: Exchanges,
         keys: Keys,
         keyed: bool,
         pace: Arc<Pace>,
         store: Store,
     ) -> Self {
         let keys = Keys {
-            epias: epias.is_some(),
+            epias: exchanges.epias.is_some(),
             ..keys
         };
         Self {
@@ -194,7 +196,7 @@ impl Collector {
             keyed,
             pace,
             keys,
-            epias,
+            exchanges,
             catalog: &CATALOG,
             specs: specs(&CATALOG, keys),
             cache: Mutex::default(),
@@ -234,7 +236,7 @@ impl Collector {
         let values = entry.values.as_deref().unwrap_or_default();
         entry.due = Some(match read.succeeded {
             Some(at) if !read.failed => at + next_read(spec, values, at),
-            _ => read.attempted + RETRY,
+            _ => read.attempted + spec.retry(read.attempted),
         });
         if read.succeeded.is_none() {
             entry.values = entry.values.filter(|v| !v.is_empty());
@@ -340,7 +342,7 @@ impl Collector {
             )),
             name => match rates::read(&self.fetch, name, back, now).await {
                 Some(rates) => Some(rates),
-                None => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
+                None => national::read(&self.fetch, &self.exchanges, name, back, now).await,
             },
         };
         if let Some(points) = own {
@@ -454,23 +456,35 @@ impl Collector {
             entry.due = Some(asked + spec.refresh());
             return;
         }
-        let (back, requested) = {
+        let (back, requested, tried, whole) = {
             let cache = self.cache.lock().await;
             let entry = cache.entries.get(&spec.id);
-            let usual = entry.map_or_else(|| spec.reach(asked), |e| e.lookback(spec, asked));
+            let missing = entry.map_or_else(|| spec.reach(asked), |e| e.lookback(spec, asked));
+            let tried = entry.and_then(|e| e.tried);
+            let rests = tried.is_some_and(|tried| !spec.history_again(tried, asked));
+            let usual = if rests {
+                missing.min(Duration::hours(spec.window().0))
+            } else {
+                missing
+            };
             let requested = entry.and_then(|e| e.requested);
             // Include the interval containing the requested instant, even at
             // the oldest hour of the slider and across a slow collector queue.
             let back = requested.map_or(usual, |at| usual.max(asked - at + Duration::hours(1)));
-            (back, requested)
+            (back, requested, tried, back >= missing)
         };
+        let mut tried = tried.filter(|_| !whole);
         let result = self.read(spec, back).await;
         let now = Utc::now();
         match result {
             Some(mut reply) => {
                 // Up to the last value, because what came late is still to be
-                // read. A partial answer is read again from the start.
-                let whole = !reply.partial;
+                // read. A partial answer is read again from the start, and so
+                // is what was missing but not asked for this time.
+                if reply.partial {
+                    tried = Some(asked);
+                }
+                let whole = whole && !reply.partial;
                 let values = reply.series.iter().flat_map(|(_, values)| values);
                 let until = values.map(|v| v.end).max().map(|end| end.min(asked));
                 let until = until.filter(|&until| whole && until > asked - back);
@@ -510,10 +524,11 @@ impl Collector {
                     eprintln!("Cannot read from the database: {error}");
                     entry.failed = true;
                     entry.reading = false;
-                    entry.due = Some(now + RETRY);
+                    entry.due = Some(now + spec.retry(now));
                 }
             }
             entry.requested = None;
+            entry.tried = tried;
             entry.retry_gap = if requested.is_some() {
                 Some((asked - back, now + RETRY))
             } else {
@@ -659,6 +674,7 @@ impl Collector {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::net::Post;
     use super::super::net::iso;
     use super::super::series::{FLOW, LOAD};
     use super::*;
@@ -669,7 +685,11 @@ pub(super) mod tests {
 
     pub fn collector_of(fetch: Fetch, epias: Option<Post>, keys: Keys, store: Store) -> Collector {
         let pace = Arc::new(Pace::of(std::time::Duration::ZERO, 1));
-        Collector::new(fetch, epias, keys, true, pace, store)
+        let exchanges = Exchanges {
+            epias,
+            elma: Some(super::super::elma::fake_call()),
+        };
+        Collector::new(fetch, exchanges, keys, true, pace, store)
     }
     pub async fn service(fetch: Fetch) -> Collector {
         with_keys(fetch, Keys::default()).await
@@ -698,6 +718,7 @@ pub(super) mod tests {
                 let body = sources::fake(&url)
                     .or_else(|| national::fake(&url))
                     .or_else(|| rates::fake(&url))
+                    .or_else(|| super::super::elma::fake(&url))
                     .or_else(|| gb::fake(&url));
                 return Box::pin(async move { body });
             }
@@ -1084,6 +1105,31 @@ pub(super) mod tests {
             service.refresh(svk).await;
         }
         assert_eq!(*limits.lock().unwrap(), ["10000", "1000", "10000"]);
+    }
+
+    #[tokio::test]
+    async fn a_missing_history_is_not_taken_as_read() {
+        let mut service = service(fake(Arc::default())).await;
+        service.exchanges.elma = None;
+        let mut specs = service.specs.iter();
+        let iceland = specs.find(|s| s.provider == "elma").unwrap();
+        service.refresh(iceland).await;
+        let tried = service.cache.lock().await.entries[&iceland.id].tried;
+        assert!(tried.is_some());
+        service.exchanges.elma = Some(super::super::elma::fake_call());
+        let iceland = service.specs.iter().find(|s| s.provider == "elma").unwrap();
+        // Once a day only: not now, although it would answer.
+        service.refresh(iceland).await;
+        {
+            let mut cache = service.cache.lock().await;
+            let entry = cache.entries.get_mut(&iceland.id).unwrap();
+            assert!(!entry.values().is_empty() && entry.covered.is_none());
+            assert_eq!(entry.tried, tried);
+            entry.tried = tried.map(|t| t - Duration::days(1));
+        }
+        service.refresh(iceland).await;
+        let entry = &service.cache.lock().await.entries[&iceland.id];
+        assert!(entry.covered.is_some() && entry.tried.is_none());
     }
 
     #[tokio::test]

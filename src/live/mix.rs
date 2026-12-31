@@ -498,7 +498,7 @@ async fn mix(
     let Some(id) = selection.zone else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    // On the map and in Eurostat, but without any market data.
+    // On the map and in Eurostat, but not in the Grid API.
     let isolated = ["IS", "MT"].contains(&id.as_str()).then(|| id.clone());
     let Some(entity) = grid_entity(&id).or(isolated) else {
         return StatusCode::NOT_FOUND.into_response();

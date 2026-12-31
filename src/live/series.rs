@@ -3,9 +3,10 @@
 use super::catalog::{
     Catalog, CatalogBorder, Kind, PRICE, border as border_area, grid_entity, zone_id,
 };
+use super::collect::RETRY;
 use super::rates::{self, Currency};
 use super::sources::{self, Source};
-use super::{gb, national};
+use super::{elma, gb, national};
 use crate::store::{Area, Key, Measure, Value};
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Brussels;
@@ -18,6 +19,10 @@ pub(super) const KEPT_DAYS: i64 = 7;
 const AUCTION: Duration = Duration::minutes(10);
 /// Minutes after midnight between which that is done.
 const AUCTION_MINUTES: (i64, i64) = (12 * 60 + 45, 15 * 60);
+/// Elma's prices for tomorrow come once a day. They are asked for this often
+/// from the first of these hours (UTC) until they are out, or the last.
+const ELMA: Duration = Duration::hours(1);
+const ELMA_HOURS: (i64, i64) = (10, 18);
 pub(super) const FLOW: &str = "exchange.physical_flow.physical_flow";
 pub(super) const LOAD: &str = "consumption.realised_load.total_load";
 
@@ -118,8 +123,26 @@ impl Spec {
             unit: self.unit,
         }
     }
+    /// Read seldom, as its site asks for.
+    fn elma(&self) -> bool {
+        self.id.name == elma::PRICE
+    }
+    /// How long after a read at `now` that failed it is tried again.
+    pub fn retry(&self, now: DateTime<Utc>) -> Duration {
+        if self.elma() {
+            elma_wait(false, now)
+        } else {
+            RETRY
+        }
+    }
+    /// Whether to ask for missing earlier values again at `now`, when a read
+    /// at `tried` did not get them all: once a day where that is a burden.
+    pub fn history_again(&self, tried: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        !self.elma() || now - tried >= Duration::hours(20)
+    }
     pub fn refresh(&self) -> Duration {
         match (self.own, self.group) {
+            _ if self.elma() => Duration::days(1),
             (Some(own), _) => own.refresh(),
             (None, Group::Load) => Duration::minutes(5),
             (None, Group::Price | Group::Rate) => Duration::hours(1),
@@ -268,6 +291,7 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
         let (price, publisher) = own.price;
         specs.push(Spec {
             direct_only: own.needs_entsoe(),
+            since: (price == elma::PRICE).then_some(elma::SINCE),
             ..spec(
                 Group::Price,
                 own.zone,
@@ -474,9 +498,26 @@ pub(super) fn capacity_name(kind: Kind, direction: &str) -> String {
     format!("exchange_capacity.{base}.{direction}")
 }
 
+/// How long until Elma is asked again, `done` when tomorrow's prices are out.
+fn elma_wait(done: bool, now: DateTime<Utc>) -> Duration {
+    let midnight = now.date_naive().and_time(NaiveTime::MIN).and_utc();
+    let [opens, closes] = [ELMA_HOURS.0, ELMA_HOURS.1].map(|h| midnight + Duration::hours(h));
+    if now < opens {
+        opens - now
+    } else if done || now >= closes {
+        opens + Duration::days(1) - now
+    } else {
+        ELMA
+    }
+}
+
 /// How long after a successful read at `now` the series is read again.
 pub(super) fn next_read(spec: &Spec, values: &[Value], now: DateTime<Utc>) -> Duration {
     let usual = spec.refresh();
+    if spec.elma() {
+        let tomorrow = now.date_naive().and_time(NaiveTime::MIN).and_utc() + Duration::days(1);
+        return elma_wait(values.iter().any(|v| v.end > tomorrow), now);
+    }
     if spec.id.name != PRICE {
         return usual;
     }
@@ -515,6 +556,7 @@ fn rights_provider(provider: &str, direct: bool) -> &'static str {
         ("nbu", _) => "nbu",
         ("bnm", _) => "bnm",
         ("epias", _) => "epias",
+        ("elma", _) => "elma",
         (_, true) => "entsoe",
         (_, false) => "rebase-entsoe",
     }
@@ -548,6 +590,33 @@ mod tests {
         }
         let ids: std::collections::BTreeSet<_> = every().into_iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), every().len());
+    }
+
+    #[test]
+    fn elma_is_asked_a_few_times_a_day_only() {
+        let specs = every();
+        let price = specs.iter().find(|s| s.id.name == elma::PRICE).unwrap();
+        let at = |time: &str| -> DateTime<Utc> { time.parse().unwrap() };
+        let wait = |end: &str, now| {
+            let last = Value::new(at(end) - Duration::hours(1), at(end), 1.0);
+            next_read(price, &[last], at(now)).num_minutes()
+        };
+        let (today, tomorrow) = ("2030-01-15T00:00:00Z", "2030-01-16T00:00:00Z");
+        assert_eq!(wait(today, "2030-01-14T00:30:00Z"), 9 * 60 + 30);
+        assert_eq!(wait(today, "2030-01-14T10:00:00Z"), 60);
+        assert_eq!(wait(tomorrow, "2030-01-14T12:00:00Z"), 22 * 60);
+        assert_eq!(wait(today, "2030-01-14T18:00:00Z"), 16 * 60);
+        // Never longer than the clock is trusted for.
+        assert!(wait(tomorrow, "2030-01-14T10:00:00Z") <= price.refresh().num_minutes());
+        // The same hours when reading fails.
+        let retry = |now| price.retry(at(now)).num_minutes();
+        assert_eq!(retry("2030-01-14T12:00:00Z"), 60);
+        assert_eq!(retry("2030-01-14T19:00:00Z"), 15 * 60);
+        assert_eq!(retry("2030-01-14T03:00:00Z"), 7 * 60);
+        let tried = at("2030-01-14T10:30:00Z");
+        assert!(!price.history_again(tried, at("2030-01-14T18:00:00Z")));
+        assert!(price.history_again(tried, at("2030-01-15T10:00:00Z")));
+        assert_eq!(price.reach(at("2025-04-11T00:00:00Z")).num_days(), 30);
     }
 
     #[test]

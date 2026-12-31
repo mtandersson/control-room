@@ -4,7 +4,7 @@ import type { LiveSeries } from './live-model';
 const sourceNames: Record<string, string> = {
   svk: 'Svenska kraftnät', fingrid: 'Fingrid', energinet: 'Energinet',
   entsoe: 'ENTSO-E', 'rebase-entsoe': 'ENTSO-E via Rebase', elprisetjustnu: 'Elpriset just nu',
-  neso: 'Nord Pool via NESO', elexon: 'Elexon', opem: 'OPEM', epias: 'EPİAŞ'
+  neso: 'Nord Pool via NESO', elexon: 'Elexon', opem: 'OPEM', elma: 'Elma', epias: 'EPİAŞ'
 };
 export const provider = (id: string | null) => id ? sourceNames[id] ?? id : 'Unavailable';
 export const rounded = (value: number|null|undefined) => formatValue(value == null ? null : Math.round(value));

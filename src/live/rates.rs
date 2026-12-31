@@ -42,6 +42,13 @@ pub(super) static GBP: Currency = Currency {
     unit: "EUR/GBP",
     bank: ECB_NAME,
 };
+pub(super) static ISK: Currency = Currency {
+    code: "ISK",
+    series: "ecb.eur_per_isk",
+    source: "ecb",
+    unit: "EUR/ISK",
+    bank: ECB_NAME,
+};
 pub(super) static TRY: Currency = Currency {
     code: "TRY",
     series: "ecb.eur_per_try",
@@ -100,7 +107,7 @@ pub(super) async fn read(
     now: DateTime<Utc>,
 ) -> Option<Option<(Vec<Point>, bool)>> {
     let whole = |points: Option<Vec<Point>>| points.map(|p| (p, false));
-    let ecb = [&GBP, &TRY].into_iter().find(|c| c.series == name);
+    let ecb = [&GBP, &ISK, &TRY].into_iter().find(|c| c.series == name);
     if let Some(currency) = ecb {
         return Some(whole(self::ecb(fetch, currency.code, now - back).await));
     }
@@ -225,7 +232,7 @@ fn bnm_rate(xml: &str) -> Option<Point> {
 }
 
 /// Invented answers in the banks' own shapes, with a rate for every day asked
-/// for: 0.8 GBP, 50 TRY, 50 UAH and 20 MDL per euro.
+/// for: 0.8 GBP, 100 ISK, 50 TRY, 50 UAH and 20 MDL per euro.
 #[cfg(test)]
 pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
     let get = |key: &str| {
@@ -238,6 +245,7 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
             let currency = url.path().split('.').nth_back(3)?;
             let per_euro = match currency {
                 "GBP" => 0.8,
+                "ISK" => 100.0,
                 "TRY" => 50.0,
                 _ => return None,
             };

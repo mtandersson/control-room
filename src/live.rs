@@ -3,6 +3,7 @@
 mod catalog;
 mod choice;
 mod collect;
+mod elma;
 mod entsoe;
 mod epias;
 mod europe;
@@ -101,8 +102,8 @@ pub async fn router(
         ..Default::default()
     };
     // One shared client; each key still goes to its own origin only.
-    let (fetch, post, epias) = if offline {
-        (net::no_fetch(), net::no_post(), None)
+    let (fetch, post, exchanges) = if offline {
+        (net::no_fetch(), net::no_post(), Default::default())
     } else {
         net::network(grid_key, fingrid_key, entsoe_key, epias)?
     };
@@ -111,7 +112,7 @@ pub async fn router(
     let usual = usual::Service::new(fetch.clone(), pace.clone(), store.clone());
     let (fetch, post) = grid::paced(fetch, post, pace.clone());
     let collector =
-        collect::Collector::new(collect, epias, keys, keyed, pace.clone(), store.clone());
+        collect::Collector::new(collect, exchanges, keys, keyed, pace.clone(), store.clone());
     let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
