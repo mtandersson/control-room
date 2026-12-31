@@ -18,6 +18,30 @@ test('missing flows are listed last', () => {
   assert.deepEqual(orderedBorders(borders, null).map(b => b.a), ['C', 'B', 'A']);
   assert.deepEqual(orderedBorders(borders, 'A').map(b => b.b), ['B']);
 });
+test('all connection headers use the displayed metric; gaps last and ties by name in both directions', () => {
+  const withData = (a, b, mw, spread, forward, reverse) => ({
+    ...border(a, b, mw), price_spread: spread,
+    capacity_now: { a_to_b: forward, b_to_a: reverse },
+  });
+  const borders = Object.freeze([
+    withData('C', 'NL', -10, -2, 70, 5), withData('B', 'NL', 0, 0, 0, 500),
+    withData('D', 'Y', 2, 8, null, 600), withData('A', 'Z', 10, -1, 70, null),
+    { ...withData('E', 'NL', null, null, 90, 300), capacity_kind: null },
+  ]);
+  const expected = {
+    connection: ['ABCDE', 'EDCBA'], flow: ['BDACE', 'ACDBE'],
+    spread: ['CABDE', 'DBACE'], value: ['CABDE', 'DBACE'],
+    then: ['ABDCE', 'CABDE'], latest: ['BACDE', 'ACBDE'],
+  };
+  const names = (column, direction, zone = null) =>
+    orderedBorders(borders, zone, { column, direction }).map(b => b.a).join('');
+  for (const [column, [asc, desc]] of Object.entries(expected)) {
+    assert.equal(names(column, 'ascending'), asc, column);
+    assert.equal(names(column, 'descending'), desc, column);
+  }
+  assert.equal(names('spread', 'ascending', 'NL'), 'CBE');
+  assert.equal(borders.map(b => b.a).join(''), 'CBDAE');
+});
 test('price colours follow the prices on screen and never guess', () => {
   const scale = priceScale([10, 20, 30, 40, 50, 60]);
   assert.equal(scale.bins.length, 6);

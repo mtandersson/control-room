@@ -217,6 +217,27 @@ try {
   await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*Svenska kraftnät.*95 %/s.test(r.textContent))`);
   assert.ok(await evaluate(`[...document.querySelectorAll('.live-table tr')].some(r=>/SouthWest Link.*1,200/s.test(r.textContent))`));
   assert.match(await text('section[aria-labelledby=borders-title]'), /Energinet: Last refresh failed/);
+  // The Europe table changes order without losing its selection to the zone filter.
+  const table = '.europe-flows table';
+  const names = () => evaluate(`[...document.querySelectorAll('${table} tbody th')].map(e=>e.textContent)`);
+  const heading = async () => evaluate(`[...document.querySelectorAll('${table} th[aria-sort]')].map(e=>[e.cellIndex,e.ariaSort])`);
+  assert.equal(await evaluate(`document.querySelectorAll('${table} thead button').length`), 6);
+  assert.deepEqual(await heading(), [[1, 'descending']]);
+  assert.equal((await names())[0], 'SE2 – SE3');
+  await click(`${table} th button`, 'Connection');
+  assert.deepEqual(await heading(), [[0, 'ascending']]);
+  assert.equal((await names())[0], 'DE – DK1');
+  await evaluate(`document.querySelector('${table} thead button').focus()`);
+  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', ...enter, text: '\r' });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
+  assert.deepEqual(await heading(), [[0, 'descending']]);
+  assert.equal((await names())[0], 'SE3 – SE4');
+  await click('.europe-flows input');
+  assert.deepEqual(await names(), ['SE2 – SE3', 'SE1 – SE2']);
+  await click('.europe-flows input');
+  assert.deepEqual(await heading(), [[0, 'descending']]);
+  assert.equal((await names()).length, 5);
   // The zone chosen last is remembered, and a link that names another wins.
   await open('/?view=history');
   await until(`document.querySelector('#trend-title')?.textContent.includes('SE2')`);
@@ -308,6 +329,21 @@ try {
     '/api/v1/live/europe': query => { const all = europe(query.get('zone')); return { body: { ...all, next_change_ms: 900_000, zones: all.zones.map(z => z.id === 'SE4' ? place('SE4', price) : z) } }; } };
   await open(); await shows('SE4', 84);
   price = 85; tell(); await shows('SE4', 85);
+
+  // New readings reorder an already-sorted table without resetting the header.
+  let update, forward = 20;
+  const changed = new Promise(resolve => { update = resolve; });
+  answers = { ...normal, '/api/v1/live/changes': async () => { await changed; return { events: [[], ['europe']] }; },
+    '/api/v1/live/europe': query => { const data = europe(query.get('zone'));
+      data.borders.find(b => b.a === 'FI').capacity_now.a_to_b = forward;
+      return { body: data }; } };
+  await open('/?view=links&zone=SE3');
+  await until(`document.querySelector('${table} tbody tr') !== null`);
+  await click(`${table} th button`, 'Latest capacity');
+  assert.equal((await names())[0], 'SE2 – SE3');
+  forward = 9000; update();
+  await until(`document.querySelector('${table} tbody th')?.textContent === 'FI – SE3'`);
+  assert.deepEqual(await heading(), [[5, 'descending']]);
 
   // The map waits for nothing but its own answer.
   answers = { ...normal, '/api/v1/live/se': never, '/api/v1/live/frequency': never };
