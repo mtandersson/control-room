@@ -5,6 +5,7 @@ use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series, timed};
 use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
+use super::parts::{self, Partial, Parts};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area as Place, Fetched, Key, Measure, Store, Value};
@@ -245,11 +246,13 @@ pub(super) struct Power {
     /// One lock per area, so a hanging source holds up only its own.
     frequency: [Mutex<Samples>; AREAS.len()],
     store: Store,
+    parts: Arc<Parts>,
 }
 
 impl Power {
-    pub(super) fn new(fetch: Fetch, post: Post, store: Store) -> Self {
+    pub(super) fn new(fetch: Fetch, post: Post, store: Store, entsoe: bool) -> Self {
         Self {
+            parts: Arc::new(Parts::new(fetch.clone(), store.clone(), entsoe)),
             fetch,
             post,
             reading: Mutex::default(),
@@ -541,6 +544,23 @@ impl Power {
             .flat_map(|s| days(&s.kind, &s.points))
             .collect();
         all.sort_by(|a, b| (a.date, &a.kind).cmp(&(b.date, &b.kind)));
+        // Until it has been read, the national figure may still come.
+        let known = generation.read.is_some_and(|r| r.succeeded.is_some());
+        let parts::Sums {
+            partial,
+            left: parts_left,
+            credit,
+        } = if zone == parts::ZONE && known {
+            let newest = |s: &TypeSeries| s.points.last().map(|p| p.end);
+            let national: Vec<_> = generation
+                .data
+                .iter()
+                .filter_map(|s| Some((s.kind.as_str(), newest(s)?)))
+                .collect();
+            self.parts.instead_of(&national, now).await?
+        } else {
+            parts::Sums::default()
+        };
         let sources = [
             (!generation.data.is_empty(), provider, "generation"),
             (!consumption.data.is_empty(), "rebase-entsoe", "total-load"),
@@ -549,6 +569,7 @@ impl Power {
         .into_iter()
         .filter(|(used, ..)| *used)
         .filter_map(|(_, provider, series)| allowed(provider, series))
+        .chain(credit)
         .collect();
         // Not every zone has all three.
         let reads = [generation.read, consumption.read, settled.read];
@@ -559,12 +580,17 @@ impl Power {
         Ok(Production {
             mode: "private-live-production",
             generated_at: now,
-            next_change_ms: left.min().unwrap_or(PRODUCTION_RETRY).num_milliseconds(),
+            next_change_ms: left
+                .chain(parts_left)
+                .min()
+                .unwrap_or(PRODUCTION_RETRY)
+                .num_milliseconds(),
             zone: id,
             generation_source: provider,
             generation_status: Fetched::status(generation.read),
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
             generation: generation.data,
+            partial,
             consumption_status: Fetched::status(consumption.read),
             consumption: consumption.data,
             settled_status: Fetched::status(settled.read),
@@ -662,6 +688,8 @@ struct Production {
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
     generation: Vec<TypeSeries>,
+    /// Types without a national figure, from the operators that report them.
+    partial: Vec<Partial>,
     consumption_status: &'static str,
     /// `load`, and what storage took in per type, which `load` leaves out.
     consumption: Vec<TypeSeries>,
@@ -833,7 +861,12 @@ mod tests {
 
     async fn app(calls: Arc<AtomicUsize>) -> Router {
         let (fetch, post) = fake(calls);
-        router(Power::new(fetch, post, Store::in_memory().await.unwrap()))
+        router(Power::new(
+            fetch,
+            post,
+            Store::in_memory().await.unwrap(),
+            false,
+        ))
     }
 
     async fn request(app: &Router, path: &str, host: &str) -> (StatusCode, Json_) {
@@ -912,7 +945,7 @@ mod tests {
                 Some(text.replace("PT1H", "PT15M").into_bytes())
             })
         });
-        let power = Power::new(fetch, post, Store::in_memory().await.unwrap());
+        let power = Power::new(fetch, post, Store::in_memory().await.unwrap(), false);
         let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
         let body = read.unwrap();
         for series in body.generation.iter().chain(&body.consumption) {
@@ -928,7 +961,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let start = || {
             let (fetch, post) = fake(calls.clone());
-            router(Power::new(fetch, post, store.clone()))
+            router(Power::new(fetch, post, store.clone(), false))
         };
         let (_, before) = request(&start(), SE3, "localhost").await;
         let (_, after) = request(&start(), SE3, "localhost").await;
@@ -957,7 +990,7 @@ mod tests {
                 serde_json::to_vec(&body).ok()
             })
         });
-        let power = Power::new(fetch, post, Store::in_memory().await.unwrap());
+        let power = Power::new(fetch, post, Store::in_memory().await.unwrap(), false);
         let read = async || {
             let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
             read.unwrap()

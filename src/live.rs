@@ -13,6 +13,7 @@ mod mix;
 mod national;
 mod net;
 mod parse;
+mod parts;
 mod power;
 mod reach;
 mod series;
@@ -113,7 +114,7 @@ pub async fn router(
     let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
-    let power = power::Power::new(fetch, post, store.clone());
+    let power = power::Power::new(fetch, post, store.clone(), keys.entsoe);
     if !offline {
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);

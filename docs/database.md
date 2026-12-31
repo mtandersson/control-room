@@ -37,8 +37,9 @@ The tables are defined by the files in [`src/migrations/`](../src/migrations).
 - Prices are stored in the currency they were set in, with the exchange rates as
   series of their own.
 - Zones are named as in `src/live/europe_catalog.json`, such as `SE_1`, `SE3` and
-  `DK2`. Countries have Eurostat's codes, so Greece is `EL` and the United Kingdom
-  `UK`.
+  `DK2`. Germany's four control areas are `DE_50HERTZ`, `DE_AMPRION`, `DE_TENNET`
+  and `DE_TRANSNETBW`. Countries have Eurostat's codes, so Greece is `EL` and the
+  United Kingdom `UK`.
 - A border is stored in the direction the catalogue has it. Positive flow goes
   from `area` to `to_area`. Capacity is one series per direction.
 - `variant` is the type of production, or the measure of capacity (`nordic`,

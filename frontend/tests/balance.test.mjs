@@ -115,7 +115,7 @@ test('overlap never fills a gap, and straddling samples count only their actual 
 
 test('map surplus uses a shared hour and counts charging once', () => {
   const data = production({wind: points([0,1], 120, 15)}, {load: points([0], 90), battery: points([0], 10)});
-  assert.deepEqual(localNet(data), {at:T0, generated:120, used:100, net:20});
+  assert.deepEqual(localNet(data), {at:T0, generated:120, used:100, net:20, lacks:''});
   assert.equal(localNet({...data, consumption_status:'stale'}), null);
   assert.equal(localNet(production({wind:points([0],10)}, {load:points([1],20)})), null);
   assert.equal(localNet(production({wind:points([0],10)}, {load:points([0],20)})).net, -10);
@@ -147,4 +147,21 @@ test('historic production does not appear on live tags', () => {
   const series = localNetSeries({...data, generated_at:new Date(T0 + 72 * HOUR).toISOString()});
   assert.equal(readNet(series), null);
   assert.equal(readNet(series, T0).net, 10);
+});
+test('what only some operators report counts as production, and the map says so', () => {
+  const values = { ...production({ nuclear: points(four, 100), solar: points([0, 1], 40) }, { load: points(four, 150) }),
+    partial: [{ type: 'solar', missing: ['X'], points: points([2, 3], 30) }] };
+  assert.equal(zoneBalance('Z', values, []).difference, -20);
+  const series = localNetSeries(values);
+  assert.deepEqual([readNet(series, T0).net, readNet(series, T0).lacks], [-10, '']);
+  assert.deepEqual([readNet(series).net, readNet(series).lacks], [-20, 'solar without X']);
+});
+test('hours between the national figure and the sum have no net, however long the outage', () => {
+  const week = Array.from({ length: 168 }, (_, i) => i);
+  const values = { ...production({ gas: points(week, 100), wind: points(week.slice(0, 90), 50) }, { load: points(week, 150) }),
+    partial: [{ type: 'wind', missing: ['X'], points: points(week.slice(140, 166), 20) }] };
+  const series = localNetSeries(values);
+  assert.equal(readNet(series, T0 + 89 * HOUR).net, 0);
+  for (const hour of [100, 167]) assert.equal(readNet(series, T0 + hour * HOUR), null);
+  assert.deepEqual([readNet(series).at, readNet(series).net], [T0 + 165 * HOUR, -30]);
 });

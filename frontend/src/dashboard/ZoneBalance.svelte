@@ -2,7 +2,7 @@
   import { formatInstant, formatValue } from './model';
   import { MIN_DAY_HOURS, incomplete, sums, zoneBalance } from './balance';
   import type { FlowSeries } from './balance';
-  import { blamed, latestMix, listed } from './live-power';
+  import { blamed, lacking, latestMix, listed } from './live-power';
   import type { Production, Usual } from './live-power';
   let { zone, production, usual, flows, error, now, flowStale }: { now: number; flowStale: boolean; zone: string; production: Production|null; usual: Usual|null; flows: FlowSeries[]|null; error: string } = $props();
   let balance = $derived(production?.zone === zone && flows ? zoneBalance(zone, production, flows, now) : null);
@@ -15,7 +15,9 @@
   ].filter(r => r.part || r.name !== 'Into storage') : []);
   let day = $derived(balance?.day);
   let total = $derived(balance && sums(balance));
-  let blame = $derived(production && balance?.difference ? blamed(latestMix(production, usual).silent, -balance.difference) : null);
+  let mix = $derived(production ? latestMix(production, usual) : null);
+  let short = $derived(lacking(mix?.rows ?? []));
+  let blame = $derived(mix && balance?.difference ? blamed(mix.silent, -balance.difference) : null);
   // One scale for all bars, so that the two sums can be compared.
   let largest = $derived(Math.max(1, total?.in ?? 0, total?.out ?? 0, ...rows.map(r => r.part?.mw ?? 0)));
   const share = (mw: number) => `${Math.max(0, mw) / largest * 100}%`;
@@ -42,6 +44,7 @@
     {:else}
       <p>{!balance.load ? 'No consumption values for this zone' : !balance.production ? 'No production values for this zone' : !balance.imports ? 'No flows read for this zone yet' : 'The parts have no hour in common'}, so in and out cannot be compared.</p>
     {/if}
+    {#if short && balance.production}<p class="warn">Production is incomplete: {short}.</p>{/if}
     {#if balance.missing.length}<p>Not reported for the hour shown: {balance.missing.join(', ')}.</p>{/if}
   {:else}
     <p>{error || (balance ? 'No values for this zone.' : 'Reading production and flows…')}</p>

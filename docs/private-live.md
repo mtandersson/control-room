@@ -272,6 +272,23 @@ zone can take most of the open tier's 20 series a minute, and further reads here
 and in the other views then fail for a minute or so. A
 production read that failed is tried again after five minutes.
 
+For Germany `partial` holds solar and wind that ENTSO-E has no national figure
+for, or none for the last four hours, which happens when one of the four grid
+operators does not report. With an `ENTSOE` token the operators' own control
+areas are then read, in the background at most every 15 minutes (five after a
+failure), and those that report are added up for the intervals they all have.
+
+- `missing` names who is left out: an operator that reports nothing, is over
+  three hours behind the others or could not be read. When all four are there it
+  is `Luxembourg`, which is in the zone but in no German control area. While an
+  operator is missing, Luxembourg is not named; it is a matter of tens of MW.
+- A sum over six hours old is left out, and so is one that is not over three
+  hours newer than the national figure. It goes on where that figure ends, so no
+  time is in both lists.
+- TenneT alone can be more than half of the wind, so a sum can be far too low.
+  The page marks it as incomplete and does not compare it with what is usual,
+  but counts it in the energy balance. The net on the map then has a `≥`.
+
 `GET /api/v1/live/usual?zone=SE3` tells what each type usually produces, for the
 line and the colours in "Production now". For each hour that the production
 route covers, `normal` is the median of the same hour of the Swedish day, within
@@ -318,8 +335,8 @@ above it, but for that hour.
 - What is left over is shown as "Not accounted for". It holds losses,
   measuring differences and production that the source does not report, such as
   small solar plants. Above 15 % of the turnover the page says that something is
-  probably missing, and names the types that have gone silent. For Germany that
-  happens to solar and wind when one of its four grid operators does not report.
+  probably missing, and names the types that have gone silent. An incomplete
+  figure is always pointed out, with the operators it lacks.
 - In and out each have a sum when all parts are for the same hour.
 - A type or border that reports now and then does not hold back the hour. It is
   named when it has no value for the hour shown.

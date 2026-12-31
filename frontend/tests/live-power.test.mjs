@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blamed, latestMix, listed } from '../src/dashboard/live-power.ts';
+import { blamed, lacking, latestMix, listed } from '../src/dashboard/live-power.ts';
 
 const T0 = Date.parse('2026-01-01T12:00:00Z'), HOUR = 3_600_000;
 const iso = ms => new Date(ms).toISOString();
@@ -48,4 +48,16 @@ test('silent types are blamed only for what they can explain, and dated if they 
   assert.equal(blamed([silent('Wind', 500)], -1000), null);
   assert.deepEqual(blamed([silent('Wind', 500)], 1000), { names: ['wind'], since: 'x' });
   assert.equal(blamed([silent('Wind', 500), silent('Solar', 5, 'y')], 1000).since, null);
+});
+test('a sum without every operator is shown as incomplete and not compared', () => {
+  const values = { ...production(made('nuclear', 100), made('solar', 7)),
+    partial: [{ ...made('wind_onshore', 500), missing: ['TenneT'] }, { ...made('solar', 3), missing: ['TenneT'] }] };
+  const mix = latestMix(values, usual(range('wind_onshore', 5000, 6000, 7000, T0, iso(T0 - 90 * HOUR))));
+  assert.deepEqual(mix.rows.map(r => [r.name, r.mw, r.missing, r.usual, r.level]),
+    [['Wind', 500, ['TenneT'], null, null], ['Nuclear', 100, [], null, null], ['Solar', 3, ['TenneT'], null, null]]);
+  assert.deepEqual([mix.total, mix.silent], [603, []]);
+  assert.equal(lacking(mix.rows), 'wind and solar without TenneT');
+  const row = (name, ...missing) => ({ name, missing });
+  assert.equal(lacking([row('Wind', 'TenneT'), row('Gas'), row('Solar', 'Amprion', 'TenneT'), row('Offshore wind', 'TenneT')]),
+    'wind and offshore wind without TenneT, solar without Amprion and TenneT');
 });
