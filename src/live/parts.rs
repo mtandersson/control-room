@@ -100,17 +100,22 @@ fn sum(all: Vec<(&'static str, Vec<Value>)>) -> Option<(Vec<Value>, Vec<&'static
     (!points.is_empty()).then_some((points, missing))
 }
 
+/// Whether the national figure for this type is absent or late.
+fn is_lacking(national: &[(&str, DateTime<Utc>)], now: DateTime<Utc>, kind: &str) -> bool {
+    national
+        .iter()
+        .find(|n| n.0 == kind)
+        .is_none_or(|n| now - n.1 > LATE)
+}
+
 /// Types absent from the national figure, or behind its allowed lag.
 fn lacking<'a>(
     national: &'a [(&str, DateTime<Utc>)],
     now: DateTime<Utc>,
 ) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static [Operator])> + 'a {
-    TYPES.iter().filter(move |(kind, ..)| {
-        national
-            .iter()
-            .find(|n| n.0 == *kind)
-            .is_none_or(|n| now - n.1 > LATE)
-    })
+    TYPES
+        .iter()
+        .filter(move |(kind, ..)| is_lacking(national, now, kind))
 }
 
 impl Parts {
@@ -129,7 +134,8 @@ impl Parts {
         national: &[(&str, DateTime<Utc>)],
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
-        self.refresh_groups(national, now, false).await?;
+        let mut next = 0;
+        self.refresh_groups(national, now, false, &mut next).await?;
         Ok(())
     }
 
@@ -138,8 +144,9 @@ impl Parts {
         &self,
         national: &[(&str, DateTime<Utc>)],
         now: DateTime<Utc>,
+        next: &mut usize,
     ) -> Result<bool, sqlx::Error> {
-        self.refresh_groups(national, now, true).await
+        self.refresh_groups(national, now, true, next).await
     }
 
     /// Group results are kept together so an unqueried operator is never said
@@ -149,6 +156,7 @@ impl Parts {
         national: &[(&str, DateTime<Utc>)],
         now: DateTime<Utc>,
         one: bool,
+        next: &mut usize,
     ) -> Result<bool, sqlx::Error> {
         if !self.keyed || self.store.is_read_only() || credit().is_none() {
             return Ok(false);
@@ -162,7 +170,11 @@ impl Parts {
         }
         let _done = Done(self);
         let mut did_read = false;
-        for &(kind, code, operators) in lacking(national, now) {
+        for (index, &(kind, code, operators)) in TYPES.iter().enumerate().skip(*next) {
+            *next = index + 1;
+            if !is_lacking(national, now, kind) {
+                continue;
+            }
             let mut due = Vec::new();
             for &(_, area, eic) in operators {
                 let read = self.store.fetched(&job(kind, area)).await?;
@@ -438,6 +450,23 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 6);
         settled(&parts, &[("solar", now)]).await;
         assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn selected_operator_visit_considers_each_fuel_once() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let parts = Parts::new(fake(calls.clone()), store.clone(), true);
+        let mut next = 0;
+        assert!(parts.refresh_one(&[], Utc::now(), &mut next).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        store.age(TTL).await;
+        assert!(parts.refresh_one(&[], Utc::now(), &mut next).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 6);
+        store.age(TTL).await;
+        assert!(parts.refresh_one(&[], Utc::now(), &mut next).await.unwrap());
+        assert_eq!(calls.load(Ordering::SeqCst), 10);
+        assert!(!parts.refresh_one(&[], Utc::now(), &mut next).await.unwrap());
     }
 
     #[tokio::test]
