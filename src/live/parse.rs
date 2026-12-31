@@ -2,8 +2,7 @@
 use crate::store::Value as Point;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Europe::Stockholm;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
 
 /// Upstream bodies and values are never put into errors.
@@ -284,21 +283,33 @@ fn has_partial_quarter(quarters: &BTreeMap<DateTime<Utc>, f64>) -> bool {
 /// JAO Nordic maximum bilateral exchange rows, keyed by interval start. Column
 /// `border_A_B` is the maximum from A to B.
 pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>>, Invalid> {
+    // Border names are dynamic. Non-numeric cells (including null and text)
+    // are absent measurements, while arbitrary metadata must remain tolerated.
+    // The date column is the one required text field, parsed as before.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Cell {
+        Number(f64),
+        Text(String),
+        Other(IgnoredAny),
+    }
     #[derive(Deserialize)]
     struct Envelope {
-        data: Vec<BTreeMap<String, Value>>,
+        data: Vec<BTreeMap<String, Cell>>,
     }
     let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| Invalid)?;
     let mut rows = BTreeMap::new();
     for row in envelope.data {
         let at: DateTime<Utc> = row
             .get("dateTimeUtc")
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse().ok())
+            .and_then(|cell| match cell {
+                Cell::Text(text) => text.parse().ok(),
+                _ => None,
+            })
             .ok_or(Invalid)?;
         let mut columns = BTreeMap::new();
         for (name, value) in row {
-            if let (Some(pair), Some(value)) = (name.strip_prefix("border_"), value.as_f64()) {
+            if let (Some(pair), Cell::Number(value)) = (name.strip_prefix("border_"), value) {
                 columns.insert(pair.to_owned(), finite(value)?);
             }
         }
@@ -372,6 +383,7 @@ pub fn scb(bytes: &[u8]) -> Result<Monthly, Invalid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn interval_lengths_follow_the_points_not_the_label() {
@@ -547,5 +559,53 @@ mod tests {
         let columns = rows.values().next().unwrap();
         assert_eq!(columns.get("SE1_SE2"), Some(&100.0));
         assert!(!columns.contains_key("SE2_SE1"));
+    }
+
+    #[test]
+    fn jao_keeps_dynamic_zero_and_numeric_columns_and_tolerates_mixed_metadata() {
+        let rows = jao(&bytes(json!({"data":[{
+            "dateTimeUtc":"2025-01-01T00:00:00Z", "id":123, "published":false,
+            "metadata":{"extra":[1,null,{"note":"new format"}]}, "lastModifiedOn":"2024-12-31T23:59:00Z",
+            "border_SE1_SE2":0, "border_SE2_SE1":100.5, "border_DK2_SE4":-12,
+            "border_UNLISTED_NEW":99, "border_SE4_DK2":null, "border_A_B":"12",
+            "border_B_C":true, "border_C_D":[], "border_D_E":{"value":123},
+            "some_other_number":1e8,
+        }]}))).unwrap();
+        let expected = BTreeMap::from([
+            ("SE1_SE2".into(), 0.0),
+            ("SE2_SE1".into(), 100.5),
+            ("DK2_SE4".into(), -12.0),
+            ("UNLISTED_NEW".into(), 99.0),
+        ]);
+        assert_eq!(rows.values().next(), Some(&expected));
+    }
+
+    #[test]
+    fn jao_refuses_an_invalid_timestamp_or_out_of_range_numeric_measurement() {
+        for bad in [
+            json!(null),
+            json!(1),
+            json!(true),
+            json!("not a timestamp"),
+            json!({}),
+            json!([]),
+        ] {
+            assert_eq!(
+                jao(&bytes(json!({"data":[{"dateTimeUtc":bad,"border_A_B":0}]}))),
+                Err(Invalid)
+            );
+        }
+        assert_eq!(
+            jao(&bytes(json!({"data":[{"border_A_B":0}]}))),
+            Err(Invalid)
+        );
+        for bad in [1e7, -1e7, 1e8] {
+            assert_eq!(
+                jao(&bytes(
+                    json!({"data":[{"dateTimeUtc":"2025-01-01T00:00:00Z","border_A_B":0,"border_B_A":bad}]})
+                )),
+                Err(Invalid)
+            );
+        }
     }
 }
