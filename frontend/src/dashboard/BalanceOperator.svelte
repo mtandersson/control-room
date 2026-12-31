@@ -7,6 +7,9 @@
   } = $props();
   const time = (ms: number) => formatInstant(new Date(ms).toISOString());
   const signed = (mw: number) => `${mw > 0 ? '+' : ''}${formatValue(mw)}`;
+  // As with connection magnitudes, don't label a tiny but nonzero flow zero.
+  const signedNet = (mw: number) => mw !== 0 && Math.abs(mw) < 0.001 ? `${mw < 0 ? '-' : '+'}<0.001` : signed(mw);
+  const direction = $derived(panel.net === null ? 'missing' : panel.net < 0 ? 'import' : panel.net > 0 ? 'export' : 'balanced');
 </script>
 <div class="operator-panel">
 <div class="operator">
@@ -33,10 +36,10 @@
           </div>
         {/each}
       </div>
-      <div class="exchange" role="group" aria-label="Net exchange">
+      <div class="exchange" data-direction={direction} role="group" aria-label="Net exchange">
         <h4>Net exchange</h4>
-        <strong class="net">{panel.net === null ? '—' : signed(panel.net)} <small>MW</small></strong>
-        <p>{panel.netStatus}</p>
+        <strong class="net">{panel.net === null ? '—' : signedNet(panel.net)} <small>MW</small></strong>
+        <p class="net-status">{panel.netStatus}</p>
         <p class="formula">Export − import</p>
         {#if difference !== null}
           <div class="residual"><span>Not accounted for (in − out)</span><strong>{signed(difference)} MW</strong></div>
@@ -80,14 +83,19 @@
   li strong { color:var(--normal); font-variant-numeric:tabular-nums; font-size:11px; font-weight:600; }
   li small { grid-column:2 / -1; }
   .swatch { width:7px; height:7px; border-radius:2px; align-self:center; }
-  .exchange { background:var(--track); border:1px solid var(--line); border-radius:7px; padding:12px; display:flex; flex-direction:column; justify-content:center; min-width:0; }
+  .exchange { --net-ink:var(--normal); background:var(--track); border:1px solid var(--line); border-radius:7px; padding:12px; display:flex; flex-direction:column; justify-content:center; min-width:0; }
+  /* Match the directions used by the signed capacity bars. The amount's sign
+     and explicit status remain available in both themes without color. */
+  .exchange[data-direction=import] { --net-ink:var(--map-full); }
+  .exchange[data-direction=export] { --net-ink:var(--map-positive,var(--accent)); }
+  .exchange[data-direction=missing] { --net-ink:var(--muted); }
   .exchange h4 { color:var(--muted); }
-  .net { font-size:clamp(22px,4cqi,32px); line-height:1.15; font-variant-numeric:tabular-nums; margin-top:5px; overflow-wrap:anywhere; }
-  .net small { font-size:11px; }
-  .exchange p { color:var(--normal); font-weight:600; font-size:12px; }
-  .exchange .formula { font-size:10px; color:var(--muted); font-weight:400; }
-  .residual { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; border-top:1px solid var(--line); padding-top:7px; margin-top:10px; font-size:11px; color:var(--muted); }
-  .residual strong { font-variant-numeric:tabular-nums; color:var(--normal); }
+  .net { color:var(--net-ink); text-align:right; font-size:clamp(22px,4cqi,32px); line-height:1.15; font-variant-numeric:tabular-nums; margin-top:5px; overflow-wrap:anywhere; }
+  .net small { font-size:11px; white-space:nowrap; }
+  .exchange .net-status { color:var(--net-ink); text-align:right; font-weight:600; font-size:12px; margin:3px 0 0; }
+  .exchange .formula { text-align:right; font-size:10px; color:var(--muted); font-weight:400; margin:4px 0 0; }
+  .residual { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; border-top:1px solid var(--line); padding-top:7px; margin-top:10px; font-size:11px; color:var(--muted); }
+  .residual strong { margin-left:auto; max-width:100%; text-align:right; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; color:var(--normal); }
   @container (max-width:480px) {
     .operator { grid-template-columns:minmax(0,1fr); gap:8px; }
     .exchange { padding:8px 10px; }
