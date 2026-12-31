@@ -38,3 +38,11 @@ types:
 # Verify the checked-in contracts without rewriting any files.
 check-types:
     bash scripts/api-contract.sh check
+
+# Regenerate compile-checked SQL metadata from a fresh database.
+sqlx:
+    bash scripts/sqlx-contract.sh write
+
+# Verify compile-checked SQL metadata without rewriting it.
+check-sqlx:
+    bash scripts/sqlx-contract.sh check

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO fetches(job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s)\n             VALUES(?1,?2,?2,?3,?4,?5) ON CONFLICT(job) DO UPDATE SET\n             attempted_s=excluded.attempted_s, succeeded_s=excluded.succeeded_s, failed=excluded.failed,\n             covered_from_s=excluded.covered_from_s, covered_to_s=excluded.covered_to_s",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0e374fd2de74e3a02b315b232a77c2acad058ece61139773be761f11092ce9e0"
+}

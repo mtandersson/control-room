@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM observations WHERE series_id=? AND start_s=?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "89097e89781c78a60e25fcc043f55945e83a63b8007515a0b85d4372af1eeb1a"
+}

@@ -1,3 +1,5 @@
 # Deterministic API artifacts, verified by `just check-types`.
 /docs/api/openapi.json linguist-generated=true
 /frontend/src/api/generated/**/*.ts linguist-generated=true
+# Deterministic SQL descriptions, verified by `just check-sqlx`.
+/.sqlx/query-*.json linguist-generated=true

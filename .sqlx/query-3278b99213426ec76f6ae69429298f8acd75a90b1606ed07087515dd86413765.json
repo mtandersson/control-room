@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT job,attempted_s,succeeded_s,failed AS \"failed: bool\",covered_from_s,covered_to_s\n             FROM fetches WHERE job GLOB 'backfill/*'",
+  "describe": {
+    "columns": [
+      {
+        "name": "job",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "job"
+          }
+        }
+      },
+      {
+        "name": "attempted_s",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "attempted_s"
+          }
+        }
+      },
+      {
+        "name": "succeeded_s",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "succeeded_s"
+          }
+        }
+      },
+      {
+        "name": "failed: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "failed"
+          }
+        }
+      },
+      {
+        "name": "covered_from_s",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "covered_from_s"
+          }
+        }
+      },
+      {
+        "name": "covered_to_s",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "fetches",
+            "name": "covered_to_s"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "3278b99213426ec76f6ae69429298f8acd75a90b1606ed07087515dd86413765"
+}

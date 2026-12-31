@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s)\n             VALUES(?,?,?,?,?,?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "9b323fbc10d213760a1a73ab8323418ef6fdd0247fd3cd2fdf18846cbdcc2c77"
+}

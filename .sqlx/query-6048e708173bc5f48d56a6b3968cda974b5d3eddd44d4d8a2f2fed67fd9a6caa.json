@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id FROM series WHERE measure=? AND area_kind=? AND area=? AND to_area=?\n        AND variant=? AND source=? AND unit=?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "series",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6048e708173bc5f48d56a6b3968cda974b5d3eddd44d4d8a2f2fed67fd9a6caa"
+}

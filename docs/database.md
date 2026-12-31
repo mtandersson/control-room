@@ -86,6 +86,44 @@ in its log at start. Files from before version 2 have no time for version 1.
 The server does not start with a file it did not make, one written by a newer
 version, or one it cannot open. It leaves the file as it is and says why.
 
+## Compile-time checked queries
+
+Stable static CRUD in the core store uses SQLx's `query!` and
+`query_scalar!` macros. They check the SQL, bind count, and inferred result
+types/nullability against the SQLite schema during compilation. SQLite does not
+provide complete parameter-type inference; runtime constraints, semantic tests,
+and checked dynamic SQL construction still matter. The schema migration code
+and dynamic explorer queries are not converted.
+
+Ordinary builds, tests, and container builds use only checked-in query
+descriptions under `.sqlx/`; `.cargo/config.toml` defaults to
+`SQLX_OFFLINE=true`. No local database is needed for compilation.
+
+After updating a checked query or adding a migration, regenerate the
+descriptions using the exact CLI version matching the locked SQLx library:
+
+```sh
+cargo install --locked --version "=$(bash scripts/sqlx-contract.sh version)" --no-default-features --features sqlite sqlx-cli
+npm ci --prefix frontend && npm run build --prefix frontend
+just sqlx
+just check-sqlx
+```
+
+The first command is needed only once per CLI version. Commit the changed
+`.sqlx/query-*.json` files along with their query or migration. The helper uses
+a new private temporary SQLite file, applies the numbered repository migration
+files in order, and deletes the temporary directory on exit. An explicit fresh
+URL overrides any `DATABASE_URL` or `.env` in the checkout. The CLI's migration
+bookkeeping is scratch-only; production migration handling is unchanged. The
+generated files contain SQL and its schema descriptions, not observation data,
+database paths, or credentials. Do not prepare against a real instance.
+
+CI installs that same version and invokes `cargo sqlx prepare --check` with
+`--locked --all-targets` against the fresh schema to detect missing or changed
+descriptions. The helper also compares the fresh cache byte-for-byte, so
+unused descriptions fail the check. Future SQLx version upgrades should update the CLI pin and regenerate
+metadata in the same change.
+
 ## Data explorer
 
 Open **Data** or `/?view=data` on a private instance. The view reads the
