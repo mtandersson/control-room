@@ -1,5 +1,6 @@
 //! The one way out to the sources, and what every view's route has in common.
 use super::grid;
+use super::national::Exchanges;
 use super::reach::{Failure, REACH};
 use crate::rights::{Confidential, Credit, Operation, RightsKey, Viewer, private_live_registry};
 use axum::http::{HeaderMap, header};
@@ -67,14 +68,17 @@ pub(super) fn network(
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
     epias: Option<super::epias::Login>,
-) -> Result<(Fetch, Post, Option<Post>), reqwest::Error> {
+) -> Result<(Fetch, Post, Exchanges), reqwest::Error> {
     let client = Client::builder()
         .https_only(true)
         .redirect(Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("control-room")
         .build()?;
-    let epias = epias.map(|login| super::epias::post(client.clone(), login));
+    let exchanges = Exchanges {
+        epias: epias.map(|login| super::epias::post(client.clone(), login)),
+        elma: Some(super::elma::call(client.clone())),
+    };
     let key = grid_key.map(Arc::new);
     let fingrid_key = fingrid_key.map(Arc::new);
     let entsoe_key = entsoe_key.map(Arc::new);
@@ -106,7 +110,7 @@ pub(super) fn network(
         }
         Box::pin(body_of(request))
     });
-    Ok((fetch, post, epias))
+    Ok((fetch, post, exchanges))
 }
 
 pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Credit> {

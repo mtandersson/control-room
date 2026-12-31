@@ -110,7 +110,7 @@
   };
   function zoom(region: 'nordic' | 'europe') {
     if (!map) return;
-    // Iceland stays outside the first view, to give the zones with prices more
+    // Iceland stays outside the first view, to give the connected zones more
     // room. A phone's legend lies over the bottom of the map. The wall view has none.
     const narrow = container.clientWidth < 680;
     const north:[[number,number],[number,number]] = narrow ? [[5, 53.5], [25, 68.5]] : [[4, 47], [24, 69.5]];

@@ -136,7 +136,7 @@ marked stale.
 
 The map and the Links view cover Europe: day-ahead prices for 45 bidding zones, physical flows on
 about 100 connections and, where published, their transfer capacity, from the
-Rebase Grid API (ENTSO-E and JAO data). Private use only.
+Rebase Grid API (ENTSO-E and JAO data), and further zones from sources of their own. Private use only.
 
 `ENTSOE` optionally holds a [Transparency Platform](https://transparency.entsoe.eu/)
 security token, sent in a header to `web-api.tp.entsoe.eu` only. With it, the
@@ -157,7 +157,7 @@ capacity offered to the day-ahead auction. The measures are not comparable.
 PL–UA has none, and without `ENTSOE` more are missing.
 Bosnia and Herzegovina has no day-ahead price: no exchange was found that
 publishes one. Cyprus and Ukraine have one only with `ENTSOE`, and Türkiye only
-with an EPİAŞ account. Great Britain, Ukraine, Moldova and Türkiye have their own
+with an EPİAŞ account. Great Britain, Ukraine, Moldova, Iceland and Türkiye have their own
 sections below.
 
 ENTSO-E leaves a point out when its value equals the one before
@@ -168,8 +168,8 @@ are nearly always the zeros of the direction the power does not take. Nothing is
 carried past the end of the period ENTSO-E published. Within a period, a value
 that was never reported cannot be told apart from a repeated one.
 
-The first read of each series reaches seven days back, except the exchange rates
-from the ECB (from 1 January 2025). Later ones overlap the one before, and reach back
+The first read of each series reaches seven days back, except Iceland's price
+(from the market's first day) and the exchange rates from the ECB (from 1 January 2025). Later ones overlap the one before, and reach back
 over the time the server was stopped, seven days at most.
 The server reads one series at a time, around the clock, whether the page is
 open or not. With `REBASE_GRID` it sends about 200 requests a minute and fills
@@ -181,8 +181,9 @@ consumption once an hour and monthly use once a day. When more is due than there
 is time for, the Swedish zones go first, also in the queue for the Grid API.
 From 12:45 to 15:00 Central European time, a zone that lacks tomorrow's prices
 is asked every ten minutes until it has them. Great Britain, Moldova and Türkiye
-keep to the hour.
-After a restart, saved series follow the same schedule unless the map requests a missing flow.
+keep to the hour, and Iceland has [hours of its own](#iceland).
+After a restart, a saved series is read again only once it is that old, unless
+the map requests a missing flow.
 With `ENTSOE` it starts at most 100 series a minute (a flow takes two requests)
 and fills in about five minutes; without `REBASE_GRID` the JAO series still
 follow the open tier's pace. The token allows 400 requests a minute in total,
@@ -202,7 +203,7 @@ source.
 
 | Currency | Source | History |
 | --- | --- | --- |
-| GBP, TRY | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), from its data API | From 1 January 2025. Set on working days around 16:00 Central European time |
+| GBP, ISK, TRY | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), from its data API | From 1 January 2025. Set on working days around 16:00 Central European time |
 | UAH | [National Bank of Ukraine](https://bank.gov.ua/en/markets/exchangerates) | From a week before the first start |
 | MDL | [National Bank of Moldova](https://www.bnm.md/en/official_exchange_rates) | From a week before the first start |
 
@@ -241,6 +242,34 @@ its date are shown with it. See [exchange rates](#exchange-rates).
 
 OPEM states a price for hours in which nothing was traded too, set by its rules.
 Those hours are left out.
+
+## Iceland
+
+The exchange [Elma](https://elma.is/is/market-data/day-ahead/) has run Iceland's
+day-ahead market since 12 March 2025. It has no public API, so its web page is
+read. No key is needed.
+
+| Shown | Source | Notes |
+| --- | --- | --- |
+| Day-ahead price | Elma, the data inside the market page | ISK, hourly, UTC; an hour in which nothing was traded has no price |
+| ISK to EUR | ECB daily reference rate | See [exchange rates](#exchange-rates) |
+
+- All prices since the market opened are read into the database the first time,
+  in one request per calendar year, the same that the page's own button for a
+  spreadsheet sends. History shows the last 13 months of them.
+- After that the page is read about once an hour from 10:00 UTC until tomorrow's
+  prices are out, 18:00 at the latest, and then not until the next day. The same
+  hours apply when a read fails.
+- If Elma rebuilds its site, reading may stop working. The earlier prices are
+  kept, and the zone is marked as stale. If only the earlier prices cannot be
+  read, the log says so and they are tried again once a day.
+- [Elma's terms](https://elma.is/is/terms-of-use/) allow storing the prices for
+  analysis. They forbid republishing them, and automated collection that affects
+  the site.
+
+Iceland has no cable to other countries, so there are no flows. Production and
+consumption now are missing: neither ENTSO-E nor the Rebase Grid API has any
+values for it.
 
 ## Türkiye
 

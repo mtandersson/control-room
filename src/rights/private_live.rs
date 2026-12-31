@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 37] = [
+static GRANTS: [ReviewedGrant; 38] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -102,6 +102,14 @@ static GRANTS: [ReviewedGrant; 37] = [
         "Source: OPEM, day-ahead market results (Moldova). Non-commercial, internal use only; not for republication.",
         "https://opem.md/tranzactionare-produse/6",
         "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+    ),
+    scoped(
+        PRIVATE_LIVE_EUROPE_SCOPE,
+        "elma",
+        "day-ahead-price",
+        "Source: Elma orkuviðskipti ehf., day-ahead market prices (Iceland). Private analysis only; not for republication.",
+        "https://elma.is/is/terms-of-use/",
+        "https://elma.is/is/market-data/day-ahead/",
     ),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,

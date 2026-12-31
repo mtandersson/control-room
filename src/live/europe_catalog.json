@@ -19,6 +19,7 @@
 {"id":"GR","entity":"GR","eic":"10YGR-HTSO-----Y","price":true},
 {"id":"HR","entity":"HR","eic":"10YHR-HEP------M","price":true},
 {"id":"HU","entity":"HU","eic":"10YHU-MAVIR----U","price":true},
+{"id":"IS","entity":"IS","eic":"10YIS-RARIK-----","price":false,"off_grid":true},
 {"id":"IT_CALA","entity":"IT-CAL","eic":"10Y1001C--00096J","price":true},
 {"id":"IT_CNOR","entity":"IT-CNO","eic":"10Y1001A1001A70O","price":true},
 {"id":"IT_CSUD","entity":"IT-CSO","eic":"10Y1001A1001A71M","price":true},

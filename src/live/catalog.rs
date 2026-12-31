@@ -23,6 +23,9 @@ pub(super) struct CatalogZone {
     /// The Grid API has no such series; read only with an ENTSO-E token.
     #[serde(default)]
     pub(super) entsoe_only: bool,
+    /// The Grid API does not know the zone at all.
+    #[serde(default)]
+    pub(super) off_grid: bool,
 }
 /// Positive flow and `forward` capacity are `a` → `b`.
 #[derive(Deserialize)]
@@ -84,12 +87,13 @@ impl Kind {
     }
 }
 
-/// Rebase Grid entity of a map zone. Swedish zones are also known by their
+/// Rebase Grid entity of a map zone, if it has one. Swedish zones are also known by their
 /// market names, which differ from the map's ids for SE1 and SE2.
 pub(super) fn grid_entity(zone: &str) -> Option<String> {
     CATALOG
         .zones
         .iter()
+        .filter(|z| !z.off_grid)
         .find(|z| z.id == zone || z.entity.strip_prefix("SE-") == Some(zone))
         .map(|z| z.entity.clone())
 }
@@ -149,6 +153,7 @@ mod tests {
             assert_eq!(zone_id(name), Some(id));
         }
         assert_eq!(zone_id("XX"), None);
+        assert_eq!((zone_id("IS"), grid_entity("IS")), (Some("IS"), None));
         // Stored the way the map has it, whichever way the source counts.
         let stored = Area::Border("FI".into(), "SE_1".into());
         assert_eq!(border("SE1", "FI"), Some((stored.clone(), -1.0)));

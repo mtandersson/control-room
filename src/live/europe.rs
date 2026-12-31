@@ -461,12 +461,41 @@ mod tests {
         // Exchange rates are sources of their own.
         let rates = body["rates"].as_array().unwrap();
         let seen = rates.iter().map(|r| r["currency"].as_str().unwrap());
-        assert_eq!(seen.collect::<Vec<_>>(), ["GBP", "MDL"]);
+        assert_eq!(seen.collect::<Vec<_>>(), ["GBP", "MDL", "ISK"]);
         assert_eq!(rates[1]["per_euro"], 20.0);
         let today = Utc::now().with_timezone(&chrono_tz::Europe::Chisinau);
         assert_eq!(rates[1]["date"], today.date_naive().to_string());
         let source = rates[1]["source"].to_string();
         assert!(source.contains("National Bank of Moldova"));
+    }
+
+    #[tokio::test]
+    async fn iceland_has_a_price_and_all_of_its_history() {
+        let collector = service(fake(Arc::default())).await;
+        read_all(&collector).await;
+        let area = Area::Zone("IS".into());
+        let long_ago = "2025-03-12T00:00:00Z".parse().unwrap();
+        let day = long_ago + Duration::days(1);
+        let price = crate::store::Measure::DayAheadPrice;
+        let stored = collector.store.read(price, &area, long_ago, day).await;
+        let stored = stored.unwrap();
+        // As it was set, in ISK.
+        assert_eq!(
+            (stored[0].unit.as_str(), stored[0].values.len()),
+            ("ISK/MWh", 24)
+        );
+        assert_eq!(stored[0].values[0].value, 2000.0);
+        let price = |view: Snapshot| {
+            let mut zones = view.zones.into_iter();
+            let zone = zones.find(|z| z.id == "IS").unwrap();
+            (zone.price.unwrap().value, zone.source, zone.note.unwrap())
+        };
+        // 3000 ISK at 100 per euro.
+        let (value, source, note) = price(snapshot(&collector, None, None).await);
+        assert_eq!((value, source), (30.0, Some("elma")));
+        assert!(note.contains("3000.00 ISK at 100.0000 ISK/€"), "{note}");
+        let (value, ..) = price(snapshot(&collector, None, Some(long_ago)).await);
+        assert_eq!(value, 20.0);
     }
 
     #[tokio::test]

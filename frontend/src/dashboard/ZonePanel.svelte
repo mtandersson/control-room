@@ -29,7 +29,7 @@
     <ZoneBalance now={data.now} flowStale={data.connections.some(b => b.flow_status === 'stale')} zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/>
     <ProductionBars production={data.production} usual={data.usual} error={data.productionError}/>
   {:else}<p class="notice">Energy balance, production and grid frequency are shown for the present only.</p>{/if}
-  <div class="panel-foot">{#if data.when === null}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
+  <div class="panel-foot">{#if data.when === null && gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
 </aside>
 
 <style>
