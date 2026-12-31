@@ -342,7 +342,7 @@ fn zone_plans(zone: &str, off_grid: bool, keys: Keys, maps: &[Plan]) -> Vec<Plan
         }
     }
     if zone == parts::ZONE
-        && let Some(credit) = parts::credit()
+        && let Some(credit) = derivative(PRIVATE_LIVE_POWER_SCOPE, "entsoe", "generation")
     {
         for (kind, _, operators) in parts::TYPES {
             for (name, area, _) in operators {
@@ -695,6 +695,7 @@ mod tests {
     #[test]
     fn coverage_grants_are_derivative_api_scoped() {
         assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "rebase-entsoe", "generation").is_some());
+        assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "entsoe", "generation").is_some());
         assert!(map_derivative("rebase-entsoe", "physical-flow").is_some());
         assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "unreviewed", "generation").is_none());
         assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "rebase-entsoe", "physical-flow").is_none());
