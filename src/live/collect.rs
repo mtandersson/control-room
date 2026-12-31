@@ -16,7 +16,8 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
+    time::Instant,
 };
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -26,6 +27,17 @@ const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600
 /// Older flows and capacity are no longer shown as the latest ones.
 pub(super) const SHOWN_HOURS: i64 = 12;
 const RETRY: Duration = Duration::minutes(5);
+/// Reads that start this close to each other are waited for together.
+const BURST: Duration = Duration::seconds(30);
+/// But a page does not wait longer than this for all of them.
+const BURST_LONGEST: Duration = Duration::minutes(1);
+/// How long a read usually takes to answer.
+const ANSWER: Duration = Duration::seconds(10);
+/// How often a page asks while the first values are read, and at first while
+/// there is nothing to look at.
+const FILLING: Duration = Duration::seconds(5);
+const EMPTY: Duration = Duration::seconds(1);
+const EMPTY_LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Entry {
@@ -105,6 +117,8 @@ pub(super) struct Collector {
     pub catalog: &'static Catalog,
     pub specs: Vec<Spec>,
     pub cache: Mutex<Cache>,
+    /// When the collection began; never in a server that contacts no source.
+    pub began: OnceLock<Instant>,
     pub store: Store,
 }
 
@@ -144,6 +158,19 @@ pub(super) fn merge(first: Vec<Value>, other: Vec<Value>) -> Vec<Value> {
     values
 }
 
+/// Whether the time to read has come. Further ahead than any wait means that
+/// the clock has been set back.
+fn passed(spec: &Spec, due: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    due <= now || due > now + spec.refresh().max(RETRY)
+}
+
+/// The shortest delivery interval. The longer ones begin with one of these.
+const INTERVAL_MS: i64 = 15 * 60 * 1000;
+fn until_interval(now: DateTime<Utc>) -> Duration {
+    // Rounded up, so that it has begun when the time is up.
+    Duration::milliseconds(INTERVAL_MS - now.timestamp_millis().rem_euclid(INTERVAL_MS))
+}
+
 impl Collector {
     /// `fetch` must authenticate to the sources that `keys` and `keyed` name,
     /// and `epias` log in to EPİAŞ.
@@ -168,6 +195,7 @@ impl Collector {
             catalog: &CATALOG,
             specs: specs(&CATALOG, keys),
             cache: Mutex::default(),
+            began: OnceLock::new(),
             store,
         }
     }
@@ -273,9 +301,7 @@ impl Collector {
             let Some(due) = entry.and_then(|e| e.due) else {
                 return Some((!spec.first, None, spec));
             };
-            // Further ahead than any wait: the clock has been set back.
-            let passed = due <= now || due > now + spec.refresh().max(RETRY);
-            passed.then_some((!spec.first, Some(due), spec))
+            passed(spec, due, now).then_some((!spec.first, Some(due), spec))
         });
         // The first of equals.
         let next = waiting.min_by_key(|&(later, due, _)| (later, due));
@@ -525,6 +551,59 @@ impl Collector {
         cache
     }
 
+    /// How long until a view of the `shown` series is worth asking for again:
+    /// when the next of them have been read, or when the next delivery interval
+    /// begins, since other prices apply from then on. Sooner while the first
+    /// values are read (`filling`), most of all when there are none (`empty`).
+    pub fn next_change(
+        &self,
+        cache: &Cache,
+        now: DateTime<Utc>,
+        shown: impl Fn(&Spec) -> bool,
+        filling: bool,
+        empty: bool,
+    ) -> Duration {
+        let interval = until_interval(now);
+        let Some(began) = self.began.get().filter(|_| reviewed()) else {
+            // Nothing is read.
+            return interval;
+        };
+        if filling {
+            let waiting = empty && began.elapsed() < EMPTY_LONGEST;
+            return interval.min(if waiting { EMPTY } else { FILLING });
+        }
+        let mut jobs = BTreeSet::new();
+        let specs = self.specs.iter().filter(|s| shown(s));
+        let mut reads: Vec<Duration> = specs
+            .filter(|s| jobs.insert(&s.job))
+            .map(|s| match cache.entries.get(&s.id) {
+                Some(Entry {
+                    due: Some(due),
+                    reading: false,
+                    ..
+                }) if !passed(s, *due, now) => *due - now,
+                // Being read, or about to be.
+                _ => Duration::zero(),
+            })
+            .collect();
+        reads.sort_unstable();
+        let Some(&first) = reads.first() else {
+            return interval;
+        };
+        let last = reads.iter().fold(
+            first,
+            |last, &read| {
+                if read - last <= BURST { read } else { last }
+            },
+        );
+        // Those that wait for their turn start one at a time.
+        let queued = reads.iter().take_while(|read| read.is_zero()).count();
+        let turns = self.pace.spacing * u32::try_from(queued).unwrap_or(u32::MAX);
+        let turns = Duration::from_std(turns).unwrap_or(BURST_LONGEST);
+        let read = (last + turns + ANSWER).min(first + BURST_LONGEST);
+        read.min(interval)
+    }
+
     pub fn progress(&self, cache: &Cache) -> Progress {
         let (mut read, mut failed) = (0, 0);
         let mut jobs = BTreeSet::new();
@@ -698,6 +777,66 @@ pub(super) mod tests {
         // The clock has been set back by a day.
         let earlier = Utc::now() - Duration::days(1);
         assert!(service.due(&cache, earlier).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_next_change_is_a_read_or_the_next_interval() {
+        let mut service = service(fake(Arc::default())).await;
+        // Read seldom, so that the listed times are all within the usual wait.
+        service
+            .specs
+            .retain(|s| s.group == Group::Capacity && s.own.is_none());
+        let now: DateTime<Utc> = "2026-01-05T10:01:00Z".parse().unwrap();
+        let cache = |dues: &[i64]| {
+            // What is not listed is read again in an hour.
+            let dues = dues.iter().copied().chain(std::iter::repeat(3600));
+            let entries = service.specs.iter().zip(dues).map(|(spec, due)| {
+                let entry = Entry {
+                    due: Some(now + Duration::seconds(due)),
+                    ..Entry::default()
+                };
+                (spec.id.clone(), entry)
+            });
+            Cache {
+                entries: entries.collect(),
+            }
+        };
+        let wait = |cache: &Cache, filling, empty| {
+            let next = service.next_change(cache, now, |_| true, filling, empty);
+            next.num_seconds()
+        };
+        // Without a collection there is nothing to wait for but the interval
+        // that begins at 10:15.
+        assert_eq!(wait(&cache(&[-60]), true, true), 14 * 60);
+        service.began.set(Instant::now()).unwrap();
+        assert_eq!(wait(&cache(&[]), true, true), 1);
+        assert_eq!(wait(&cache(&[]), true, false), 5);
+
+        let seconds = |dues: &[i64]| wait(&cache(dues), false, false);
+        assert_eq!(seconds(&[]), 14 * 60);
+        // One read, with time to answer.
+        assert_eq!(seconds(&[300]), 310);
+        // Late, so it is on its way. So is one that is being read.
+        assert_eq!(seconds(&[-60]), 10);
+        let mut reading = cache(&[]);
+        reading.entries.values_mut().next().unwrap().reading = true;
+        assert_eq!(wait(&reading, false, false), 10);
+        // The clock has been set back by a day.
+        assert_eq!(seconds(&[86_400]), 10);
+        // Together with those that follow it closely, but not for ever.
+        assert_eq!(seconds(&[300, 320, 400]), 330);
+        let row: Vec<i64> = (0..20).map(|i| 300 + 20 * i).collect();
+        assert_eq!(seconds(&row), 360);
+        // A new price does not wait for a read.
+        assert_eq!(seconds(&[13 * 60 + 55]), 14 * 60);
+        let start = until_interval("2026-01-05T10:15:00Z".parse().unwrap());
+        assert_eq!(start.num_minutes(), 15);
+
+        // Three that wait for their turns.
+        let queue = cache(&[0, 0, 0]);
+        service.pace = Arc::new(Pace::of(std::time::Duration::from_secs(5), 1));
+        let next = service.next_change(&queue, now, |_| true, false, false);
+        assert_eq!(next.num_seconds(), 25);
     }
 
     #[tokio::test]

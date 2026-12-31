@@ -4,7 +4,7 @@ use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, reviewed};
 use super::net::loopback_host;
-use super::series::{Group, KEPT_DAYS};
+use super::series::{Group, KEPT_DAYS, Spec};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
 use crate::store::Value;
@@ -35,6 +35,7 @@ async fn snapshot(
         return view(collector, &cache, zone, now, at);
     };
     let progress = collector.progress(&cache);
+    let next_change_ms = next_change(collector, &cache, now, &progress, false);
     drop(cache);
     let past = collector.past(at).await.unwrap_or_else(|error| {
         eprintln!("Cannot read from the database: {error}");
@@ -42,8 +43,23 @@ async fn snapshot(
     });
     Snapshot {
         progress,
+        next_change_ms,
         ..view(collector, &past, zone, now, Some(at))
     }
+}
+
+/// When the map is worth asking for again.
+fn next_change(
+    collector: &Collector,
+    cache: &Cache,
+    now: DateTime<Utc>,
+    progress: &Progress,
+    empty: bool,
+) -> i64 {
+    let filling = progress.read < progress.total;
+    let shown = |s: &Spec| s.group <= Group::Capacity;
+    let next = collector.next_change(cache, now, shown, filling, empty);
+    next.num_milliseconds()
 }
 
 /// The credits for what is shown, each once.
@@ -134,11 +150,14 @@ fn view(
         });
         used.extend(capacity.into_iter().flat_map(|c| c.used));
     }
+    let progress = collector.progress(cache);
+    let empty = borders.iter().all(|b| b.flow.is_none());
     Snapshot {
+        next_change_ms: next_change(collector, cache, generated_at, &progress, empty),
         mode: "private-live-europe",
         generated_at,
         at,
-        progress: collector.progress(cache),
+        progress,
         zones,
         borders,
         series_zone: selected.map(str::to_owned),
@@ -187,6 +206,8 @@ struct BorderView {
 struct Snapshot {
     mode: &'static str,
     generated_at: DateTime<Utc>,
+    /// When to ask again, in milliseconds from now.
+    next_change_ms: i64,
     /// The earlier time that was asked for.
     at: Option<DateTime<Utc>>,
     progress: Progress,
@@ -282,6 +303,9 @@ mod tests {
         let (_, body) = request(&app, "localhost").await;
         assert_eq!(body["progress"]["read"], body["progress"]["total"]);
         assert_eq!(body["progress"]["failed"], 0);
+        // Nothing is on its way, so the page can wait.
+        let wait = body["next_change_ms"].as_i64().unwrap();
+        assert!((1..=15 * 60 * 1000).contains(&wait));
         let border = body["borders"]
             .as_array()
             .unwrap()

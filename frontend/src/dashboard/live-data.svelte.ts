@@ -6,15 +6,17 @@ import type { Frequency, Production } from './live-power';
 import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
 import type { EuropeSnapshot } from './europe-model';
 import { QUARTER, getJson } from './model';
+import { FALLBACK_MS, repeat } from './repeat';
 import { geometryZone } from './live-model';
 import type { LiveSnapshot, ZoneAnchor } from './live-model';
 
-const POLL_MS = 60_000;
 const HOUR = 3_600_000;
 export const KEPT_HOURS = 7 * 24;
 type Timer = ReturnType<typeof setTimeout>;
 const priced = (frame: EuropeSnapshot|null, zone: string) => (frame && frame.series_zone === zone ? frame.series : [])
   .map(p => ({ ...p, unit: 'EUR/MWh', source: p.source ?? frame?.series_source ?? ENTSOE, quality: 'reported' }));
+
+const messageOf = (failure: unknown) => failure instanceof Error ? failure.message : 'Data unavailable.';
 
 /** Everything the live views read from the server, for one chosen zone and hour.
  * Create it while a component is set up, and call `start` when it is mounted. */
@@ -39,9 +41,7 @@ export class LiveData {
 
   #onMap: () => boolean;
   #watching: () => boolean;
-  #europeRequest = new AbortController();
-  #europeTimer: Timer|undefined;
-  #started = Date.now();
+  #europe: ReturnType<typeof repeat>|undefined;
 
   /** The zone as the map and the Europe overview name it. */
   zoneId = $derived(geometryZone(this.zone));
@@ -92,7 +92,7 @@ export class LiveData {
     const frames = pastFrames<EuropeSnapshot>(
       ({ at, zone }, signal) => getJson<EuropeSnapshot>('/api/v1/live/europe', { zone, at: new Date(at).toISOString() }, signal),
       (frame, failed) => { this.past = frame; this.pastError = failed ? 'No data for this time.' : ''; },
-      () => this.#hourNow, { filling: 5000, settled: POLL_MS });
+      () => this.#hourNow);
     $effect(() => {
       const at = this.when, zone = this.zoneId;
       this.pastError = '';
@@ -105,86 +105,63 @@ export class LiveData {
     $effect(() => {
       const zone = watched;
       this.production = null; this.productionError = '';
-      if (zone) return this.#pollProduction(zone);
+      if (zone) return this.#followProduction(zone);
     });
   }
 
   goBack(hours: number) { this.chosen = hours > 0 ? this.#hourNow - Math.min(KEPT_HOURS, hours) * HOUR : null; }
 
   /** Reads the map again at once, as for a newly chosen zone. */
-  readEurope = async () => {
-    clearTimeout(this.#europeTimer); this.#europeRequest.abort();
-    const active = this.#europeRequest = new AbortController();
-    try {
-      const result = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: this.zoneId }, active.signal);
-      if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
-      this.europe = result; this.europeError = '';
-    } catch (failure) {
-      if (active.signal.aborted) return;
-      this.europeError = failure instanceof Error ? failure.message : 'Data unavailable.';
-    }
-    // Faster while the server is still filling its cache, and most of all at
-    // first, while there is nothing to look at.
-    const waiting = !this.mapData.borders.length && Date.now() - this.#started < 30_000;
-    const filling = this.europe && this.europe.progress.read < this.europe.progress.total;
-    this.#europeTimer = setTimeout(this.readEurope, !filling ? POLL_MS : waiting ? 1000 : 5000);
-  };
+  readEurope() { this.#europe?.again(); }
 
-  /** Starts reading and returns what stops it. */
+  /** Starts reading and returns what stops it. Every answer says when the
+   * server expects something new, and nothing is asked for before that. */
   start() {
     const request = new AbortController(), { signal } = request;
-    let zonesTimer: Timer, frequencyTimer: Timer, swedenTimer: Timer;
-    const readFrequency = async () => {
-      try { this.frequency = await getJson<Frequency>('/api/v1/live/frequency', {}, signal); }
-      catch {
-        if (signal.aborted) return;
-        if (this.frequency) this.frequency = { areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
-      }
-      frequencyTimer = setTimeout(readFrequency, POLL_MS);
-    };
+    let zonesTimer: Timer;
     const readZones = async () => {
       try { this.anchors = await getJson<ZoneAnchor[]>('/api/v1/zones', {}, signal); this.mapError = false; }
       catch {
         if (signal.aborted) return;
-        this.mapError = true; zonesTimer = setTimeout(readZones, POLL_MS);
+        this.mapError = true; zonesTimer = setTimeout(readZones, FALLBACK_MS);
       }
     };
-    const readSweden = async () => {
-      try {
-        const result = await getJson<LiveSnapshot>('/api/v1/live/se', {}, signal);
-        if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
-        this.snapshot = result; this.error = '';
-      } catch (failure) {
-        if (signal.aborted) return;
-        this.error = failure instanceof Error ? failure.message : 'Data unavailable.';
-      }
-      this.now = Date.now();
-      swedenTimer = setTimeout(readSweden, this.snapshot?.refreshing ? 2000 : POLL_MS);
-    };
-    void readFrequency(); void this.readEurope(); void readZones(); void readSweden();
-    // A new delivery interval must show even when no poll has finished.
-    const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(this.now / QUARTER)) { this.now = Date.now(); void this.readEurope(); } }, 5000);
+    void readZones();
+    const frequency = repeat(async signal => {
+      this.frequency = await getJson<Frequency>('/api/v1/live/frequency', {}, signal);
+      return this.frequency.next_change_ms;
+    }, () => {
+      if (this.frequency) this.frequency = { ...this.frequency, areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
+    });
+    this.#europe = repeat(async signal => {
+      const result = await getJson<EuropeSnapshot>('/api/v1/live/europe', { zone: this.zoneId }, signal);
+      if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
+      this.now = Date.now(); this.europe = result; this.europeError = '';
+      return result.next_change_ms;
+    }, failure => { this.europeError = messageOf(failure); });
+    const sweden = repeat(async signal => {
+      const result = await getJson<LiveSnapshot>('/api/v1/live/se', {}, signal);
+      if (result.mode !== 'private-live') throw new Error('Unexpected mode.');
+      this.now = Date.now(); this.snapshot = result; this.error = '';
+      return result.next_change_ms;
+    }, failure => { this.now = Date.now(); this.error = messageOf(failure); });
+    // A price that has ended must go even when the server does not answer.
+    const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(this.now / QUARTER)) this.now = Date.now(); }, 5000);
     return () => {
-      request.abort(); this.#europeRequest.abort();
-      clearInterval(quarter); clearTimeout(zonesTimer); clearTimeout(frequencyTimer); clearTimeout(swedenTimer); clearTimeout(this.#europeTimer);
+      request.abort(); clearTimeout(zonesTimer); clearInterval(quarter);
+      frequency.stop(); sweden.stop(); this.#europe?.stop();
     };
   }
 
-  #pollProduction(zone: string) {
-    const request = new AbortController(), { signal } = request;
-    let timer: Timer;
-    const read = async () => {
-      try {
-        this.production = await getJson<Production>('/api/v1/live/production', { zone }, signal);
-        this.productionError = '';
-      } catch {
-        if (signal.aborted) return;
-        this.productionError = 'Production is unavailable for this zone.';
-        if (this.production) this.production = { ...this.production, generation_status: 'stale' };
-      }
-      timer = setTimeout(read, 5 * POLL_MS);
-    };
-    void read();
-    return () => { request.abort(); clearTimeout(timer); };
+  #followProduction(zone: string) {
+    const production = repeat(async signal => {
+      const result = await getJson<Production>('/api/v1/live/production', { zone }, signal);
+      this.production = result; this.productionError = '';
+      return result.next_change_ms;
+    }, () => {
+      this.productionError = 'Production is unavailable for this zone.';
+      if (this.production) this.production = { ...this.production, generation_status: 'stale' };
+    });
+    return () => production.stop();
   }
 }

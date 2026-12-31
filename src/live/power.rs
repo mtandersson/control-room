@@ -38,8 +38,10 @@ const FREQUENCY: &str = "frequency.measurement.synchronous_area_frequency";
 /// Minimum spacing between reads, per zone and for frequency.
 const PRODUCTION_TTL: Duration = Duration::minutes(15);
 const FREQUENCY_TTL: Duration = Duration::minutes(1);
-/// After a failure the next request may try again this soon.
-const RETRY: Duration = Duration::minutes(1);
+/// After a failure the next request may try again this soon. The page asks as
+/// soon as it may.
+const PRODUCTION_RETRY: Duration = Duration::minutes(5);
+const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 const GENERATION_HOURS: i64 = 30;
 const SETTLED_DAYS: i64 = 10;
 /// Samples older than this are not shown.
@@ -300,7 +302,9 @@ impl Power {
         let mut due = Vec::new();
         for kind in [Kind::Generation, Kind::Consumption, Kind::Settled] {
             let read = self.store.fetched(&kind.job(zone)).await?;
-            if Fetched::due(read, now, PRODUCTION_TTL, RETRY) {
+            if allowed(kind.rights().0, kind.rights().1).is_some()
+                && Fetched::due(read, now, PRODUCTION_TTL, PRODUCTION_RETRY)
+            {
                 due.push(kind);
             }
         }
@@ -473,9 +477,16 @@ impl Power {
         .filter(|(used, ..)| *used)
         .filter_map(|(_, provider, series)| allowed(provider, series))
         .collect();
+        // Not every zone has all three.
+        let reads = [generation.read, consumption.read, settled.read];
+        let left = reads.into_iter().flatten().map(|read| {
+            // Asking is what starts a read, so not before it is due.
+            read.left(now, PRODUCTION_TTL, PRODUCTION_RETRY)
+        });
         Ok(Production {
             mode: "private-live-production",
             generated_at: now,
+            next_change_ms: left.min().unwrap_or(PRODUCTION_RETRY).num_milliseconds(),
             zone: id,
             generation_status: Fetched::status(generation.read),
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
@@ -509,7 +520,7 @@ impl Power {
         let (id, provider, rights) = AREAS[index];
         let mut slot = self.frequency[index].lock().await;
         let credit = allowed(rights, "frequency");
-        if Fetched::due(slot.read, now, FREQUENCY_TTL, RETRY) {
+        if Fetched::due(slot.read, now, FREQUENCY_TTL, FREQUENCY_RETRY) {
             let result = match credit {
                 Some(_) => self.samples(id, provider, now).await,
                 None => None,
@@ -558,6 +569,7 @@ impl Power {
         Frequency {
             mode: "private-live-frequency",
             generated_at: now,
+            next_change_ms: FREQUENCY_TTL.num_milliseconds(),
             areas,
             sources: credits.into_iter().flatten().collect(),
         }
@@ -568,6 +580,8 @@ impl Power {
 struct Production {
     mode: &'static str,
     generated_at: DateTime<Utc>,
+    /// When to ask again, in milliseconds from now.
+    next_change_ms: i64,
     zone: String,
     generation_status: &'static str,
     generation_fetched_at: Option<DateTime<Utc>>,
@@ -598,6 +612,8 @@ struct Area {
 struct Frequency {
     mode: &'static str,
     generated_at: DateTime<Utc>,
+    /// When to ask again, in milliseconds from now.
+    next_change_ms: i64,
     areas: Vec<Area>,
     sources: Vec<Credit>,
 }
@@ -758,6 +774,9 @@ mod tests {
         assert_eq!(consumption.len(), 1);
         assert_eq!(consumption[0]["type"], "load");
         assert_eq!(body["consumption_status"], "ok");
+        let wait = body["next_change_ms"].as_i64().unwrap();
+        let ttl = PRODUCTION_TTL.num_milliseconds();
+        assert!((ttl - 5000..=ttl).contains(&wait), "{wait}");
         assert_eq!(body["settled"][0]["type"], "hydro");
         assert_eq!(
             body["settled"].as_array().unwrap().len(),

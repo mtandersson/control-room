@@ -244,7 +244,8 @@ storage took in, which ENTSO-E's load leaves out (not GB). A zone is read when
 asked for, at most every 15 minutes, in four requests,
 and is kept in the database. Set `REBASE_GRID` for this route: without it one
 zone can take most of the open tier's 20 series a minute, and further reads here
-and in the other views then fail for a minute or so.
+and in the other views then fail for a minute or so. A
+production read that failed is tried again after five minutes.
 
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
 seconds, for each synchronous area. It is read at most once a minute, only when
@@ -335,6 +336,20 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
 
 ## Behaviour and limits
 
+- The open page does not ask at fixed times. Every answer carries
+  `next_change_ms`, how long to wait before asking again. For the map and
+  SE1–SE4 that is until the server has read one of the shown sources next, or
+  until the next quarter begins, whichever is first. Prices for 15, 30 and 60
+  minutes all begin on a quarter, so a new one shows at once. Reads that follow
+  each other closely are waited for together, for a minute at most. While the
+  first values are read, the wait is one to five seconds.
+- Production and frequency are read when the page asks, so for them it is the
+  time until the server would read again: 15 minutes for production, five after
+  a failure, and one minute for frequency.
+- The wait is a length of time, so the clock of the computer that shows the page
+  need not agree with the server's. Without an answer the page asks again after
+  a minute, or as soon as the network is back. After sleep it asks within
+  seconds if the time has passed.
 - The server reads everything on the map, and the Swedish figures, as described
   above from the moment it starts, also when nobody has the page open.
   Production, frequency and History are read only when asked for.

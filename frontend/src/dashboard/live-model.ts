@@ -7,7 +7,7 @@ export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
 /** Sweden in more detail than the map has. */
 export type LiveSnapshot = {
   refreshing: boolean;
-  mode: 'private-live'; generated_at: string;
+  mode: 'private-live'; generated_at: string; next_change_ms: number;
   zones: { id: string; price: LiveSeries; load: LiveSeries }[];
   flow_status: LiveSeries['status']; fingrid_status: LiveSeries['status']|null; capacity_status: LiveSeries['status'];
   /** Published apart from the zones, and part of the flow between them. */

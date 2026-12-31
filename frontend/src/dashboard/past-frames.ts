@@ -1,7 +1,9 @@
 /** Earlier hours for the time slider. A drag passes many hours, so requests are
  * not restarted on every step: one runs at a time, the last loaded hour stays
  * on the map meanwhile, and hours seen or next to the shown one are kept. */
-export type Frame = { progress: { read: number; total: number } };
+import { FALLBACK_MS, after, waitOf } from './repeat.ts';
+
+export type Frame = { next_change_ms: number; progress: { read: number; total: number } };
 export type Wanted = { at: number; zone: string };
 const HOUR = 3_600_000, KEPT = 200, NEAR = [-1, 1, -2, 2];
 
@@ -9,18 +11,18 @@ export function pastFrames<T extends Frame>(
   read: (wanted: Wanted, signal: AbortSignal) => Promise<T>,
   show: (frame: T|null, failed: boolean) => void,
   latest: () => number,
-  refresh = { filling: 5_000, settled: 60_000 },
 ) {
   const kept = new Map<string, T>();
   const key = (w: Wanted) => `${w.at} ${w.zone}`;
   let wanted: Wanted|null = null, asked: Wanted|null = null, step = 0, shown = 0, busy = false;
-  let timer: ReturnType<typeof setTimeout>|undefined, request = new AbortController();
+  let cancel = () => {}, request = new AbortController();
   function keep(w: Wanted, frame: T) {
     // A half-read hour is still being filled in, so it is read again.
     if (frame.progress.read < frame.progress.total) return;
     kept.delete(key(w)); kept.set(key(w), frame);
     if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
   }
+  function again(wait: number) { cancel(); cancel = after(wait, () => { asked = wanted; void run(); }); }
   async function run() {
     if (busy) return;
     busy = true;
@@ -36,12 +38,11 @@ export function pastFrames<T extends Frame>(
         // A kept hour chosen after this request started stays on the map.
         if (at >= shown) { shown = at; show(frame, false); }
         if (!asked) {
-          clearTimeout(timer);
-          timer = setTimeout(() => { asked = wanted; void run(); }, frame.progress.read < frame.progress.total ? refresh.filling : refresh.settled);
+          again(waitOf(frame.next_change_ms));
         }
       } catch {
         if (signal.aborted) break;
-        if (!asked) { if (!kept.has(key(w))) show(null, true); clearTimeout(timer); timer = setTimeout(() => { asked = wanted; void run(); }, refresh.settled); }
+        if (!asked) { if (!kept.has(key(w))) show(null, true); again(FALLBACK_MS); }
         continue;
       }
       // Neighbours of a half-read hour would not be kept.
@@ -56,13 +57,13 @@ export function pastFrames<T extends Frame>(
   }
   return {
     want(next: Wanted) {
-      wanted = asked = next; step++; clearTimeout(timer);
+      wanted = asked = next; step++; cancel();
       const hit = kept.get(key(next));
       if (hit) { shown = step; show(hit, false); }
       void run();
     },
     stop() {
-      clearTimeout(timer); request.abort(); request = new AbortController();
+      cancel(); request.abort(); request = new AbortController();
       wanted = asked = null; busy = false;
     },
   };

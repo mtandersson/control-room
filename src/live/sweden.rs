@@ -53,6 +53,8 @@ struct Link {
 struct Snapshot {
     mode: &'static str,
     generated_at: DateTime<Utc>,
+    /// When to ask again, in milliseconds from now.
+    next_change_ms: i64,
     /// Something has not been read for the first time yet.
     refreshing: bool,
     zones: Vec<ZoneView>,
@@ -176,10 +178,14 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
         b: "SE4",
         capacity_now: southwest(cache, now, &mut used),
     }];
+    let refreshing = collector.specs.iter().any(|s| s.first && !read(s));
+    let shown = |s: &Spec| s.first || s.own.is_some();
+    let next = collector.next_change(cache, now, shown, refreshing, false);
     Snapshot {
+        next_change_ms: next.num_milliseconds(),
         mode: "private-live",
         generated_at: now,
-        refreshing: collector.specs.iter().any(|s| s.first && !read(s)),
+        refreshing,
         zones,
         flow_status: status(Source::Svk),
         fingrid_status: collector.keys.fingrid.then(|| status(Source::Fingrid)),
