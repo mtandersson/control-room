@@ -1,3 +1,4 @@
+import { townLabels } from '../src/dashboard/place-labels.ts';
 import assert from 'node:assert/strict';
 import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
@@ -76,4 +77,12 @@ test('the fixed price scale gives one price one colour whatever else is shown', 
   assert.equal(low.color(-1), DARK.prices[0]);
   assert.equal(low.color(200), DARK.prices[5]);
   assert.equal(low.color(null), DARK.noPrice);
+});
+
+test('towns appear as the map is zoomed in, capitals first', () => {
+  const places = [['Capital', 18, 59, 40_000, 1], ['City', 12, 57, 600_000, 0], ['Town', 13, 56, 15_000, 0]];
+  const names = zoom => townLabels(places, zoom).map(p => p.name);
+  assert.deepEqual(names(5), []);
+  assert.deepEqual(names(5.6), ['Capital', 'City']);
+  assert.deepEqual(names(8.5), ['Capital', 'City', 'Town']);
 });

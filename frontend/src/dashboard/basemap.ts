@@ -95,7 +95,7 @@ export function removeBasemap(map:GLMap){
   for(const id of layerIds)if(map.getLayer(id))map.removeLayer(id);
   if(map.getSource(source))map.removeSource(source);
   if(map.getLayer('zones-fill'))map.setPaintProperty('zones-fill','fill-opacity',0.94);
-  map.setMaxZoom(8);
+  map.setMaxZoom(9);
 }
 function installLayers(map:GLMap,layers:LayerSpecification[],ids?:Set<string>){
   for(const layer of layers){
@@ -120,7 +120,7 @@ export async function attachLocalBasemap(map:GLMap,signal:AbortSignal):Promise<C
     protocol.add(archive);
     map.addSource(source,{type:'vector',url:`pmtiles://${url}`,attribution:localCredit});
     installLayers(map,localLayers,ids);
-    map.setMaxZoom(Math.max(8,Math.min(16,header.maxZoom+2)));
+    map.setMaxZoom(Math.max(9,Math.min(16,header.maxZoom+2)));
     return 'context';
   }catch{if(!signal.aborted)removeBasemap(map);return 'unavailable';}
 }

@@ -242,6 +242,12 @@ try {
 
   assert.equal(await evaluate(`document.body.textContent.split('Invented exchange').length`), 2, 'a source is named once');
 
+  // Towns are named once the map is zoomed in, and not before.
+  await open(); await until(`document.querySelector('.maplibregl-ctrl-zoom-in')!==null && document.querySelector('.zone-marker')!==null`);
+  assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`), 0);
+  for (let i = 0; i < 2; i++) { await click('.maplibregl-ctrl-zoom-in'); await new Promise(done => setTimeout(done, 800)); }
+  await until(`document.querySelector('.place-marker.city')!==null`);
+
   // A first answer without every source is shown, then completed.
   let reads = 0, details = 0;
   answers = { ...normal, '/api/v1/live/europe': query => ({ body: (reads++ ? europe : partialMap)(query.get('zone')) }), '/api/v1/live/se': () => ({ body: details++ ? sweden : partial }) };

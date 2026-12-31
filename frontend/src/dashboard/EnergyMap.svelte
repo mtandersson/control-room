@@ -19,8 +19,10 @@
   import type { MapSnapshot, Border } from './model';
   import { selectLabels } from './marker-layout';
   import type { LabelCandidate } from './marker-layout';
-  import { labelCrossesFlow, majorPlaces, roadLabels, MIN_PLACE_ZOOM } from './place-labels';
+  import { labelCrossesFlow, majorPlaces, roadLabels, MIN_PLACE_ZOOM, DETAIL_ZOOM, townLabels } from './place-labels';
   import type { ScreenSegment, PlaceLabel } from './place-labels';
+  import { loadDetail } from './map-detail';
+  import type { MapDetail } from './map-detail';
   import { attachLocalBasemap, attachOnlineBasemap, colourBasemap, contextCapability, removeBasemap, CONTEXT_SOURCE } from './basemap';
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
@@ -59,6 +61,20 @@
     void selectContext(next);
   }
   let markers: Marker[] = [];
+  let detail = $state.raw<MapDetail|null>(null);
+  // A basemap has water and places of its own.
+  const hasContext=()=>contextStatus==='context'||contextStatus==='online';
+  function lookCloser(currentMap:GLMap) {
+    if(detail||currentMap.getZoom()<DETAIL_ZOOM+Math.log2(display))return;
+    loadDetail().then(found=>{
+      if(map!==currentMap||detail||unavailable)return;
+      detail=found;
+      (currentMap.getSource('zones') as GeoJSONSource).setData(found.zones);
+      currentMap.addSource('lakes',{type:'geojson',data:found.lakes});
+      currentMap.addLayer({id:'lakes',type:'fill',source:'lakes',minzoom:DETAIL_ZOOM,paint:{'fill-color':theme.sea}},'zones-outline');
+    }).catch(error=>console.warn('Map detail unavailable',error));
+  }
+  $effect(()=>{const hidden=hasContext();if(detail&&map?.getLayer('lakes'))map.setLayoutProperty('lakes','visibility',hidden?'none':'visible');});
   let contextMarkers: Marker[] = [];
   let contextKey = '';
   let contextMeasure:CanvasRenderingContext2D|null|undefined;
@@ -159,14 +175,16 @@
   }
   function renderContextLabels(currentMap:GLMap) {
     const zoom=currentMap.getZoom(), view=lastView;
-    if((contextStatus!=='context'&&contextStatus!=='online')||unavailable||!view||zoom<MIN_PLACE_ZOOM||!currentMap.getSource(CONTEXT_SOURCE)) {
+    const context=hasContext();
+    if(unavailable||!view||(context?zoom<MIN_PLACE_ZOOM||!currentMap.getSource(CONTEXT_SOURCE):!detail||zoom<DETAIL_ZOOM+Math.log2(display))) {
       discardContextMarkers();return;
     }
     // Query only already-loaded local vector tiles after the camera settles.
     // An archive without places is still a valid context map.
-    if(currentMap.isMoving()||!currentMap.isSourceLoaded(CONTEXT_SOURCE))return;
+    if(currentMap.isMoving()||context&&!currentMap.isSourceLoaded(CONTEXT_SOURCE))return;
     let places:PlaceLabel[];
-    try {
+    if(!context)places=townLabels(detail!.places,zoom-Math.log2(display));
+    else try {
       const online=contextStatus==='online';
       places=majorPlaces(currentMap.querySourceFeatures(CONTEXT_SOURCE,{sourceLayer:online?'place':'places'}),zoom,online?'openmaptiles':'protomaps');
       if(zoom>=12)places.push(...roadLabels(currentMap.querySourceFeatures(CONTEXT_SOURCE,{sourceLayer:online?'transportation_name':'roads'}),zoom));
@@ -331,6 +349,7 @@
   }
   function applyTheme(currentMap:GLMap) {
     currentMap.setPaintProperty('sea','background-color',theme.sea);
+    if(currentMap.getLayer('lakes'))currentMap.setPaintProperty('lakes','fill-color',theme.sea);
     currentMap.setPaintProperty('zones-fill','fill-color',['coalesce',['feature-state','color'],theme.noPrice]);
     currentMap.setPaintProperty('zones-outline','line-color',['case',['boolean',['feature-state','selected'],false],theme.selected,theme.edge]);
     currentMap.setPaintProperty('zones-outline','line-width',['case',['boolean',['feature-state','selected'],false],2.8,theme.dark?1.3:0.8]);
@@ -372,7 +391,7 @@
     window.addEventListener('storage',onPreference);
     try {
       // Arrow heads and labels must not fade in again each time the hour changes.
-      map = new maplibregl.Map({ container, style, fadeDuration: 0, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 8,
+      map = new maplibregl.Map({ container, style, fadeDuration: 0, center: [15, 58.2], zoom: 4, minZoom: 2, maxZoom: 9,
         // Wide enough to fit all of Europe in a full window.
         maxBounds: [[-75, 20], [95, 80]], dragRotate: false, pitchWithRotate: false, touchPitch: false, maxPitch: 0, attributionControl: { compact: true } });
       map.touchZoomRotate.disableRotation();
@@ -393,7 +412,7 @@
       // Each settled camera change reprojects the constant-screen-size glyphs.
       // Do not repeatedly rebuild DOM markers or recalculate polygon anchors
       // during MapLibre's own pan/zoom animation.
-      map.on('moveend',()=>{if(map)zoomedOut=map.getZoom()<allFlowsZoom();if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.activeSeries);});
+      map.on('moveend',()=>{if(map)lookCloser(map);if(map)zoomedOut=map.getZoom()<allFlowsZoom();if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.activeSeries);});
       map.on('idle',()=>{if(map)renderContextLabels(map);});
       map.on('click', event => {
         if(!map||!loaded)return;
