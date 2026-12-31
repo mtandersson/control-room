@@ -615,12 +615,33 @@ try {
   await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
   assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
+  assert.match(await text('.zone-panel .frequency-unavailable'), /Grid frequency not stored for this hour/);
+  const extraHistory = '.history-details .more-history';
+  const extraConnections = '[aria-label="Historical physical connections"]';
+  const noExtras = () => evaluate(`(()=>{const d=document.querySelector(${JSON.stringify(extraHistory)});return d && !d.open && !d.querySelector('section') && document.querySelectorAll('.zone-panel .connections').length===1 && document.querySelector('[aria-label="Historical energy balance"]')!==null && document.querySelector('[aria-label="Historical production by type"]')!==null})()`);
+  assert.ok(await noExtras(), 'historical default has one connection table, the balance and production; no duplicate detail or hidden chart mount');
+  const beforeDisclosure = historyCalls.length;
+  // The native disclosure is available to keyboard users and does not read
+  // the backend a second time. Specific sources and scope remain on demand.
+  const toggleExtraByKeyboard = async () => {
+    await evaluate(`document.querySelector(${JSON.stringify(extraHistory+' > summary')}).focus()`);
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  };
+  await toggleExtraByKeyboard();
+  await until(`document.querySelector(${JSON.stringify(extraHistory)})?.open && document.querySelector(${JSON.stringify(extraConnections)})!==null`);
+  assert.equal(historyCalls.length,beforeDisclosure);
+  assert.equal(await evaluate(`document.activeElement===document.querySelector(${JSON.stringify(extraHistory+' > summary')})`),true);
+  assert.match(await text(extraConnections), /From FI.*20 MW.*Invented stored source.*terms.*To SE3.*30 MW/s);
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(extraConnections)}+' a[href="https://example.invalid/terms"]')!==null`));
+  assert.match(await text(extraConnections), /Capacity shares at an instant are not substituted/);
   assert.match(await text('.history-details'), /Grid frequency \/ stations.*No stored historical frequency/s);
   const balanceCredit = '[aria-label="Comparable-hour sources"]';
   const plottedCredit = '[aria-label="Plotted sources"]';
   const completedCredit = '[aria-label="Completed-hour balance sources"]';
   assert.match(await text(balanceCredit), /Invented earlier NED contribution/);
   assert.match(await text(plottedCredit), /Invented earlier NED contribution/);
+  await until(`document.querySelector('[aria-label="Historical hourly chart"] .chart svg')!==null`);
   assert.doesNotMatch(await text(completedCredit), /Invented earlier NED contribution/);
   for(const scope of [balanceCredit,plottedCredit]) {
     assert.ok(await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(scope)}); const logo=root.querySelector('img[alt="Nationaal Energie Dashboard"]'); return !!logo && logo.complete && logo.naturalWidth>0 && (logo.src.startsWith(location.origin)||logo.src.startsWith('data:')) && root.querySelector('a[href="https://ned.nl/terms"]')!==null})()`));
@@ -641,12 +662,17 @@ try {
   await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
   assert.match(await text('.history-details'), /Solar.*0 MW.*Wind.*No stored wind interval/s);
   assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
+  assert.match(await text(extraConnections), /With FI.*—.*No measured flow.*With SE3 · no net flow.*0 MW/s);
   assert.match(await text('.history-details'), /Incomplete flow readings.*Not accounted for.*Unavailable/s);
   assert.match(await text('.history-details'), /Not enough comparable hours for a daily estimate/);
   await exchangeVisual(historicExchange,'missing',/^—\s*MW$/,'Incomplete flow readings');
   await earlier();
   await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
   assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('120 MW')`));
+  assert.match(await text(extraConnections), /Invented stored-history error/);
+  await toggleExtraByKeyboard();
+  await until(`document.querySelector(${JSON.stringify(extraHistory)})?.open===false && document.querySelector(${JSON.stringify(extraConnections)})===null`);
+  assert.ok(await noExtras());
 
   // Return to a cached frame, and then choose another zone at the same instant.
   await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
@@ -663,6 +689,15 @@ try {
   await until(`document.querySelector('main.live')?.dataset.theme==='light'`);
   await until(`document.querySelector('.zone-panel').getBoundingClientRect().width<390`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
+  assert.ok(await noExtras());
+  const beforeMobileDisclosure=historyCalls.length;
+  await click(extraHistory+' > summary','More historical details');
+  await until(`document.querySelector(${JSON.stringify(extraConnections)})!==null`);
+  assert.equal(historyCalls.length,beforeMobileDisclosure);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
+  await click(extraHistory+' > summary','More historical details');
+  await until(`document.querySelector(${JSON.stringify(extraConnections)})===null`);
+  assert.ok(await noExtras());
   assert.match(await text('.history-details'), /24\/24 comparable hours/);
   await exchangeVisual(historicExchange,'export',/^\+10\s*MW$/,'Net exporter');
   // Exercise an exact fractional import and a real measured zero at phone
@@ -693,6 +728,15 @@ try {
   await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await click('.time-bar button','Now');
   await until(`document.querySelector('.history-details')===null && document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
+  assert.equal(await evaluate(`document.querySelectorAll('.zone-panel .connections').length`),1);
+  assert.equal(await evaluate(`document.querySelector('.zone-panel .frequency-unavailable')===null`),true);
+  // Re-entering history mounts a new compact drawer, even if the previous one
+  // opened the advanced disclosure. Live UI is not modified.
+  await earlier();
+  await until(`document.querySelector('.history-details .exchange')!==null`);
+  assert.ok(await noExtras());
+  await click('.time-bar button','Now');
+  await until(`document.querySelector('.history-details')===null`);
   answers={...normal};
 
   // Failures are stated and nothing is made up.
