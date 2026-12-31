@@ -3,6 +3,12 @@
 !Dockerfile
 !Cargo.toml
 !Cargo.lock
+!.cargo/
+.cargo/**
+!.cargo/config.toml
+!.sqlx/
+.sqlx/**
+!.sqlx/query-*.json
 !LICENSE
 !third-party/
 !third-party/**

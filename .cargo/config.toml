@@ -1,0 +1,4 @@
+[env]
+# Build against checked-in query metadata, not a local DATABASE_URL/.env.
+# The SQLx preparation command explicitly sets false for its scratch database.
+SQLX_OFFLINE = "true"

@@ -23,6 +23,8 @@ RUN notices=dist/third-party-licenses.txt \
 FROM rust:1.100-bookworm AS backend
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
+COPY .cargo/config.toml .cargo/config.toml
+COPY .sqlx/query-*.json .sqlx/
 COPY src/ src/
 COPY frontend/src/dashboard/zone-catalog.json frontend/src/dashboard/zone-catalog.json
 COPY --from=frontend /app/frontend/dist frontend/dist/

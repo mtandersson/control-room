@@ -446,12 +446,12 @@ impl Store {
         if self.only_read {
             return self.remember_failed(job, now);
         }
-        let result = sqlx::query(
+        let result = sqlx::query!(
             "INSERT INTO fetches(job,attempted_s,failed) VALUES(?,?,1)
              ON CONFLICT(job) DO UPDATE SET attempted_s=excluded.attempted_s, failed=1",
+            job,
+            now.timestamp(),
         )
-        .bind(job)
-        .bind(now.timestamp())
         .execute(&self.writer)
         .await;
         self.noted(job, now, result.map(|_| ()));
@@ -553,17 +553,17 @@ impl Store {
             }
             (earlier, new) => new.or(earlier),
         };
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO fetches(job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s)
              VALUES(?1,?2,?2,?3,?4,?5) ON CONFLICT(job) DO UPDATE SET
              attempted_s=excluded.attempted_s, succeeded_s=excluded.succeeded_s, failed=excluded.failed,
              covered_from_s=excluded.covered_from_s, covered_to_s=excluded.covered_to_s",
+            answer.job,
+            now.timestamp(),
+            partial,
+            covered.map(|c| c.0.timestamp()),
+            covered.map(|c| c.1.timestamp()),
         )
-        .bind(answer.job)
-        .bind(now.timestamp())
-        .bind(partial)
-        .bind(covered.map(|c| c.0.timestamp()))
-        .bind(covered.map(|c| c.1.timestamp()))
         .execute(&mut *tx)
         .await?;
         tx.commit().await
@@ -586,23 +586,23 @@ impl Store {
     /// Persisted historical chunk attempts are the resume cursor. Read them
     /// together instead of visiting thousands of finished jobs on restart.
     pub(crate) async fn backfill_states(&self) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
-        type Row = (String, i64, Option<i64>, bool, Option<i64>, Option<i64>);
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s
-             FROM fetches WHERE job GLOB 'backfill/*'",
+        let rows = sqlx::query!(
+            r#"SELECT job,attempted_s,succeeded_s,failed AS "failed: bool",covered_from_s,covered_to_s
+             FROM fetches WHERE job GLOB 'backfill/*'"#,
         )
         .fetch_all(&self.readers)
         .await?;
         let mut states = BTreeMap::new();
-        for (job, attempted, succeeded, failed, from, to) in rows {
+        for row in rows {
             states.insert(
-                job,
+                row.job,
                 Fetched {
-                    attempted: time(attempted)?,
-                    succeeded: succeeded.map(time).transpose()?,
-                    failed,
-                    covered: from
-                        .zip(to)
+                    attempted: time(row.attempted_s)?,
+                    succeeded: row.succeeded_s.map(time).transpose()?,
+                    failed: row.failed,
+                    covered: row
+                        .covered_from_s
+                        .zip(row.covered_to_s)
                         .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
                         .transpose()?,
                 },
@@ -679,27 +679,27 @@ async fn named(
     area: &Area,
 ) -> Result<Vec<(i64, Series)>, sqlx::Error> {
     let (kind, name, to_area) = area.columns();
-    let rows = sqlx::query_as::<_, (i64, String, String, String)>(
+    let rows = sqlx::query!(
         "SELECT id,variant,source,unit FROM series
          WHERE measure=? AND area_kind=? AND area=? AND to_area=? ORDER BY variant,source,unit",
+        measure.name(),
+        kind,
+        name,
+        to_area,
     )
-    .bind(measure.name())
-    .bind(kind)
-    .bind(name)
-    .bind(to_area)
     .fetch_all(connection)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, variant, source, unit)| {
+        .map(|row| {
             let values = Vec::new();
             let series = Series {
-                variant,
-                source,
-                unit,
+                variant: row.variant,
+                source: row.source,
+                unit: row.unit,
                 values,
             };
-            (id, series)
+            (row.id, series)
         })
         .collect())
 }
@@ -836,26 +836,35 @@ async fn back_up(
 
 async fn series_id(connection: &mut SqliteConnection, key: &Key) -> Result<i64, sqlx::Error> {
     let (kind, area, to) = key.area.columns();
-    let find = "SELECT id FROM series WHERE measure=? AND area_kind=? AND area=? AND to_area=?
-        AND variant=? AND source=? AND unit=?";
-    let add = "INSERT INTO series(measure,area_kind,area,to_area,variant,source,unit)
-        VALUES(?,?,?,?,?,?,?) RETURNING id";
-    for sql in [find, add] {
-        let id = sqlx::query_scalar(sql)
-            .bind(key.measure.name())
-            .bind(kind)
-            .bind(area)
-            .bind(to)
-            .bind(&key.variant)
-            .bind(key.source)
-            .bind(key.unit)
-            .fetch_optional(&mut *connection)
-            .await?;
-        if let Some(id) = id {
-            return Ok(id);
-        }
+    if let Some(id) = sqlx::query_scalar!(
+        "SELECT id FROM series WHERE measure=? AND area_kind=? AND area=? AND to_area=?
+        AND variant=? AND source=? AND unit=?",
+        key.measure.name(),
+        kind,
+        area,
+        to,
+        key.variant,
+        key.source,
+        key.unit,
+    )
+    .fetch_optional(&mut *connection)
+    .await?
+    {
+        return Ok(id);
     }
-    Err(sqlx::Error::RowNotFound)
+    sqlx::query_scalar!(
+        "INSERT INTO series(measure,area_kind,area,to_area,variant,source,unit)
+        VALUES(?,?,?,?,?,?,?) RETURNING id",
+        key.measure.name(),
+        kind,
+        area,
+        to,
+        key.variant,
+        key.source,
+        key.unit,
+    )
+    .fetch_one(connection)
+    .await
 }
 
 /// They never overlap, so of those that begin before the range only the nearest
@@ -923,24 +932,26 @@ async fn write(
             .next_back()
             .is_some_and(|(_, v)| v.end > old.start);
         if replaced || complete.is_some_and(|(from, to)| from <= old.start && old.end <= to) {
-            sqlx::query("DELETE FROM observations WHERE series_id=? AND start_s=?")
-                .bind(series)
-                .bind(old.start.timestamp())
-                .execute(&mut *connection)
-                .await?;
+            sqlx::query!(
+                "DELETE FROM observations WHERE series_id=? AND start_s=?",
+                series,
+                old.start.timestamp(),
+            )
+            .execute(&mut *connection)
+            .await?;
         }
     }
     for value in new.into_values() {
-        sqlx::query(
+        sqlx::query!(
             "INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s)
              VALUES(?,?,?,?,?,?)",
+            series,
+            value.start.timestamp(),
+            value.end.timestamp(),
+            value.value,
+            value.estimated,
+            now.timestamp(),
         )
-        .bind(series)
-        .bind(value.start.timestamp())
-        .bind(value.end.timestamp())
-        .bind(value.value)
-        .bind(value.estimated)
-        .bind(now.timestamp())
         .execute(&mut *connection)
         .await?;
     }
@@ -951,20 +962,20 @@ async fn fetched(
     connection: &mut SqliteConnection,
     job: &str,
 ) -> Result<Option<Fetched>, sqlx::Error> {
-    type Columns = (i64, Option<i64>, bool, Option<i64>, Option<i64>);
-    let row: Option<Columns> = sqlx::query_as(
-        "SELECT attempted_s,succeeded_s,failed,covered_from_s,covered_to_s FROM fetches WHERE job=?",
+    let row = sqlx::query!(
+        r#"SELECT attempted_s,succeeded_s,failed AS "failed: bool",covered_from_s,covered_to_s FROM fetches WHERE job=?"#,
+        job,
     )
-    .bind(job)
     .fetch_optional(connection)
     .await?;
-    row.map(|(attempted, succeeded, failed, from, to)| {
+    row.map(|row| {
         Ok(Fetched {
-            attempted: time(attempted)?,
-            succeeded: succeeded.map(time).transpose()?,
-            failed,
-            covered: from
-                .zip(to)
+            attempted: time(row.attempted_s)?,
+            succeeded: row.succeeded_s.map(time).transpose()?,
+            failed: row.failed,
+            covered: row
+                .covered_from_s
+                .zip(row.covered_to_s)
                 .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
                 .transpose()?,
         })
@@ -1249,6 +1260,76 @@ mod tests {
         store.save_failure("test", at(-50)).await;
         let failed = store.fetched("test").await.unwrap().unwrap();
         assert_eq!((failed.succeeded, failed.failed), (Some(at(300)), true));
+    }
+
+    #[tokio::test]
+    async fn checked_fetch_state_columns_preserve_nulls_and_failure_flags() {
+        let (_dir, store) = fresh().await;
+        store.save_failure("backfill/failed", at(0)).await;
+        store
+            .save(
+                Answer {
+                    covers: Some((at(0), at(60))),
+                    ..Answer::new(
+                        "backfill/covered",
+                        vec![(key("svk", ""), vec![value(0, 60, 0.0)])],
+                    )
+                },
+                at(1),
+            )
+            .await;
+        store
+            .save(Answer::new("backfill/empty", Vec::new()), at(2))
+            .await;
+        store.save_failure("other", at(3)).await;
+        let states = store.backfill_states().await.unwrap();
+        assert_eq!(states.len(), 3);
+        assert_eq!(
+            states["backfill/failed"],
+            Fetched {
+                attempted: at(0),
+                succeeded: None,
+                failed: true,
+                covered: None
+            }
+        );
+        assert_eq!(
+            states["backfill/covered"],
+            Fetched {
+                attempted: at(1),
+                succeeded: Some(at(1)),
+                failed: false,
+                covered: Some((at(0), at(60)))
+            }
+        );
+        assert_eq!(
+            states["backfill/empty"],
+            Fetched {
+                attempted: at(2),
+                succeeded: Some(at(2)),
+                failed: false,
+                covered: None
+            }
+        );
+        for (job, state) in states {
+            assert_eq!(store.fetched(&job).await.unwrap(), Some(state));
+        }
+    }
+
+    #[test]
+    fn scratch_schema_uses_every_registered_migration_in_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrations");
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+            .collect();
+        files.sort();
+        let sql: Vec<_> = files
+            .iter()
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect();
+        assert_eq!(sql, MIGRATIONS, "keep all numbered SQL files registered");
     }
 
     /// A range must be found by its key, not by going through the whole series.
