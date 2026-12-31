@@ -32,6 +32,20 @@ fn permitted(source: &str, operation: Operation) -> Option<Credit> {
         .ok()
 }
 
+/// The same persisted attempt key is used by interactive and unattended reads.
+/// A successful read, even an empty one, is not a claim of continuous coverage.
+pub(super) fn job(area: &str, source: &str) -> String {
+    format!("frequency/{area}/{source}")
+}
+
+/// The unattended collector must have permission to ingest, retain and serve
+/// this source, including after an in-flight read completes.
+pub(super) fn can_collect(source: &str) -> bool {
+    [Operation::Ingest, Operation::Retain, Operation::ReadApi]
+        .into_iter()
+        .all(|operation| permitted(source, operation).is_some())
+}
+
 /// Retain only the source already selected for this synchronous area, only
 /// where our reviewed permission allows retention.
 pub(super) async fn save(
@@ -40,21 +54,24 @@ pub(super) async fn save(
     source: &str,
     samples: &[Value],
     now: DateTime<Utc>,
-) {
+) -> bool {
     if !AREAS
         .iter()
         .any(|&(id, _, provider)| area == id && source == provider)
-        || permitted(source, Operation::Retain).is_none()
+        || store.is_read_only()
+        || !can_collect(source)
     {
-        return;
+        return false;
     }
     if store
-        .save_frequency(area, source, samples, now)
+        .save_frequency(area, source, &job(area, source), samples, now)
         .await
         .is_err()
     {
         eprintln!("Cannot retain frequency measurements.");
+        return false;
     }
+    true
 }
 
 /// One actual frequency measurement, not an interpolation or hourly mean.

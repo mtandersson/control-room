@@ -1,4 +1,4 @@
-//! Low-priority collection of recent generation and load. A single worker
+//! Low-priority collection of recent generation, load and frequency. A single worker
 //! prioritises initial map collection and yields to selected-zone refreshes.
 use super::catalog::CATALOG;
 use super::collect::Collector;
@@ -60,6 +60,7 @@ async fn run_power(
     let tasks = tasks();
     let collect = async {
         let mut cursor = 0;
+        let mut frequency_cursor = 0;
         let mut turn = 0u8;
         loop {
             tokio::time::sleep(pause).await;
@@ -84,6 +85,39 @@ async fn run_power(
             }
             if !recent {
                 continue;
+            }
+            // Two opportunities per five turns, each for at most one due
+            // synchronous area. Idle opportunities return to power immediately.
+            // Historical turns keep their existing reservation above.
+            if matches!(turn, 2 | 4) {
+                let mut used = false;
+                for _ in super::frequency_history::AREAS {
+                    let index = frequency_cursor;
+                    frequency_cursor =
+                        (frequency_cursor + 1) % super::frequency_history::AREAS.len();
+                    match reader
+                        .background_frequency(index, collector.keyed, &deferred)
+                        .await
+                    {
+                        Ok(true) => {
+                            used = true;
+                            break;
+                        }
+                        Ok(false) if !deferred.load(std::sync::atomic::Ordering::Relaxed) => {}
+                        Ok(false) => {
+                            used = true;
+                            break;
+                        }
+                        Err(error) => {
+                            eprintln!("Background frequency: cannot read local state: {error}");
+                            used = true;
+                            break;
+                        }
+                    }
+                }
+                if used {
+                    continue;
+                }
             }
             // Skip at most one complete cycle of not-due, ungranted, or
             // busy origins; every origin gets a turn before the first repeats.
@@ -179,6 +213,143 @@ mod tests {
             map.ready_for_background().await,
             "map retries and background share the same bounded pace"
         );
+    }
+
+    #[tokio::test]
+    async fn actual_worker_collects_all_four_frequencies_without_visitors() {
+        use super::super::{frequency_history, grid, net, series};
+        use crate::store::Store;
+        let store = Store::in_memory().await.unwrap();
+        let mut map = Collector::new(
+            net::no_fetch(),
+            Default::default(),
+            series::Keys::default(),
+            true,
+            Arc::new(grid::Pace::new(true)),
+            store.clone(),
+        );
+        map.specs.clear();
+        let measured = chrono::Utc::now() - chrono::Duration::seconds(70);
+        let fetch: net::Fetch = Arc::new(move |url| {
+            let entity = url.path().split('/').nth(4).unwrap_or_default();
+            let provider = url
+                .query_pairs()
+                .find(|(k, _)| k == "provider")
+                .map(|(_, v)| v.into_owned());
+            let data = provider.filter(|_| entity.starts_with("sync:")).map(|provider| serde_json::json!({
+                "entity": entity, "name": "frequency.measurement.synchronous_area_frequency",
+                "provider": provider, "unit": "Hz", "resolution": "PT1S",
+                "points": [{"valid_time": measured, "value": 50.03},
+                           {"valid_time": measured + chrono::Duration::seconds(1), "value": null}]
+            }));
+            Box::pin(async move { data.map(|v| serde_json::to_vec(&v).unwrap()) })
+        });
+        let reader = Power::new(fetch, net::no_post(), store.clone(), false);
+        let (close, closing) = watch::channel(false);
+        let worker = tokio::spawn(run_power(
+            Arc::new(map),
+            reader,
+            Arc::default(),
+            closing,
+            Duration::from_millis(1),
+            true,
+            None,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut count = 0;
+                for (id, _, rights) in frequency_history::AREAS {
+                    if store.frequency_at(id, rights, measured).await.unwrap()
+                        == Some((measured, 50.03))
+                    {
+                        count += 1;
+                    }
+                }
+                if count == 4 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("all four areas should be collected with no requests to the router");
+        close.send_replace(true);
+        worker.await.unwrap();
+        for (id, _, rights) in frequency_history::AREAS {
+            let attempt = store
+                .fetched(&frequency_history::job(id, rights))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!attempt.failed && attempt.covered.is_none());
+            assert!(
+                store
+                    .frequency_at(id, rights, measured + chrono::Duration::seconds(61))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_unattended_frequency_without_attempt() {
+        use super::super::{frequency_history, grid, net, series};
+        use crate::store::Store;
+        let store = Store::in_memory().await.unwrap();
+        let pace = Arc::new(grid::Pace::of(Duration::from_millis(1), 8));
+        let mut map = Collector::new(
+            net::no_fetch(),
+            Default::default(),
+            series::Keys::default(),
+            true,
+            pace.clone(),
+            store.clone(),
+        );
+        map.specs.clear();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let signal = started.clone();
+        let fetch: net::Fetch = Arc::new(move |url| {
+            let signal = signal.clone();
+            Box::pin(async move {
+                if url.path().contains("/sync:") {
+                    signal.notify_one();
+                    std::future::pending().await
+                } else {
+                    None
+                }
+            })
+        });
+        let (live_fetch, live_post) = grid::paced(fetch.clone(), net::no_post(), pace.clone());
+        let live = Power::new(live_fetch, live_post, store.clone(), true);
+        let deferred = Arc::new(AtomicBool::new(false));
+        let (background_fetch, background_post) =
+            grid::background(fetch, net::no_post(), pace, deferred.clone());
+        let reader = live.background_reader(background_fetch, background_post, true);
+        let (close, closing) = watch::channel(false);
+        let worker = tokio::spawn(run_power(
+            Arc::new(map),
+            reader,
+            deferred,
+            closing,
+            Duration::from_millis(1),
+            true,
+            None,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        close.send_replace(true);
+        worker.await.unwrap();
+        for (area, _, source) in frequency_history::AREAS {
+            assert!(
+                store
+                    .fetched(&frequency_history::job(area, source))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[tokio::test]

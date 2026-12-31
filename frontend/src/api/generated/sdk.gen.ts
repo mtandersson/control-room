@@ -98,8 +98,8 @@ export const getEurope = <ThrowOnError extends boolean = false>(options?: Option
 /**
  * Get the grid frequency
  *
- * The last 45 minutes in four synchronous areas. Asking is what makes the
- * server read the sources, at most once a minute.
+ * The last 45 minutes in four synchronous areas. Rolling unattended reads
+ * share the cache with on-demand refreshes (at most once a minute).
  */
 export const getFrequency = <ThrowOnError extends boolean = false>(options?: Options<GetFrequencyData, ThrowOnError>): RequestResult<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError> => (options?.client ?? client).get<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError>({ url: '/api/v1/live/frequency', ...options });
 

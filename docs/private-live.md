@@ -63,9 +63,9 @@ map instant uses the newest permitted stored actual measurement from its
 synchronous area at or before that instant, no more than one minute old.
 The header remains Nordic; the zone drawer uses its own area. It is not a
 completed-hour average, and never substituted from another time/area. The
-existing live frequency reads start retaining one sample per minute; earlier
-history and intervals without reads remain missing. The live usual baseline
-and statistics for other reporting periods are not substituted.
+continuous rolling frequency collection and live reads retain one actual sample
+per minute, independent of visitors. Older unavailable history and missing
+measurements remain gaps. The live usual baseline and statistics for other reporting periods are not substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
 flow history first. It shows the 24 hours ending at the displayed map time
@@ -372,8 +372,8 @@ the open tier. Rebase's [published limits](https://github.com/rebase-energy/reba
 remain an upper bound; the worker uses the same conservative accounting as
 the map and at most two series per open-access batch. Direct Elexon reads use
 the existing provider-specific endpoints one at a time, never in parallel.
-Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause unattended collection; a zone
-someone opens still schedules its due refresh independently of the response.
+Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause unattended recent power and
+frequency collection; a zone someone opens still schedules its due refresh independently of the response.
 `CONTROL_ROOM_OFFLINE=1` prevents all source contact, including selected zones.
 
 ### Incremental retained history
@@ -493,9 +493,30 @@ in those years is not adjusted for.
   ENTSO-E. The Dutch types that ENTSO-E lacks much of are left out.
 
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
-seconds, for each synchronous area. It is read at most once a minute, only when
-asked for. The newest actual sample per UTC minute is also retained in the
-local database for historical map instants; no extra provider calls are made.
+seconds, for each synchronous area. An interactive refresh can read at most once
+per minute per area. The unattended worker independently reads a rolling 45-minute
+window for each of the same four approved sources, at most once per five minutes
+with a Grid key or ten without. It uses two opportunities per five existing worker
+turns, one due area at a time; spare turns return to power collection and history
+keeps its existing reservation. The shared per-area lock and cache coalesce live
+and scheduled reads. The same conservative shared Grid request budget applies;
+foreground interest cancels unattended requests without recording a failure.
+Failures retry no sooner than twenty minutes unattended; interactive retry remains
+one minute. Persisted attempt state preserves this pacing after restart. An empty
+answer or missing slot is not evidence of a complete window. The newest actual
+sample per UTC minute is retained in the local database for historical map instants.
+A rolling overlap fills only real measurements returned by the permitted endpoint;
+there is no separate older-archive backfill because the sources' archive availability,
+measurement timestamps and fetch limits have not all been verified. In particular,
+the Rebase [API](https://github.com/rebase-energy/rebase-grid-api) documents a live
+frequency view and generic time-range reads, not a guaranteed frequency archive.
+Fingrid [dataset 177](https://data.fingrid.fi/en/datasets/177) and NESO's
+[frequency archive](https://www.neso.energy/data-portal/system-frequency-data)
+are potential separate sources, not enabled by these existing grants. Archive
+coverage for British BMRS, MAVIR and the Irish dashboard through this adapter
+remains unverified. Local-owner grants still apply and are rechecked before and
+after fetch. Offline mode contacts nothing; in-memory mode retains samples
+only for that process. No retrospective or synthetic measurements are created.
 Sardinia, Iceland and Cyprus have no supported synchronous-area sample and
 are not assigned the frequency of a different grid. Sardinia’s mainland
 connections are DC, as described by [Terna](https://www.terna.it/en/projects/tyrrhenian-link).
