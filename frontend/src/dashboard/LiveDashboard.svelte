@@ -16,6 +16,8 @@
   import { liveZone } from './live-model';
   import { formatInstant } from './model';
   import { priceScale } from './price-scale';
+  import type { ScaleMode } from './price-scale';
+  import { flag, oneOf, recall, remember } from './remember';
   import { DARK, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
@@ -25,16 +27,26 @@
   let view = $state<View>(viewFrom());
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
-  let allFlows = $state(false);
+  let allFlows = $state(recall('flows.all', false, flag));
+  let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
   // On a phone the legend shows only the price scale until it is opened.
-  let legendOpen = $state(false);
-  let system = $state.raw(DARK), mode = $state<ThemeMode>(null);
+  let legendOpen = $state(recall('legend.open', false, flag));
+  let system = $state.raw(DARK), mode = $state<ThemeMode>(recall('theme', null, oneOf('light', 'dark', null)));
   let theme = $derived(themeFor(mode, system));
   let width = $state(1440);
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
   const data = new LiveData(() => view === 'map', () => panel || view === 'area');
-  let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme));
+  let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme, scaleMode));
+  // A link that names a zone wins over the saved one. Set before the views are
+  // built, so that none of them first sees the saved zone.
+  data.zone = new URLSearchParams(location.search).get('zone') || recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value));
+  // One each, so that an old tab does not put back its other choices.
+  $effect(() => remember('zone', data.zone));
+  $effect(() => remember('theme', mode));
+  $effect(() => remember('price.scale', scaleMode));
+  $effect(() => remember('flows.all', allFlows));
+  $effect(() => remember('legend.open', legendOpen));
   function address(next: View, open: boolean) {
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
@@ -87,7 +99,7 @@
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
-    if (initial) { data.zone = initial; panel = view === 'map'; }
+    if (initial) panel = view === 'map';
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } chosenLink = null; void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => system = next);
@@ -103,7 +115,7 @@
     <div class="wall-map">
       <EnergyMap bare {theme} {display} snapshot={data.shown} selected="" onSelect={() => {}} colorFor={scale.color}/>
     </div>
-    <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} onExit={closeWall}/></div>
+    <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} bind:scaleMode onExit={closeWall}/></div>
   {:else}
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
@@ -112,7 +124,7 @@
   </header>
   {#if data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
-    <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen
+    <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onShow={show}/>
   {:else if view === 'area'}
     <AreaView {data} {scale} {theme} onSelect={selectZone}/>

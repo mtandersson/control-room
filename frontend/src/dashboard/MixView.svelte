@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { flag, oneOf, recall, remember } from './remember';
   import MixChart from './MixChart.svelte';
   import { getJson } from './model';
   import { FUELS, GROUPS, combine, countriesOf, countryName, countryOf, hasZoneFigures, limits, overlap, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
@@ -7,14 +8,14 @@
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
   // A whole country is chosen here only. It gives way when the page's zone changes.
-  let whole = $state<{ code: string; beside: string }|null>(null);
+  let whole = $state<{ code: string; beside: string }|null>(recall('mix.country', null, value => typeof (value as { code?: unknown }|null)?.code === 'string'));
   $effect(() => { if (whole && whole.beside !== zone) whole = null; });
   let country = $derived(whole?.beside === zone ? whole.code : hasZoneFigures(zone) ? null : countryOf(zone));
   let countries = $derived(countriesOf(anchors.map(a => a.id)));
   let zones = $derived(anchors.filter(a => hasZoneFigures(a.id)).sort((a, b) => a.id.replace('_', '').localeCompare(b.id.replace('_', ''))));
   let base = $derived(country === null ? `zone:${zone}` : `country:${country}`);
   // Further areas, summed with the first.
-  let extras = $state<string[]>([]);
+  let extras = $state<string[]>(recall('mix.extras', [], value => Array.isArray(value) && value.every(v => typeof v === 'string' && /^(zone|country):\w+$/.test(v))));
   let adder = $state<HTMLSelectElement>();
   $effect(() => { if (extras.some(e => overlap(e, base))) extras = extras.filter(e => !overlap(e, base)); });
   let areas = $derived([base, ...extras]);
@@ -39,16 +40,24 @@
     if (kind === 'zone') return `${id} zone`;
     return `${id === countryOf(zone) ? zone : countries.find(c => c.code === id)?.zone ?? id} country`;
   }).join());
-  let by = $state<'year'|'month'>('year');
-  let asShare = $state(true);
+  let by = $state<'year'|'month'>(recall('mix.by', 'year', oneOf('year', 'month')));
+  let asShare = $state(recall('mix.share', true, flag));
+  $effect(() => {
+    remember('mix.country', whole); remember('mix.extras', extras);
+    remember('mix.by', by); remember('mix.share', asShare);
+  });
   let year = $state<string|null>(null);
   let mixes = $state.raw<Mix[]|null>(null);
   let error = $state('');
   let attempt = $state(0);
+  // A remembered country is asked for through one of its zones, known with the
+  // anchors. Derived, so that their arrival does not restart other requests.
+  let waiting = $derived(!anchors.length && areas.some(a => a.startsWith('country:') && a.slice(8) !== countryOf(zone)));
   $effect(() => {
     const request = new AbortController();
     void attempt;
     mixes = null; error = ''; year = null;
+    if (waiting) return;
     // One at a time, as the server reads them, so that none waits out its time in a queue.
     const read = async (areas: string[]) => {
       const results: Mix[] = [];

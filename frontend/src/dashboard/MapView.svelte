@@ -1,16 +1,17 @@
 <script lang="ts">
   import EnergyMap from './EnergyMap.svelte';
   import ZonePanel from './ZonePanel.svelte';
-  import type { PriceScale } from './price-scale';
+  import ScaleChoice from './ScaleChoice.svelte';
+  import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
   import { capacityName } from './europe-model';
   import { direction, formatInstant } from './model';
   import { rounded } from './live-text';
   import { KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
-  let { data, scale, theme, display, width, height, panel, chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), onSelectZone, onSelectLink, onClosePanel, onShow }: {
+  let { data, scale, theme, display, width, height, panel, chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onShow }: {
     data: LiveData; scale: PriceScale; theme: Theme; display: number; width: number; height: number; panel: boolean;
-    chosenLink: string|null; allFlows: boolean; legendOpen: boolean;
+    chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
     onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onShow: (view: 'area'|'sources') => void;
   } = $props();
   let link = $derived(data.read.borders.find(b => b.id === chosenLink) ?? null);
@@ -37,6 +38,7 @@
           <strong>{data.when === null || data.drawnAt === data.now ? 'Price now' : `Price ${formatInstant(new Date(data.drawnAt).toISOString())}`}, €/MWh</strong>
           <button type="button" class="plain-link more" aria-expanded={legendOpen} onclick={() => legendOpen = !legendOpen}>{legendOpen ? 'Less' : 'More'}</button>
           <div class="scale">{#each scale.bins as bin (bin.label)}<span><i style:background={bin.color}></i>{bin.label}</span>{/each}<span><i style:background={theme.noPrice}></i>no price</span></div>
+          <div class="scale-row"><ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/></div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
           {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
@@ -105,6 +107,7 @@
   .legend .scale { display: flex; flex-wrap: wrap; margin-top: 5px; }
   .legend .scale span { flex: 1; min-width: 52px; text-align: center; }
   .legend .scale i { display: block; height: 10px; margin-bottom: 3px; }
+  .legend .scale-row { margin-top: 8px; }
   .legend .keys { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin-top: 8px; }
   .legend .keys b { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 5px; }
   .legend .keys button { margin-left: auto; font-size: 11px; }
@@ -121,7 +124,7 @@
     .legend .more { display: block; }
     .legend .scale { flex-wrap: nowrap; }
     .legend .scale span { min-width: 0; font-size: 10px; }
-    .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
+    .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
     .map-stage :global(.map-reference) { display: none; }
     .with-panel .legend, .with-panel .flow-choice { display: none; }
   }
