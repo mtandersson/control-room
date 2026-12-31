@@ -39,8 +39,13 @@ pub(super) async fn power(
     reader: Power,
     deferred: Arc<AtomicBool>,
     closing: watch::Receiver<bool>,
+    recent: bool,
+    backfill: Option<super::backfill::Backfill>,
 ) {
-    run_power(collector, reader, deferred, closing, PAUSE).await;
+    run_power(
+        collector, reader, deferred, closing, PAUSE, recent, backfill,
+    )
+    .await;
 }
 
 async fn run_power(
@@ -49,13 +54,35 @@ async fn run_power(
     deferred: Arc<AtomicBool>,
     mut closing: watch::Receiver<bool>,
     pause: Duration,
+    recent: bool,
+    mut backfill: Option<super::backfill::Backfill>,
 ) {
     let tasks = tasks();
     let collect = async {
         let mut cursor = 0;
+        let mut turn = 0u8;
         loop {
             tokio::time::sleep(pause).await;
             if !collector.ready_for_background().await {
+                continue;
+            }
+            // Reserve one of five turns for historical work, below live
+            // collection but without starving it behind recurring recent jobs.
+            turn = (turn + 1) % 5;
+            if let Some(ref mut history) = backfill
+                && (!recent || turn == 0)
+            {
+                match history.step(&collector, &reader, &deferred).await {
+                    Ok(true) => continue,
+                    Ok(false) if !deferred.load(std::sync::atomic::Ordering::Relaxed) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        eprintln!("Background history: cannot read local state: {error}");
+                        continue;
+                    }
+                }
+            }
+            if !recent {
                 continue;
             }
             // Skip at most one complete cycle of not-due, ungranted, or
@@ -178,6 +205,8 @@ mod tests {
             Arc::default(),
             closing,
             Duration::from_millis(1),
+            true,
+            None,
         ));
         ready.notified().await;
         close.send_replace(true);

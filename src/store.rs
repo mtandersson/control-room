@@ -334,11 +334,23 @@ impl Store {
     /// Stores an answer read at `now`. Values that it repeats are not written
     /// again; one that has changed replaces every stored value it overlaps.
     pub async fn save(&self, answer: Answer<'_>, now: DateTime<Utc>) {
+        self.save_mode(answer, now, false).await;
+    }
+
+    /// Backfill never replaces an existing interval with a different value or
+    /// resolution, even if a foreground writer commits just before it does.
+    /// The successful/partial read marker and gap inserts share one transaction.
+    pub(crate) async fn fill_gaps(&self, mut answer: Answer<'_>, now: DateTime<Utc>) {
+        answer.complete = false;
+        self.save_mode(answer, now, true).await;
+    }
+
+    async fn save_mode(&self, answer: Answer<'_>, now: DateTime<Utc>, fill_only: bool) {
         let job = answer.job;
         if self.only_read {
             return self.remember_failed(job, now);
         }
-        self.noted(job, now, self.try_save(&answer, now).await);
+        self.noted(job, now, self.try_save(&answer, now, fill_only).await);
     }
 
     /// Notes that a source did not answer. What it gave earlier stays.
@@ -375,7 +387,12 @@ impl Store {
         }
     }
 
-    async fn try_save(&self, answer: &Answer<'_>, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+    async fn try_save(
+        &self,
+        answer: &Answer<'_>,
+        now: DateTime<Utc>,
+        fill_only: bool,
+    ) -> Result<(), sqlx::Error> {
         let mut tx = self.writer.begin_with("BEGIN IMMEDIATE").await?;
         let mut series = Vec::with_capacity(answer.series.len());
         for (key, values) in &answer.series {
@@ -395,11 +412,53 @@ impl Store {
                 }
             }
         }
-        for (id, values) in series {
-            write(&mut tx, id, values, span, now).await?;
+        // The coverage claimed by a historical response must survive gap-only
+        // insertion: a broad incoming interval might be rejected due to a
+        // smaller overlapping interval already stored.
+        let mut proved = answer.covers;
+        let mut partial = answer.partial;
+        let mut verify = if fill_only && proved.is_some() {
+            Some(series.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        } else {
+            None
+        };
+        for (id, mut new) in series {
+            if fill_only
+                && let Some((from, to)) = new.first().zip(new.last()).map(|(a, b)| (a.start, b.end))
+            {
+                let old = values(&mut tx, id, from, to).await?;
+                new.retain(|v| {
+                    let before = old.partition_point(|p| p.start < v.end);
+                    before == 0 || old[before - 1].end <= v.start
+                });
+            }
+            write(&mut tx, id, new, span, now).await?;
+        }
+        if let Some((from, to)) = proved
+            && let Some(ids) = verify.take()
+        {
+            let mut covered = !ids.is_empty();
+            for id in ids {
+                let mut until = from;
+                for value in values(&mut tx, id, from, to).await? {
+                    if value.start > until {
+                        break;
+                    }
+                    until = until.max(value.end);
+                }
+                covered &= until >= to;
+            }
+            if !covered {
+                proved = None;
+                partial = true;
+            }
         }
         let before = fetched(&mut tx, answer.job).await?;
-        let covered = match (before.and_then(|b| b.covered), answer.covers) {
+        let earlier = before.and_then(|b| b.covered);
+        let covered = match (earlier, proved) {
+            // A historical verification failure invalidates this chunk's
+            // coverage marker, rather than inheriting a stale claim.
+            (_, None) if fill_only && answer.covers.is_some() => None,
             // Only a range that meets the earlier one extends it.
             (Some((from, to)), Some((start, end))) if start <= to && from <= end => {
                 Some((from.min(start), to.max(end)))
@@ -414,7 +473,7 @@ impl Store {
         )
         .bind(answer.job)
         .bind(now.timestamp())
-        .bind(answer.partial)
+        .bind(partial)
         .bind(covered.map(|c| c.0.timestamp()))
         .bind(covered.map(|c| c.1.timestamp()))
         .execute(&mut *tx)
@@ -434,6 +493,50 @@ impl Store {
             }),
             None => stored,
         })
+    }
+
+    /// Persisted historical chunk attempts are the resume cursor. Read them
+    /// together instead of visiting thousands of finished jobs on restart.
+    pub(crate) async fn backfill_states(&self) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
+        type Row = (String, i64, Option<i64>, bool, Option<i64>, Option<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s
+             FROM fetches WHERE job GLOB 'backfill/*'",
+        )
+        .fetch_all(&self.readers)
+        .await?;
+        let mut states = BTreeMap::new();
+        for (job, attempted, succeeded, failed, from, to) in rows {
+            states.insert(
+                job,
+                Fetched {
+                    attempted: time(attempted)?,
+                    succeeded: succeeded.map(time).transpose()?,
+                    failed,
+                    covered: from
+                        .zip(to)
+                        .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
+                        .transpose()?,
+                },
+            );
+        }
+        let unsaved = self.unsaved.lock().expect("never held across a panic");
+        for (job, attempted) in unsaved
+            .iter()
+            .filter(|(job, _)| job.starts_with("backfill/"))
+        {
+            let previous = states.get(job);
+            states.insert(
+                job.clone(),
+                Fetched {
+                    attempted: *attempted,
+                    failed: true,
+                    succeeded: previous.and_then(|s| s.succeeded),
+                    covered: previous.and_then(|s| s.covered),
+                },
+            );
+        }
+        Ok(states)
     }
 
     /// Every series of the measure in the area, with the values that touch the

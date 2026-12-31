@@ -273,6 +273,29 @@ pub(super) struct Power {
     parts: Arc<Parts>,
 }
 
+fn power_series(origin: &Origin, zone: &str, read: Read) -> (bool, Vec<(Key, Vec<Value>)>) {
+    let partial = !read.failed.is_empty();
+    let series = read.series.into_iter().map(|s| {
+        let served = CONSUMPTION.iter().find(|(grid, _)| *grid == s.kind);
+        let (measure, variant) = match (origin.kind, served) {
+            (Kind::Consumption, Some((_, "load"))) => (Measure::Load, String::new()),
+            (Kind::Consumption, Some((_, name))) => (Measure::StorageLoad, (*name).to_owned()),
+            (Kind::Consumption, None) => (Measure::StorageLoad, s.kind),
+            (Kind::Generation, _) => (Measure::Generation, s.kind),
+            (Kind::Settled, _) => (Measure::SettledGeneration, s.kind),
+        };
+        let key = Key {
+            measure,
+            area: origin.area(zone),
+            variant,
+            source: origin.source,
+            unit: "MW",
+        };
+        (key, s.points)
+    });
+    (partial, series.collect())
+}
+
 /// Foreground callers can cancel a low-priority origin read, including while
 /// it awaits the upstream provider. Dropping the guard always releases interest.
 struct Foreground(watch::Sender<usize>);
@@ -377,6 +400,72 @@ impl Power {
             return Ok(false);
         }
         self.keep(origin, zone, result, Utc::now()).await;
+        Ok(true)
+    }
+
+    pub(super) fn foreground_interest(&self) -> watch::Receiver<usize> {
+        self.foreground.subscribe()
+    }
+
+    /// A historical chunk has its own persisted job. A background failure must
+    /// not invalidate or advance the normal live refresh's timestamp.
+    pub(super) async fn historical_origin(
+        &self,
+        entity: &str,
+        zone: &str,
+        origin: &Origin,
+        job: &str,
+        range: super::backfill::Range,
+        deferred: &AtomicBool,
+    ) -> Result<bool, sqlx::Error> {
+        deferred.store(false, Ordering::Relaxed);
+        if self.store.is_read_only()
+            || origin.kind == Kind::Settled
+            || allowed(origin.source, origin.rights).is_none()
+        {
+            return Ok(false);
+        }
+        let mut foreground = self.foreground_interest();
+        if *foreground.borrow() != 0 {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        }
+        let lock = self.zone_lock(entity).await;
+        let Ok(_only) = lock.try_lock() else {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let answer = async {
+            let mut listed = BTreeMap::new();
+            let to = if origin.provider == "elexon" && origin.kind == Kind::Generation {
+                super::backfill::fuelinst_publication_end(range.to, Utc::now())
+            } else {
+                range.to
+            };
+            self.read_origin(entity, origin, &mut listed, range.from, to)
+                .await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = foreground.wait_for(|count| *count != 0) => {
+                deferred.store(true, Ordering::Relaxed);
+                return Ok(false);
+            },
+            result = answer => result,
+        };
+        if deferred.load(Ordering::Relaxed)
+            || *foreground.borrow() != 0
+            || allowed(origin.source, origin.rights).is_none()
+        {
+            return Ok(false);
+        }
+        super::backfill::save(
+            &self.store,
+            job,
+            range,
+            result.map(|read| power_series(origin, zone, read)),
+        )
+        .await;
         Ok(true)
     }
 
@@ -581,27 +670,10 @@ impl Power {
         let Some(read) = read else {
             return self.store.save_failure(&job, now).await;
         };
-        let series = read.series.into_iter().map(|s| {
-            let served = CONSUMPTION.iter().find(|(grid, _)| *grid == s.kind);
-            let (measure, variant) = match (origin.kind, served) {
-                (Kind::Consumption, Some((_, "load"))) => (Measure::Load, String::new()),
-                (Kind::Consumption, Some((_, name))) => (Measure::StorageLoad, (*name).to_owned()),
-                (Kind::Consumption, None) => (Measure::StorageLoad, s.kind),
-                (Kind::Generation, _) => (Measure::Generation, s.kind),
-                (Kind::Settled, _) => (Measure::SettledGeneration, s.kind),
-            };
-            let key = Key {
-                measure,
-                area: origin.area(zone),
-                variant,
-                source: origin.source,
-                unit: "MW",
-            };
-            (key, s.points)
-        });
+        let (partial, series) = power_series(origin, zone, read);
         let answer = Answer {
-            partial: !read.failed.is_empty(),
-            ..Answer::new(&job, series.collect())
+            partial,
+            ..Answer::new(&job, series)
         };
         self.store.save(answer, now).await;
     }
@@ -1145,6 +1217,41 @@ mod tests {
             count,
             "restart respects persisted due time"
         );
+    }
+
+    #[tokio::test]
+    async fn historical_power_does_not_change_live_fetch_status() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let owner = Power::new(fetch.clone(), post.clone(), store.clone(), false);
+        let reader = owner.background_reader(fetch, post, false);
+        let from: DateTime<Utc> = "2026-01-05T00:00:00Z".parse().unwrap();
+        let range = super::super::backfill::Range {
+            from,
+            to: from + Duration::days(1),
+        };
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Consumption)
+            .unwrap();
+        let deferred = AtomicBool::new(false);
+        assert!(
+            reader
+                .historical_origin("FR", "FR", origin, "backfill/test/power", range, &deferred)
+                .await
+                .unwrap()
+        );
+        assert!(store.fetched(&origin.job("FR")).await.unwrap().is_none());
+        let mark = store.fetched("backfill/test/power").await.unwrap().unwrap();
+        assert_eq!(mark.covered, Some((range.from, range.to)));
+        let found = store
+            .read(Measure::Load, &origin.area("FR"), range.from, range.to)
+            .await
+            .unwrap();
+        assert_eq!(found[0].values.len(), 24);
+        assert_eq!(found[0].values[0].start, from);
+        assert_eq!(found[0].source, origin.source);
     }
 
     #[tokio::test]

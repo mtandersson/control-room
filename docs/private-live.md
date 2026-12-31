@@ -343,6 +343,48 @@ the existing provider-specific endpoints one at a time, never in parallel.
 Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause this worker;
 `CONTROL_ROOM_OFFLINE=1` still prevents all source contact.
 
+### Incremental retained history
+
+For a persistent owner-only database, the same background worker uses one
+of every five turns for historical intervals (after the live collector's
+startup priority). It targets approximately 400 preceding delivery days
+of eligible price, generation and consumption and 30 days of physical flows.
+Configure `CONTROL_ROOM_HISTORY_DAYS` (0–730, default 400; zero pauses all
+backfill) and `CONTROL_ROOM_HISTORY_FLOW_DAYS` (0–90, default 30). Disabling
+only regular power collection leaves historical collection enabled unless
+history is separately disabled. Offline and in-memory modes do not run
+automatic historical collection.
+
+The worker makes a bounded read of one known origin or series per turn:
+weekly power and flow windows, 28-day price windows, and single-day windows
+for the existing native Elexon readers. The [Rebase Grid API](https://github.com/rebase-energy/rebase-grid-api#limits)
+supports price, load, generation and flow history with a per-response point
+limit; historical reads reuse the existing source rights and rate budget.
+ENTSO-E direct-only prices still need an operator token. The existing national
+exchange and currency-rate collectors keep their source-specific policies;
+this worker does not make new bulk requests to OPEM, Elma or EPİAŞ price
+endpoints, or add unreviewed sources. The
+[Elexon dataset API](https://developer.data.elexon.co.uk/) supports backfills
+by publication time; the stored values retain their actual delivery times.
+For FUELINST only, a one-day delivery chunk permits up to one additional
+hour of publication time (maximum 25 hours, never past now), so delivery
+intervals published just after midnight are not lost. Later delivery
+intervals are excluded from that chunk.
+
+Absolute UTC chunks are persisted in existing fetch metadata and resumed
+after a restart. Daily plan refresh keeps the absolute round-robin position,
+and restarts resume after the latest persisted attempt. Full-chunk markers
+are verified against stored duration after gap-only writes, within the same
+transaction. A complete returned interval range is not evidence that
+every source can report every type; views compute actual stored coverage.
+Partial/failed chunks are retried after seven days; empty answered chunks
+after thirty days. Historical results fill gaps only: previously stored
+observations are not overwritten or shortened. Missing readings stay
+missing; no zeros or instantaneous data are synthesized from daily figures.
+Existing owner-only access, attribution and rights expiration rules apply.
+A target is not a guarantee of full coverage nor a promise of how quickly
+the finite shared quota can fill it.
+
 Two routes behind the zone panel and the Areas view, both from the Rebase Grid API.
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also

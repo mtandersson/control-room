@@ -2,6 +2,7 @@
 //! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
 #[cfg(test)]
 mod api;
+mod backfill;
 mod background;
 mod catalog;
 mod changes;
@@ -68,6 +69,8 @@ pub enum StartError {
     Database { path: String, error: OpenError },
     #[error(transparent)]
     Client(#[from] reqwest::Error),
+    #[error("{0} is outside the permitted history range")]
+    Backfill(&'static str),
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -95,7 +98,13 @@ pub async fn router(
 ) -> Result<axum::Router, StartError> {
     let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
     // Nothing is kept past the run without the right to.
-    let opened = if database.is_empty() || !can_cache_live() {
+    let durable = !database.is_empty() && can_cache_live();
+    let history = backfill::Config::from_values(
+        std::env::var_os(backfill::HISTORY_DAYS),
+        std::env::var_os(backfill::FLOW_DAYS),
+    )
+    .map_err(StartError::Backfill)?;
+    let opened = if !durable {
         Store::in_memory().await
     } else {
         Store::open(Path::new(&database)).await
@@ -132,15 +141,20 @@ pub async fn router(
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);
         tokio::spawn(collector.clone().collect());
-        if std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0") {
+        let recent = std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0");
+        if recent || durable && history.enabled() {
             let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (fetch, post) = grid::background(raw_fetch, raw_post, pace, deferred.clone());
-            let reader = power.background_reader(fetch, post, keyed);
+            let reader = power.background_reader(fetch.clone(), post, keyed);
+            let backfill = (durable && history.enabled())
+                .then(|| backfill::Backfill::new(history, fetch, store.clone()));
             tokio::spawn(background::power(
                 collector.clone(),
                 reader,
                 deferred,
                 closing.clone(),
+                recent,
+                backfill,
             ));
         }
     }

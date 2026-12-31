@@ -408,7 +408,7 @@ impl Collector {
         }
     }
 
-    async fn read_entsoe(
+    pub(super) async fn read_entsoe(
         &self,
         spec: &Spec,
         route: &Direct,
