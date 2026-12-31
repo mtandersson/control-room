@@ -32,7 +32,6 @@
 
   let { netHour=null, fetchNet=false, production=null, snapshot: given, selected, onSelect, selectedSeries, onSelectBorder, colorFor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, layout=layoutFile, onMap }: { netHour?:number|null; fetchNet?:boolean; production?:Production|null; snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
   let snapshot=$derived(given?{...given,zones:placeZones(given.zones,layout.zones)}:given);
-  let movedTags=$derived(new Set(layout.zones.map(entry=>entry.zone)));
   let container: HTMLDivElement;
   let map: GLMap | undefined;
   let loaded = $state(false);
@@ -118,8 +117,6 @@
   }
   function discardMarkers() { markers.forEach(marker => marker.remove()); markers = []; }
   function discardContextMarkers() { contextMarkers.forEach(marker=>marker.remove()); contextMarkers=[]; contextKey=''; }
-  // Tags that would touch each other step sideways, unless placed by hand.
-  const zoneShift=(id:string)=>movedTags.has(id)?0:id==='DK2'?-17:id==='SE4'?17:0;
   // Text and arrows grow by `display` on a large screen, and so does the zoom
   // at which the smaller flows find room.
   const effectiveZoom=(currentMap:GLMap)=>currentMap.getZoom()-Math.log2(display);
@@ -185,7 +182,7 @@
     return () => { cancel(); request.abort(); };
   });
 
-  function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,focused:string|null,offset:Coordinate, net:Net) {
+  function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,focused:string|null,net:Net) {
     const id=zone.id;
     const element=document.createElement(bare?'div':'button');element.className=`zone-marker${id===active?' active':''}`;element.dataset.zone=id;
     if(element instanceof HTMLButtonElement){element.type='button';element.setAttribute('aria-pressed',String(id===active));}
@@ -208,7 +205,9 @@
       element.setAttribute('aria-label', bare ? element.title : 'Open ' + element.title);
     }
     if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
-    markers.push(new maplibregl.Marker({element,anchor:'center',offset}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
+    // Centred on its place without any offset in pixels, which would be another
+    // distance on the map at every zoom. The net hangs below and is not counted.
+    markers.push(new maplibregl.Marker({element,anchor:'center'}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
     if(focused===id) element.focus({preventScroll:true});
   }
   function createFlowMarker(currentMap:GLMap,border:Border,link:ProjectedLink,activeSeries:string|undefined,focused:string|null,shift:Coordinate=[0,0]) {
@@ -247,7 +246,10 @@
       const rect=element.getBoundingClientRect();
       if(rect.width&&rect.height)occupied.push({id,x:rect.left-mapRect.left+rect.width/2,y:rect.top-mapRect.top+rect.height/2,width:rect.width,height:rect.height,priority:1});
     }
-    for(const [i,marker] of markers.entries())reserve(marker.getElement(),`energy-${i}`);
+    for(const [i,marker] of markers.entries()) {
+      reserve(marker.getElement(),`energy-${i}`);
+      const net=marker.getElement().querySelector('small');if(net)reserve(net,`net-${i}`);
+    }
     // Reserve actual occupied screen rectangles instead of estimating mobile,
     // localized or expanded attribution controls.
     const controls=container.parentElement?.querySelectorAll('.map-buttons,.map-reference,.maplibregl-ctrl-top-right,.maplibregl-ctrl-attrib');
@@ -325,7 +327,7 @@
       const bounds=zoneById.get(zone.id)?.bounds;
       const area=bounds?(bounds[2]-bounds[0])*(bounds[3]-bounds[1]):0;
       // The flow figures move out of the way of a tag, so the tag stays on its area.
-      zoneCandidates.push({id:zone.id,x:point.x+zoneShift(zone.id)*display,y:point.y,width:38*display,height:30*display,priority:zone.id===active?1e6:zone.id===focused?9e5:area});
+      zoneCandidates.push({id:zone.id,x:point.x,y:point.y,width:38*display,height:30*display,priority:zone.id===active?1e6:zone.id===focused?9e5:area});
     }
     // The selected flow is the primary reading, so its label is reserved before
     // the zone tags (the selected zone stays highlighted).
@@ -343,15 +345,14 @@
         const series = marker.id === production?.zone ? selectedNet : fetchNet ? netCache.get(marker.id)?.value : null;
         const net = series && localNet(series, netHour);
         if (!net) continue;
-        const expanded = {...marker, width: 86*display, height: 45*display};
+        const expanded = {...marker, y: marker.y + 7.5*display, width: 86*display, height: 45*display};
         const others = visibleZones.filter(m => m !== marker);
         if (!selectLabels([expanded],width,height,1,[...reserved,...others]).length) continue;
         Object.assign(marker, expanded);
         details.set(marker.id, net);
       }
     }
-    for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone){const point=currentMap.project([zone.longitude,zone.latitude]);
-      createZoneMarker(currentMap,zone,active,focused,[marker.x-point.x,marker.y-point.y],details.get(marker.id) ?? null);}}
+    for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone)createZoneMarker(currentMap,zone,active,focused,details.get(marker.id) ?? null);}
     const borderCandidates:LabelCandidate[]=[];
     for(const border of data?.borders??[]) {
       const link=projected.get(border.id);if(!link)continue;
@@ -552,7 +553,9 @@
   .map-buttons button { padding: 7px 10px; }
   .map-reference { position:absolute; bottom:34px; right:10px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
   .map-wrap :global(.zone-marker) { display:grid; justify-items:center; padding:0 3px; min-width:0; background:transparent; border:0; text-align:center; color:var(--map-ink,#fff); line-height:1.05; text-shadow:var(--map-halo); cursor:pointer; }
-  .map-wrap :global(.zone-marker small) { white-space:nowrap; font:750 calc(11px * var(--s,1))/1.2 system-ui; margin-top:2px; }
+  /* Close to the text, or the ring would cross the net below. */
+  .map-wrap :global(.zone-marker:focus-visible) { outline-offset:0; }
+  .map-wrap :global(.zone-marker small) { position:absolute; top:100%; left:50%; transform:translateX(-50%); white-space:nowrap; font:750 calc(11px * var(--s,1))/1.2 system-ui; margin-top:2px; }
   .map-wrap :global(.zone-marker small.positive) { color:var(--map-positive,#64f0af); }
   .map-wrap :global(.zone-marker small.negative) { color:var(--map-full,#ff6464); }
   .map-wrap :global(.zone-marker strong) { font-size:calc(10px * var(--s,1)); font-weight:700; letter-spacing:.04em; }

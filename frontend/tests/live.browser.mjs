@@ -3,6 +3,7 @@
 // Also prints the time to the first useful map, with cold and warm cache.
 // Usage: node frontend/tests/live.browser.mjs http://127.0.0.1:9222 http://127.0.0.1:8080 [screenshot.png]
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 const debug = new URL(process.argv[2] ?? 'http://127.0.0.1:9222');
 const app = new URL(process.argv[3] ?? 'http://127.0.0.1:8080');
@@ -30,7 +31,8 @@ const sweden = {
 };
 const place = (id, value) => ({ id, label: id, longitude: 0, latitude: 0, status: value === null ? 'none' : 'ok',
   price: value === null ? null : { start: iso(quarter), end: iso(quarter + HOUR), value } });
-const mapPrices = { SE_1: 11, SE_2: 12, SE3: 43, SE4: 84, DK_1: 95, DE_LU: 101, FI: 21, NO_1: 55 };
+const placed = JSON.parse(await readFile(new URL('../src/dashboard/assets/flow-arrows.json', import.meta.url), 'utf8')).zones;
+const mapPrices = { SE_1: 11, SE_2: 12, SE3: 43, SE4: 84, DK_1: 95, DK2: 96, DE_LU: 101, FI: 21, NO_1: 55 };
 const flow = (a, b, mw, max, kind = 'nordic', source = 'svk') => ({ a, b, flow: { at: iso(quarter), mw, ...(source && { source }) }, flow_status: 'ok',
   capacity_kind: kind, capacity_now: maximum(max), capacity_at_flow: maximum(max) });
 const hourNow = Math.floor(quarter / HOUR) * HOUR;
@@ -263,7 +265,28 @@ try {
   // Towns are named once the map is zoomed in, and not before.
   await open(); await until(`document.querySelector('.maplibregl-ctrl-zoom-in')!==null && document.querySelector('.zone-marker')!==null`);
   assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`), 0);
-  for (let i = 0; i < 2; i++) { await click('.maplibregl-ctrl-zoom-in'); await new Promise(done => setTimeout(done, 800)); }
+  // Every tag keeps its place on the map: one step in doubles all distances.
+  const middles = () => evaluate(`Object.fromEntries([...document.querySelectorAll('.zone-marker')].map(e=>{const s=e.querySelector('strong').getBoundingClientRect(),p=e.querySelector('span').getBoundingClientRect();return [e.dataset.zone,[(s.left+s.right+p.left+p.right)/4,(s.top+p.bottom)/2]];}))`);
+  const middle = () => evaluate(`(()=>{const r=document.querySelector('.map').getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];})()`);
+  let compared = 0;
+  for (let i = 0; i < 2; i++) {
+    const before = await middles();
+    await click('.maplibregl-ctrl-zoom-in'); await new Promise(done => setTimeout(done, 800));
+    const after = await middles(), centre = await middle();
+    for (const zone of Object.keys(after).filter(z => before[z])) {
+      const off = [0, 1].map(k => Math.abs(after[zone][k] - centre[k] - 2 * (before[zone][k] - centre[k])));
+      assert.ok(Math.max(...off) <= 2.5, `the tag of ${zone} moved by ${off} px`);
+      compared++;
+    }
+    // A map's width is even, so the longitudes tell where each belongs.
+    if (i === 0) {
+      const x = Object.fromEntries((await evaluate(`fetch('/api/v1/zones').then(r=>r.json())`)).map(z => [z.id, z.longitude]));
+      for (const { zone, at } of placed) x[zone] = at[0];
+      const scale = (after.SE3[0] - after.DK_1[0]) / (x.SE3 - x.DK_1);
+      assert.ok(Math.abs(after.DK2[0] - after.DK_1[0] - scale * (x.DK2 - x.DK_1)) <= 2.5, 'DK2 is centred on its place');
+    }
+  }
+  assert.ok(compared >= 4, `${compared} tags compared`);
   await until(`document.querySelector('.place-marker.city')!==null`);
 
   // A first answer without every source is shown, then completed.
