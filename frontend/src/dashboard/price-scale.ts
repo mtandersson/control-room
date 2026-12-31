@@ -54,7 +54,13 @@ export const shortZone = (id: string) => id.replace(/^(SE|NO|DK)_/, '$1').replac
 /** The synchronous area a zone's frequency comes from. */
 export const gridArea = (zone: string) =>
   /^(SE|NO|DK2|FI)/.test(zone) ? 'NSA' : zone === 'GB' ? 'GBSA' : zone === 'IE_SEM' ? 'ISA' : 'CESA';
-/** Arrows left out of the zoomed-out overview unless all flows are asked for. */
-export const LARGE_FLOW_MW = 700;
-export const isMinorFlow = (mw: number|null, share: number|undefined) =>
-  mw === null || Math.abs(mw) < LARGE_FLOW_MW && !(share !== undefined && share >= 70 && Math.abs(mw) > 50);
+// Effective zoom accounts for the larger labels on wall displays.
+export const ALL_FLOWS_ZOOM = 6;
+export function isMinorFlow(mw: number|null, share: number|undefined, zoom: number) {
+  if (zoom >= ALL_FLOWS_ZOOM) return false;
+  if (mw === null) return true;
+  const magnitude = Math.abs(mw);
+  if (zoom < 4.5) return magnitude < 1500 && !(magnitude >= 900 && (share ?? 0) >= 90);
+  const minimum = zoom < 5.3 ? 700 : 250;
+  return magnitude < minimum && !(magnitude > 50 && (share ?? 0) >= 70);
+}

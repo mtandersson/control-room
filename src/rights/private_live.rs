@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 35] = [
+static GRANTS: [ReviewedGrant; 36] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -261,6 +261,14 @@ static GRANTS: [ReviewedGrant; 35] = [
         "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
         "https://www.jao.eu/terms-conditions",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "rebase-energinet",
+        "generation",
+        "Energinet via Rebase Grid API, ElectricityProdex5MinRealtime, CC BY 4.0. Preliminary production by plant class.",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
     ),
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,

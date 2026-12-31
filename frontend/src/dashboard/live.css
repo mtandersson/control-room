@@ -4,7 +4,7 @@
 .live { --track:#1a2d3f; --card:#101e2c; --map-ink:#fff; --map-warn:#ffb347; --map-full:#ff6464; --normal:#fff; --above:#ffb347; --below:#6fb3ff;
   --map-halo:0 0 3px #08121d,0 0 3px #08121d,0 0 2px #08121d,0 0 2px #08121d; }
 :root:has(.live:where([data-theme=light])) { color-scheme:light; color:#14202b; background:#f4f7fa; --muted:#52677a; --line:#d5dee7; --accent:#0f7a6c; }
-.live:where([data-theme=light]) { --track:#e7eef4; --card:#fff; --map-ink:#14202b; --map-warn:#9a4d00; --map-full:#b00e1c; --normal:#14202b; --above:#9a4d00; --below:#1f63b8;
+.live:where([data-theme=light]) { --track:#e7eef4; --card:#fff; --map-ink:#14202b; --map-warn:#9a4d00; --map-full:#b00e1c; --map-positive:#006643; --normal:#14202b; --above:#9a4d00; --below:#1f63b8;
   --map-halo:0 0 3px #fff,0 0 3px #fff,0 0 2px #fff,0 0 2px #fff; }
 .live:where([data-theme=light]) .panel { background:#fff; }
 .live:where([data-theme=light]) button, .live:where([data-theme=light]) select { color:#14202b; background:#fff; border-color:#b9c7d3; }

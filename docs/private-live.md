@@ -17,14 +17,27 @@ contacting any source: only what the database already holds is shown, and nothin
 The first page is the map alone, in the system's light or dark theme (the sun or moon button in the header switches it, and the browser remembers it): day-ahead
 price as colour, and measured flows as arrows with the figure in MW. An arrow
 turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
-the time of the flow. Borders under 700 MW and under 70 % are hidden until the
-map is zoomed in, or with "All flows". Arrows are placed by hand, see
+the time of the flow. The widest view shows flows from 1,500 MW
+and flows from 900 MW at 90 % load or higher. Zooming in lowers the threshold
+to 700 MW, then 250 MW. Both intermediate views also show flows above 50 MW
+at 70 % load or higher. Zoom further or choose "All flows" to see every link.
+A selected link stays visible.
+
+From effective zoom 5.2, green positive and red negative MW values show
+generation minus load and storage charging. Zero is neutral. Hover for
+the totals. The live view uses the latest complete shared hour. The timeline
+uses only the displayed hour. Missing or stale data leaves the price alone.
+Automatic reads are limited to visible tags on keyed installations. Without
+a key the map reuses the open zone panel's production data. Arrows are placed by hand, see
 [flow-arrows.md](flow-arrows.md).
 
 The slider under the map goes back up to seven days, one hour at a time. An
 earlier hour shows the price and the measured flows that cover it, from the
-Europe series only; a missing value stays missing. The energy balance, production
-and frequency are shown for the present only.
+Europe series only. A missing flow brings that border forward in the normal
+collection queue. The map retries while it is being read. If the source has
+no value, the gap remains and the same range waits five minutes before retry.
+The full energy balance, production breakdown and frequency are shown for the
+present only.
 
 Selecting a zone opens a panel with prices for today or, once the auction has
 published them, tomorrow, also as a table where missing intervals are stated.
@@ -169,7 +182,7 @@ is time for, the Swedish zones go first, also in the queue for the Grid API.
 From 12:45 to 15:00 Central European time, a zone that lacks tomorrow's prices
 is asked every ten minutes until it has them. Great Britain, Moldova and Türkiye
 keep to the hour.
-After a restart, a saved series is read again only once it is that old.
+After a restart, saved series follow the same schedule unless the map requests a missing flow.
 With `ENTSOE` it starts at most 100 series a minute (a flow takes two requests)
 and fills in about five minutes; without `REBASE_GRID` the JAO series still
 follow the open tier's pace. The token allows 400 requests a minute in total,
@@ -237,7 +250,15 @@ Two routes behind the zone panel and the Areas view, both from the Rebase Grid A
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
 as SE1–SE4) and returns, in MW,
-actual generation per type from ENTSO-E for the last 30 hours, plus eSett's
+actual generation by type for the last 30 hours. Most zones use ENTSO-E.
+DK1 and DK2 use preliminary [Energinet production](https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime)
+via Rebase ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+Only five-minute intervals with both plant size classes, onshore and offshore
+wind and solar are counted. The map averages them over complete hours.
+Danish load still comes from ENTSO-E. The map adds
+`&timeline=true` to include up to 169 hours of stored values.
+Each refresh requests only the latest 30 hours. Older hours appear as
+the database accumulates observations. The response also includes eSett's
 settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
 type without values is left out, and one the API cannot read keeps its earlier

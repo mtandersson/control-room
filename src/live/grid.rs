@@ -55,6 +55,7 @@ impl Series {
             "PT10S" => Duration::seconds(10),
             "PT15S" => Duration::seconds(15),
             "PT1M" => Duration::minutes(1),
+            "PT5M" => Duration::minutes(5),
             "PT15M" => Duration::minutes(15),
             "PT30M" => Duration::minutes(30),
             "PT60M" | "PT1H" => Duration::hours(1),

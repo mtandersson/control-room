@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hourly, incomplete, netImport, sums, zoneBalance } from '../src/dashboard/balance.ts';
+import { localNetSeries, localNet as readNet, hourly, incomplete, netImport, sums, zoneBalance } from '../src/dashboard/balance.ts';
 
 const T0 = Date.parse('2026-01-01T00:00:00Z'), HOUR = 3_600_000;
 const points = (hours, value, minutes = 60) => hours.flatMap(h => Array.from({ length: 60 / minutes }, (_, i) => {
@@ -111,4 +111,40 @@ test('overlap never fills a gap, and straddling samples count only their actual 
   const cross = (start, end, value) => ({ start: new Date(T0 + start * HOUR).toISOString(),
     end: new Date(T0 + end * HOUR).toISOString(), value });
   assert.deepEqual([...hourly([cross(.75, 1.25, 30), cross(.25, .75, 20), cross(0, .25, 10)])], [[T0, 20]]);
+});
+
+test('map surplus uses a shared hour and counts charging once', () => {
+  const data = production({wind: points([0,1], 120, 15)}, {load: points([0], 90), battery: points([0], 10)});
+  assert.deepEqual(localNet(data), {at:T0, generated:120, used:100, net:20});
+  assert.equal(localNet({...data, consumption_status:'stale'}), null);
+  assert.equal(localNet(production({wind:points([0],10)}, {load:points([1],20)})), null);
+  assert.equal(localNet(production({wind:points([0],10)}, {load:points([0],20)})).net, -10);
+});
+
+
+function localNet(data) { return readNet(localNetSeries(data)); }
+
+test('timeline reads only the displayed hour and returns to the latest shared hour', () => {
+  const series = localNetSeries(production({wind:[...points([0], 20), ...points([168], 5)]}, {load:points([0,1,168], 10)}));
+  assert.equal(readNet(series, T0).net, 10);
+  assert.equal(readNet(series, T0 + HOUR), null);
+  assert.equal(readNet(series, T0 + 168 * HOUR).net, -5);
+  assert.equal(readNet(series, null).net, -5);
+});
+
+test('IT NORD can discharge batteries while no charging is reported', () => {
+  const data = production({gas:points(four, 10000), battery:points([3], 784)},
+    {load:points(four, 14363), battery:points([1], 500), pumped:points([0], 300)});
+  const series = localNetSeries(data);
+  assert.equal(readNet(series).net, -3579);
+  assert.equal(readNet(series).net, zoneBalance('Z', data, []).difference);
+  assert.equal(readNet(series, T0 + HOUR).net, -4863);
+  assert.equal(readNet(series, T0 + 2 * HOUR).net, -4363);
+});
+
+test('historic production does not appear on live tags', () => {
+  const data = production({wind:points([0], 20)}, {load:points([0], 10)});
+  const series = localNetSeries({...data, generated_at:new Date(T0 + 72 * HOUR).toISOString()});
+  assert.equal(readNet(series), null);
+  assert.equal(readNet(series, T0).net, 10);
 });

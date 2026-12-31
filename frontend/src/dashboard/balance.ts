@@ -160,3 +160,41 @@ export function netImport(zone: string, borders: { a: string; b: string; flow: {
   const times = [...read.values()].map(r => r.at).sort((a, b) => Date.parse(a) - Date.parse(b));
   return { mw: [...read.values()].reduce((s, r) => s + r.mw, 0), from: times[0], to: times.at(-1)! };
 }
+
+/** Index complete hours once so scrubbing never triggers a production request. */
+function netHours(data: Production) {
+  const values = new Map<number, {at:number; generated:number; used:number; net:number}>();
+  if (data.generation_status !== 'ok' || data.consumption_status !== 'ok') return values;
+  const made = data.generation.map(s => hourly(s.points));
+  const load = data.consumption.find(s => s.type === 'load');
+  if (!load) return values;
+  const stores = data.consumption.filter(s => s.type !== 'load').map(s => hourly(s.points));
+  // Match zoneBalance: intermittent plants and charging only count when reported.
+  const required = steady(made);
+  if (!required.length) return values;
+  required.push(...steady([...made, ...stores]).filter(h => stores.includes(h)));
+  for (const [at, demand] of hourly(load.points)) {
+    if (!required.every(series => series.has(at))) continue;
+    const sum = (series: Hours[]) => series.reduce((total, hours) => total + (hours.get(at) ?? 0), 0);
+    const generated = sum(made), used = demand + sum(stores);
+    values.set(at, {at, generated, used, net: generated - used});
+  }
+  return values;
+}
+
+/** Keep the same 30-hour sample as the panel for live values. Sparse
+ * production types can report at different rates over a full week. */
+export function localNetSeries(data: Production) {
+  const history = netHours(data);
+  const cutoff = data.generated_at ? Date.parse(data.generated_at) - 30 * HOUR : -Infinity;
+  const recent = (series: Production['generation']) => series.map(s => ({
+    ...s, points: s.points.filter(p => Date.parse(p.start) >= cutoff)
+  }));
+  const live = netHours({...data, generation:recent(data.generation), consumption:recent(data.consumption)});
+  return {history, latest: live.get(Math.max(...live.keys())) ?? null};
+}
+
+/** Never substitute an adjacent hour for missing historical measurements. */
+export function localNet(series: ReturnType<typeof localNetSeries>, at: number|null = null) {
+  return at === null ? series.latest : series.history.get(at) ?? null;
+}

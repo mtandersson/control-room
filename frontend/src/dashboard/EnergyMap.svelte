@@ -6,8 +6,11 @@
   import type { FeatureCollection, LineString, Point as GeoPoint } from 'geojson';
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { zones, isGeometryZone, zoneById } from './geometry';
-  import { direction, formatValue } from './model';
-  import { isMinorFlow, loadLevel, shortZone, LARGE_FLOW_MW } from './price-scale';
+  import { after, FALLBACK_MS, waitOf } from './repeat';
+  import { localNet, localNetSeries } from './balance';
+  import type { Production } from './live-power';
+  import { direction, formatValue, getJson } from './model';
+  import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
   import { arrowLayout, atLeast, halfway, placeZones } from './flow-layout';
@@ -27,7 +30,7 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { snapshot: given, selected, onSelect, selectedSeries, onSelectBorder, colorFor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, layout=layoutFile, onMap }: { snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
+  let { netHour=null, fetchNet=false, production=null, snapshot: given, selected, onSelect, selectedSeries, onSelectBorder, colorFor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, layout=layoutFile, onMap }: { netHour?:number|null; fetchNet?:boolean; production?:Production|null; snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
   let snapshot=$derived(given?{...given,zones:placeZones(given.zones,layout.zones)}:given);
   let movedTags=$derived(new Set(layout.zones.map(entry=>entry.zone)));
   let container: HTMLDivElement;
@@ -119,10 +122,10 @@
   const zoneShift=(id:string)=>movedTags.has(id)?0:id==='DK2'?-17:id==='SE4'?17:0;
   // Text and arrows grow by `display` on a large screen, and so does the zoom
   // at which the smaller flows find room.
-  const allFlowsZoom=()=>4.6+Math.log2(display);
+  const effectiveZoom=(currentMap:GLMap)=>currentMap.getZoom()-Math.log2(display);
   const placedArrow=$derived(arrowLayout(layout.borders));
   // Zoomed out, only the large and the nearly full connections are drawn.
-  const tooSmall=(currentMap:GLMap,border:Border)=>!allFlows&&border.id!==selectedSeries&&currentMap.getZoom()<allFlowsZoom()&&isMinorFlow(border.flow.value,border.capacity?.share);
+  const tooSmall=(currentMap:GLMap,border:Border)=>!allFlows&&border.id!==selectedSeries&&isMinorFlow(border.flow.value,border.capacity?.share,effectiveZoom(currentMap));
   function placedLink(currentMap:GLMap,a:string,b:string,value:number|null) {
     const placed=placedArrow(a,b,value);if(!placed)return null;
     const points=atLeast(placed.path.map(p=>{const q=currentMap.project(p);return [q.x,q.y] as Coordinate;}),34*display);
@@ -147,7 +150,42 @@
     return {midpoint,bearing:glyph.bearing,pixel:glyph.center,path,head:currentMap.unproject(glyph.kind==='zero'?glyph.center:glyph.head).toArray() as Coordinate,kind:glyph.kind,placement:anchor.kind as 'file'|'boundary'|'gap'};
   }
   type ProjectedLink=NonNullable<ReturnType<typeof projectedLink>>;
-  function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,focused:string|null,offset:Coordinate) {
+  type Net = ReturnType<typeof localNet>;
+  const netCache = new Map<string, { value: ReturnType<typeof localNetSeries>|null; expires: number }>();
+  let visibleIds = $state('');
+  const selectedNet = $derived(production ? localNetSeries(production) : null);
+
+  // The production route can use several upstream requests per zone. Wait
+  // for the camera to settle and read only visible tags, one at a time.
+  $effect(() => {
+    if (!fetchNet || !visibleIds) return;
+    const ids = visibleIds.split(',').filter(id => id !== production?.zone);
+    const request = new AbortController();
+    const refresh = async () => {
+      for (const zone of ids) {
+        if (request.signal.aborted) return;
+        if ((netCache.get(zone)?.expires ?? 0) > Date.now()) continue;
+        let value: ReturnType<typeof localNetSeries>|null = null;
+        let wait = FALLBACK_MS;
+        try {
+          const result = await getJson<Production>('/api/v1/live/production', {zone, timeline:'true'}, request.signal);
+          if (result.zone === zone) { value = localNetSeries(result); wait = waitOf(result.next_change_ms); }
+        } catch { /* Leave the compact price tag in place. */ }
+        if (request.signal.aborted) return;
+        netCache.set(zone, {value, expires: Date.now() + wait});
+        if (map && lastView && !map.isMoving()) {
+          renderMarkers(map, lastView);
+          renderContextLabels(map);
+        }
+      }
+      const next = Math.min(...ids.map(id => netCache.get(id)!.expires));
+      if (ids.length) cancel = after(waitOf(next - Date.now()), refresh);
+    };
+    let cancel = after(450, refresh);
+    return () => { cancel(); request.abort(); };
+  });
+
+  function createZoneMarker(currentMap:GLMap,zone:MapSnapshot['zones'][number],active:string,focused:string|null,offset:Coordinate, net:Net) {
     const id=zone.id;
     const element=document.createElement(bare?'div':'button');element.className=`zone-marker${id===active?' active':''}`;element.dataset.zone=id;
     if(element instanceof HTMLButtonElement){element.type='button';element.setAttribute('aria-pressed',String(id===active));}
@@ -156,7 +194,19 @@
     element.title=`${zone.label} · ${zone.price?.value==null?'no price':`${formatValue(zone.price.value)} €/MWh`}`;element.setAttribute('aria-label',bare?element.title:`Open ${element.title}`);
     // Without a role MapLibre would announce the marker as a button.
     if(bare)element.setAttribute('role','img');
-    element.append(tag,price);if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
+    element.append(tag,price);
+    if (net) {
+      const detail = document.createElement('small');
+      const mw = (n:number) => formatValue(Math.round(n));
+      const amount = Math.sign(net.net) * Math.round(Math.abs(net.net));
+      detail.textContent = `${amount > 0 ? '+' : ''}${mw(amount)} MW`;
+      if (amount > 0) detail.className = 'positive';
+      if (amount < 0) detail.className = 'negative';
+      element.append(detail);
+      element.title += ` · Net ${detail.textContent} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW`;
+      element.setAttribute('aria-label', bare ? element.title : 'Open ' + element.title);
+    }
+    if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});
     markers.push(new maplibregl.Marker({element,anchor:'center',offset}).setLngLat([zone.longitude,zone.latitude]).addTo(currentMap));
     if(focused===id) element.focus({preventScroll:true});
   }
@@ -204,7 +254,7 @@
     const segments:ScreenSegment[]=[];
     const byId=new Map((view.data?.zones??[]).map(zone=>[zone.id,zone]));
     for(const border of view.data?.borders??[]) {
-      const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b)continue;
+      const a=byId.get(border.a),b=byId.get(border.b);if(!a||!b||tooSmall(currentMap,border))continue;
       const link=projectedLink(currentMap,a,b,border.flow.value);if(!link)continue;
       const path=link.path.map(point=>currentMap.project(point));
       for(let i=1;i<path.length;i++)segments.push({ax:path[i-1].x,ay:path[i-1].y,bx:path[i].x,by:path[i].y});
@@ -284,8 +334,23 @@
       if(link)reserved=selectLabels([flowLabelCandidate(selectedLink,link,true)],width,height,1);
     }
     const visibleZones=selectLabels(zoneCandidates,width,height,zoneCandidates.length,reserved);
+    const detailed = effectiveZoom(currentMap) >= 5.2;
+    visibleIds = detailed && fetchNet ? visibleZones.map(m => m.id).join(',') : '';
+    const details = new Map<string, Net>();
+    if (detailed) {
+      for (const marker of visibleZones) {
+        const series = marker.id === production?.zone ? selectedNet : fetchNet ? netCache.get(marker.id)?.value : null;
+        const net = series && localNet(series, netHour);
+        if (!net) continue;
+        const expanded = {...marker, width: 86*display, height: 45*display};
+        const others = visibleZones.filter(m => m !== marker);
+        if (!selectLabels([expanded],width,height,1,[...reserved,...others]).length) continue;
+        Object.assign(marker, expanded);
+        details.set(marker.id, net);
+      }
+    }
     for(const marker of visibleZones) {const zone=byId.get(marker.id);if(zone){const point=currentMap.project([zone.longitude,zone.latitude]);
-      createZoneMarker(currentMap,zone,active,focused,[marker.x-point.x,marker.y-point.y]);}}
+      createZoneMarker(currentMap,zone,active,focused,[marker.x-point.x,marker.y-point.y],details.get(marker.id) ?? null);}}
     const borderCandidates:LabelCandidate[]=[];
     for(const border of data?.borders??[]) {
       const link=projected.get(border.id);if(!link)continue;
@@ -298,6 +363,7 @@
   }
   function updateMap(data: MapSnapshot | null, active: string,activeSeries?:string) {
     const currentMap=map;if(!currentMap)return;
+    zoomedOut=effectiveZoom(currentMap)<ALL_FLOWS_ZOOM;
     lastView={data,active,activeSeries};
     const byId=new Map((data?.zones??[]).filter(zone=>isGeometryZone(zone.id)).map(zone=>[zone.id,zone]));
     for(const feature of zones.features) {
@@ -369,7 +435,7 @@
     return undefined;
   }
   $effect(() => { if (loaded && map) { void theme; void display; applyTheme(map); } });
-  $effect(() => { void theme; void allFlows; void display; void placedArrow; if (loaded) updateMap(snapshot, selected,selectedSeries); });
+  $effect(() => { void theme; void netHour; void fetchNet; void selectedNet; void allFlows; void display; void placedArrow; if (loaded) updateMap(snapshot, selected,selectedSeries); });
   // A panel over the map must not hide the zone it describes.
   $effect(() => {
     const id=selected,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
@@ -412,7 +478,7 @@
       // Each settled camera change reprojects the constant-screen-size glyphs.
       // Do not repeatedly rebuild DOM markers or recalculate polygon anchors
       // during MapLibre's own pan/zoom animation.
-      map.on('moveend',()=>{if(map)lookCloser(map);if(map)zoomedOut=map.getZoom()<allFlowsZoom();if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.activeSeries);});
+      map.on('moveend',()=>{if(map)lookCloser(map);if(map&&lastView)updateMap(lastView.data,lastView.active,lastView.activeSeries);});
       map.on('idle',()=>{if(map)renderContextLabels(map);});
       map.on('click', event => {
         if(!map||!loaded)return;
@@ -454,7 +520,7 @@
     <div class="map-fallback" role="status"><strong>Map unavailable</strong><p>WebGL could not be opened. All readings remain available in the text tables.</p></div>
   {:else if !bare}
     <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
-    <span class="map-reference">{zoomedOut&&!allFlows?`ZOOM IN FOR FLOWS UNDER ${LARGE_FLOW_MW} MW`:'SCHEMATIC FLOW · NOT CABLE ROUTES'}</span>
+    <span class="map-reference">{zoomedOut&&!allFlows?'ZOOM IN FOR MORE FLOWS':'SCHEMATIC FLOW · NOT CABLE ROUTES'}</span>
   {/if}
   {@render overlay?.()}
 </div>
@@ -485,6 +551,9 @@
   .map-buttons button { padding: 7px 10px; }
   .map-reference { position:absolute; bottom:34px; right:10px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
   .map-wrap :global(.zone-marker) { display:grid; justify-items:center; padding:0 3px; min-width:0; background:transparent; border:0; text-align:center; color:var(--map-ink,#fff); line-height:1.05; text-shadow:var(--map-halo); cursor:pointer; }
+  .map-wrap :global(.zone-marker small) { white-space:nowrap; font:750 calc(11px * var(--s,1))/1.2 system-ui; margin-top:2px; }
+  .map-wrap :global(.zone-marker small.positive) { color:var(--map-positive,#64f0af); }
+  .map-wrap :global(.zone-marker small.negative) { color:var(--map-full,#ff6464); }
   .map-wrap :global(.zone-marker strong) { font-size:calc(10px * var(--s,1)); font-weight:700; letter-spacing:.04em; }
   .map-wrap :global(.zone-marker span) { font-size:calc(16px * var(--s,1)); font-weight:800; white-space:nowrap; }
   .map-wrap :global(.zone-marker.active span) { text-decoration:underline; text-underline-offset:2px; }

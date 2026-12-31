@@ -287,6 +287,10 @@ impl Store {
         })
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.only_read
+    }
+
     /// Leaves the file as it is: every read counts as failed, in this process only.
     pub fn only_read(self) -> Self {
         Self {
