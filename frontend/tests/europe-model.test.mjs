@@ -37,12 +37,12 @@ test('capacity share is absent without a maximum and may exceed 100 %', () => {
 
 test('arrow colour and overview follow the share of capacity', () => {
   assert.deepEqual([undefined, 69, 70, 89, 90, 116].map(loadLevel), ['normal', 'normal', 'warn', 'warn', 'full', 'full']);
-  assert.equal(isMinorFlow(699, undefined), true);
-  assert.equal(isMinorFlow(-700, undefined), false);
-  assert.equal(isMinorFlow(300, 95), false);
-  assert.equal(isMinorFlow(400, 85), false);
-  assert.equal(isMinorFlow(400, 69), true);
-  assert.equal(isMinorFlow(null, undefined), true);
+  assert.equal(isMinorFlow(699, undefined, 4.8), true);
+  assert.equal(isMinorFlow(-700, undefined, 4.8), false);
+  assert.equal(isMinorFlow(300, 95, 4.8), false);
+  assert.equal(isMinorFlow(400, 85, 4.8), false);
+  assert.equal(isMinorFlow(400, 69, 4.8), true);
+  assert.equal(isMinorFlow(null, undefined, 4.8), true);
 });
 test('the production mix takes each type\'s newest value', () => {
   const mix = latestMix({ generation: [
@@ -85,4 +85,12 @@ test('towns appear as the map is zoomed in, capitals first', () => {
   assert.deepEqual(names(5), []);
   assert.deepEqual(names(5.6), ['Capital', 'City']);
   assert.deepEqual(names(8.5), ['Capital', 'City', 'Town']);
+});
+
+test('zoom progressively reveals smaller flows and finally zeroes and gaps', () => {
+  const flows = [[1500], [-900, 90], [899, 100], [700], [250], [249], [0], [null]];
+  const visible = zoom => flows.filter(([mw, share]) => !isMinorFlow(mw, share, zoom));
+  for (const [zoom, count] of [[4.49, 2], [4.5, 4], [5.3, 5], [6, 8]]) {
+    assert.deepEqual(visible(zoom), flows.slice(0, count));
+  }
 });

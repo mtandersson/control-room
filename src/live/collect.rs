@@ -49,6 +49,8 @@ pub(super) struct Entry {
     /// Not to be picked again until the read under way has answered, however
     /// long that waits for its turn.
     pub reading: bool,
+    pub requested: Option<DateTime<Utc>>,
+    pub retry_gap: Option<(DateTime<Utc>, DateTime<Utc>)>,
     /// Where the values came from, as the rights registry names it.
     pub sources: Vec<&'static str>,
     /// Everything there was until then has been read.
@@ -449,15 +451,20 @@ impl Collector {
             entry.due = Some(asked + spec.refresh());
             return;
         }
-        let back = {
+        let (back, requested) = {
             let cache = self.cache.lock().await;
             let entry = cache.entries.get(&spec.id);
-            entry.map_or(spec.group.kept(), |e| e.lookback(spec, asked))
+            let usual = entry.map_or(spec.group.kept(), |e| e.lookback(spec, asked));
+            let requested = entry.and_then(|e| e.requested);
+            // Include the interval containing the requested instant, even at
+            // the oldest hour of the slider and across a slow collector queue.
+            let back = requested.map_or(usual, |at| usual.max(asked - at + Duration::hours(1)));
+            (back, requested)
         };
         let result = self.read(spec, back).await;
         let now = Utc::now();
         match result {
-            Some(reply) => {
+            Some(mut reply) => {
                 // Up to the last value, because what came late is still to be
                 // read. A partial answer is read again from the start, and the
                 // ECB gives only the latest rate.
@@ -465,6 +472,23 @@ impl Collector {
                 let values = reply.series.iter().flat_map(|(_, values)| values);
                 let until = values.map(|v| v.end).max().map(|end| end.min(asked));
                 let until = until.filter(|&until| whole && until > asked - back);
+                // Keep fresh direct values even when the requested interval
+                // is available only through the Grid API.
+                if let Some(at) = requested.filter(|at| {
+                    reply.series.iter().any(|(key, _)| key.source == "entsoe")
+                        && !spec.direct_only
+                        && *at < asked - Duration::hours(1)
+                        && !reply
+                            .series
+                            .iter()
+                            .flat_map(|(_, v)| v)
+                            .any(|v| v.start <= *at && *at < v.end)
+                }) && let Some(extra) = self
+                    .read_grid(spec, at - Duration::hours(1), at + Duration::hours(1))
+                    .await
+                {
+                    reply.series.push((spec.key(false), extra));
+                }
                 let answer = Answer {
                     covers: until.map(|until| (asked - back, until)),
                     ..Answer::new(&spec.job, reply.series)
@@ -477,6 +501,7 @@ impl Collector {
             let stored = self.stored(spec, now).await;
             let mut cache = self.cache.lock().await;
             let entry = cache.entries.entry(spec.id.clone()).or_default();
+            let retry_gap = entry.retry_gap;
             match stored {
                 Ok(stored) => *entry = stored,
                 Err(error) => {
@@ -486,6 +511,12 @@ impl Collector {
                     entry.due = Some(now + RETRY);
                 }
             }
+            entry.requested = None;
+            entry.retry_gap = if requested.is_some() {
+                Some((asked - back, now + RETRY))
+            } else {
+                retry_gap
+            };
         }
     }
 

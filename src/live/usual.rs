@@ -323,8 +323,10 @@ impl Service {
             types: Vec::new(),
             source: None,
         };
-        // GB's production is Elexon's, whose earlier years are not read.
-        let Some(credit) = credit().filter(|_| entity != "GB") else {
+        // The ENTSO-E baseline does not describe Elexon or Energinet plant classes.
+        let Some(credit) =
+            credit().filter(|_| !matches!(entity.as_str(), "GB" | "DK-DK1" | "DK-DK2"))
+        else {
             return Ok(body);
         };
         let missing = self.missing(&zone, now).await?;

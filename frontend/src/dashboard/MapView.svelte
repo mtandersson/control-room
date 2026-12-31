@@ -20,7 +20,8 @@
 <section class="map-page" aria-label="Prices and physical flows">
   <h2 class="sr-only">Day-ahead prices and physical flows</h2>
   <div class={['map-stage', panel && 'with-panel', data.when !== null && 'with-past']}>
-    <EnergyMap {theme} {display} {allFlows} snapshot={data.shown} selected={data.zoneId} onSelect={onSelectZone}
+    <EnergyMap fetchNet={data.europe?.progress.keyed === true} netHour={data.when === null ? null : data.drawnAt}
+      production={data.when === null ? data.production : null} {theme} {display} {allFlows} snapshot={data.shown} selected={data.zoneId} onSelect={onSelectZone}
       onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={panel}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
       {#snippet overlay()}

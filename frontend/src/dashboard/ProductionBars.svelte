@@ -30,7 +30,7 @@
     <p>Normal is the middle value at the same hour, within 15 days of today's date, in up to three earlier years. Above and below are outside what nine days in ten had.</p>
   {:else if usual?.reading}<p>Reading earlier years to show what is normal…</p>{/if}
   {#if behind}<p class="behind">The source is late: most values are from {formatInstant(mix.at!)}.</p>{/if}
-  <p>ENTSO-E via Rebase{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
+  <p>{production?.generation_source === 'rebase-energinet' ? 'Energinet via Rebase (preliminary)' : production?.generation_source === 'elexon' ? 'Elexon' : 'ENTSO-E via Rebase'}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'ok' ? '' : '. Last refresh failed; showing earlier values.'}</p>
 {:else}
   <p>{error || (production ? 'No production values for this zone.' : 'Reading production…')}</p>
 {/if}

@@ -27,24 +27,67 @@ async fn snapshot(
     zone: Option<&str>,
     at: Option<DateTime<Utc>>,
 ) -> Snapshot {
-    let cache = collector.current().await;
+    let mut cache = collector.current().await;
     let now = Utc::now();
     let kept = now - Duration::days(KEPT_DAYS - 2);
-    // Without the grant, nothing stored is shown either.
-    let Some(at) = at.filter(|&at| at < kept && reviewed()) else {
-        return view(collector, &cache, zone, now, at);
+    let mut frame = if let Some(at) = at.filter(|&at| at < kept && reviewed()) {
+        drop(cache);
+        let past = collector.past(at).await.unwrap_or_else(|error| {
+            eprintln!("Cannot read from the database: {error}");
+            Cache::default()
+        });
+        cache = collector.current().await;
+        let mut frame = view(collector, &past, zone, now, Some(at));
+        frame.progress = collector.progress(&cache);
+        frame
+    } else {
+        view(collector, &cache, zone, now, at)
     };
-    let progress = collector.progress(&cache);
-    let next_change_ms = next_change(collector, &cache, now, &progress, false);
-    drop(cache);
-    let past = collector.past(at).await.unwrap_or_else(|error| {
-        eprintln!("Cannot read from the database: {error}");
-        Cache::default()
-    });
-    Snapshot {
-        progress,
-        next_change_ms,
-        ..view(collector, &past, zone, now, Some(at))
+    if reviewed() && at.is_none_or(|t| t >= now - Duration::days(KEPT_DAYS) - Duration::hours(1)) {
+        request_missing_flows(collector, &mut cache, &mut frame);
+    }
+    let empty = frame.borders.iter().all(|b| b.flow.is_none());
+    frame.next_change_ms = next_change(collector, &cache, now, &frame.progress, empty);
+    frame
+}
+
+/// Reuse the collector's pacing and single in-flight read per series.
+/// A frame with a gap in progress must not enter the slider's settled cache.
+fn request_missing_flows(collector: &Collector, cache: &mut Cache, view: &mut Snapshot) {
+    if collector.store.is_read_only() {
+        return;
+    }
+    let now = view.generated_at;
+    let at = view.at.unwrap_or(now);
+    for (border, shown) in collector.catalog.borders.iter().zip(&mut view.borders) {
+        if shown.flow.is_some() {
+            continue;
+        }
+        let id = super::series::SeriesId {
+            entity: border.entity.clone(),
+            name: super::series::FLOW.into(),
+        };
+        let entry = cache.entries.entry(id).or_default();
+        // New series already have a full initial collection scheduled.
+        if entry.due.is_none() && !entry.reading {
+            continue;
+        }
+        if !entry.reading
+            && entry
+                .retry_gap
+                .is_none_or(|(from, until)| at < from || now >= until)
+        {
+            // Keep the normal oldest-due ordering so gaps cannot starve
+            // initial reads or overdue prices and capacities.
+            entry.due = entry.due.map(|due| due.min(now));
+            entry.requested = Some(entry.requested.map_or(at, |old| old.min(at)));
+        }
+        if entry.reading || entry.requested.is_some() {
+            shown.flow_status = "pending";
+            if entry.values.is_some() || entry.failed {
+                view.progress.read = view.progress.read.saturating_sub(1);
+            }
+        }
     }
 }
 
@@ -491,6 +534,64 @@ mod tests {
         let own = borders.filter(|b| b.a == "FR" || b.b == "FR").count();
         assert_eq!(view.flow_series.len(), own);
         assert!(view.flow_series.iter().all(|f| f.points.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_gap_reopens_a_settled_flow_and_is_filled_by_the_collector() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let europe = service(fake(calls.clone())).await;
+        let spec = europe.specs.iter().find(|s| s.id.name == FLOW).unwrap();
+        let now = Utc::now();
+        let at = now - Duration::hours(38);
+        let id = spec.id.clone();
+        let job = spec.job.clone();
+        europe
+            .store
+            .save(
+                Answer {
+                    covers: Some((now - Duration::hours(36), now)),
+                    ..Answer::new(
+                        &job,
+                        vec![(
+                            spec.key(false),
+                            vec![Value::new(now - Duration::hours(1), now, 7.0)],
+                        )],
+                    )
+                },
+                now,
+            )
+            .await;
+        let entry = europe.stored(spec, now).await.unwrap();
+        europe.cache.lock().await.entries.insert(id.clone(), entry);
+        let index = europe
+            .catalog
+            .borders
+            .iter()
+            .position(|b| b.entity == id.entity)
+            .unwrap();
+        let view = snapshot(&europe, None, Some(at)).await;
+        assert_eq!(view.borders[index].flow_status, "pending");
+        assert_eq!(view.progress.read, 0);
+        {
+            let cache = europe.cache.lock().await;
+            assert!(cache.entries[&id].due.unwrap() <= Utc::now());
+            assert_ne!(europe.due(&cache, now).unwrap().id, id);
+            assert_eq!(cache.entries[&id].requested, Some(at));
+        }
+        europe.refresh(spec).await;
+        let view = snapshot(&europe, None, Some(at)).await;
+        assert_eq!(view.borders[index].flow.unwrap().mw, 30.0);
+        assert_eq!(view.progress.read, 1);
+        let older = now - Duration::hours(60);
+        snapshot(&europe, None, Some(older)).await;
+        assert_eq!(
+            europe.cache.lock().await.entries[&id].requested,
+            Some(older)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        europe.refresh(spec).await;
+        snapshot(&europe, None, Some(older)).await;
+        assert!(europe.cache.lock().await.entries[&id].requested.is_none());
     }
 
     #[tokio::test]

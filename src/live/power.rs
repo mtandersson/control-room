@@ -22,6 +22,19 @@ use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
 pub(super) const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
+const DANISH_GENERATION: &str = "production.realised_output.production_per_plant_class.";
+const DANISH_CLASSES: [&str; 5] = [
+    "offshore_wind",
+    "onshore_wind",
+    "plants_ge_100mw",
+    "plants_lt_100mw",
+    "solar",
+];
+
+fn danish(zone: &str) -> bool {
+    matches!(zone, "DK_1" | "DK2")
+}
+
 const REALISED_LOAD: &str = "consumption.realised_load.";
 /// What the zone uses: its load, which leaves out what storage takes in, and
 /// that part. Name in the Grid API, name served here.
@@ -43,6 +56,8 @@ const FREQUENCY_TTL: Duration = Duration::minutes(1);
 const PRODUCTION_RETRY: Duration = Duration::minutes(5);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 pub(super) const GENERATION_HOURS: i64 = 30;
+// Serve the oldest selectable hour from storage without extending upstream reads.
+const TIMELINE_HOURS: i64 = 7 * 24 + 1;
 const SETTLED_DAYS: i64 = 10;
 /// Samples older than this are not shown.
 const FREQUENCY_MINUTES: i64 = 45;
@@ -108,6 +123,7 @@ enum Kind {
 impl Kind {
     fn job(self, zone: &str) -> String {
         let name = match self {
+            Self::Generation if danish(zone) => "generation-energinet",
             Self::Generation => "generation",
             Self::Consumption => "consumption",
             Self::Settled => "settled",
@@ -130,6 +146,29 @@ impl Kind {
             Self::Settled => ("rebase-esett", "settled-production"),
         }
     }
+}
+
+// These are five simultaneous meter readings, not intermittent fuel types.
+// Never let missing classes or a gap between samples count as generation.
+fn complete_danish_intervals(mut read: Read) -> Option<Read> {
+    let mut counts = BTreeMap::new();
+    for class in DANISH_CLASSES {
+        let series = read.series.iter().find(|s| s.kind == class)?;
+        for p in &series.points {
+            if p.end - p.start == Duration::minutes(5) {
+                *counts.entry(p.start).or_insert(0usize) += 1;
+            }
+        }
+    }
+    for series in &mut read.series {
+        series
+            .points
+            .retain(|p| counts.get(&p.start) == Some(&DANISH_CLASSES.len()));
+        if series.points.is_empty() {
+            return None;
+        }
+    }
+    Some(read)
 }
 
 /// One many-series read: what answered, and the types that could not be read.
@@ -185,6 +224,11 @@ pub(super) async fn listing(fetch: &Fetch, entity: &str) -> Option<Vec<(String, 
                         || i.name
                             .strip_prefix(REALISED_LOAD)
                             .is_some_and(|name| CONSUMPTION.iter().any(|(grid, _)| *grid == name))))
+                    || (matches!(entity, "DK-DK1" | "DK-DK2")
+                        && i.provider == "energinet"
+                        && i.name
+                            .strip_prefix(DANISH_GENERATION)
+                            .is_some_and(|class| DANISH_CLASSES.contains(&class)))
                     || (i.provider == "esett" && i.name.starts_with(SETTLED))
             })
             .map(|i| (i.name, i.provider))
@@ -285,7 +329,11 @@ impl Power {
                             .into_iter()
                             .map(|(kind, points)| TypeSeries {
                                 kind,
-                                points: timed(points),
+                                points: if prefix == DANISH_GENERATION {
+                                    points
+                                } else {
+                                    timed(points)
+                                },
                             })
                             .collect(),
                         failed,
@@ -302,7 +350,12 @@ impl Power {
         let mut due = Vec::new();
         for kind in [Kind::Generation, Kind::Consumption, Kind::Settled] {
             let read = self.store.fetched(&kind.job(zone)).await?;
-            if allowed(kind.rights().0, kind.rights().1).is_some()
+            let provider = if matches!(kind, Kind::Generation) && danish(zone) {
+                "rebase-energinet"
+            } else {
+                kind.rights().0
+            };
+            if allowed(provider, kind.rights().1).is_some()
                 && Fetched::due(read, now, PRODUCTION_TTL, PRODUCTION_RETRY)
             {
                 due.push(kind);
@@ -336,9 +389,13 @@ impl Power {
         }
         let names = listing(&self.fetch, entity).await;
         for kind in due {
-            let (source, series) = kind.rights();
+            let (source, series) = match kind {
+                Kind::Generation if danish(zone) => ("rebase-energinet", "generation"),
+                _ => kind.rights(),
+            };
             let today = now.with_timezone(&Stockholm).date_naive();
             let (prefix, provider, from, to) = match kind {
+                Kind::Generation if danish(zone) => (DANISH_GENERATION, "energinet", hours, now),
                 Kind::Generation => (GENERATION, "entsoe", hours, now),
                 Kind::Consumption => (REALISED_LOAD, "entsoe", hours, now),
                 Kind::Settled => (
@@ -353,6 +410,11 @@ impl Power {
                     self.many(entity, prefix, provider, names, from, to).await
                 }
                 _ => None,
+            };
+            let result = if prefix == DANISH_GENERATION {
+                result.and_then(complete_danish_intervals)
+            } else {
+                result
             };
             self.keep(kind, zone, source, result, now).await;
         }
@@ -433,7 +495,12 @@ impl Power {
         Ok(found)
     }
 
-    async fn production(&self, id: String, entity: String) -> Result<Production, sqlx::Error> {
+    async fn production(
+        &self,
+        id: String,
+        entity: String,
+        timeline: bool,
+    ) -> Result<Production, sqlx::Error> {
         let lock = self
             .reading
             .lock()
@@ -448,9 +515,15 @@ impl Power {
         let zone = zone_id(&entity).unwrap_or(&entity);
         let provider = match entity.as_str() {
             "GB" => "elexon",
+            _ if danish(zone) => "rebase-energinet",
             _ => Kind::Generation.rights().0,
         };
-        let hours = now - Duration::hours(GENERATION_HOURS);
+        let hours = now
+            - Duration::hours(if timeline {
+                TIMELINE_HOURS
+            } else {
+                GENERATION_HOURS
+            });
         let today = now.with_timezone(&Stockholm).date_naive();
         let first = midnight(today - Duration::days(SETTLED_DAYS));
         let generation = self
@@ -488,6 +561,7 @@ impl Power {
             generated_at: now,
             next_change_ms: left.min().unwrap_or(PRODUCTION_RETRY).num_milliseconds(),
             zone: id,
+            generation_source: provider,
             generation_status: Fetched::status(generation.read),
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
             generation: generation.data,
@@ -583,6 +657,7 @@ struct Production {
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
     zone: String,
+    generation_source: &'static str,
     generation_status: &'static str,
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
@@ -621,6 +696,8 @@ struct Frequency {
 #[derive(Deserialize)]
 struct Selection {
     zone: Option<String>,
+    #[serde(default)]
+    timeline: bool,
 }
 
 fn reply<T: Serialize>(body: T) -> Response {
@@ -642,7 +719,9 @@ async fn production(
         return StatusCode::NOT_FOUND.into_response();
     };
     // A task of its own: a disconnecting client must not cancel the read.
-    match tokio::spawn(async move { service.production(id, entity).await }).await {
+    match tokio::spawn(async move { service.production(id, entity, selection.timeline).await })
+        .await
+    {
         Ok(Ok(body)) => reply(body),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -680,7 +759,13 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             let path: Vec<&str> = url.path().split('/').collect();
             let entity = path[4].to_owned();
-            let body = if path.len() == 6 {
+            let body = if matches!(entity.as_str(), "DK-DK1" | "DK-DK2") {
+                let mut names: Vec<_> = DANISH_CLASSES.iter().map(|name| json!({"name":format!("{DANISH_GENERATION}{name}"),"provider":"energinet"})).collect();
+                names.push(json!({"name":format!("{GENERATION}solar"),"provider":"entsoe"}));
+                names
+                    .push(json!({"name":format!("{REALISED_LOAD}total_load"),"provider":"entsoe"}));
+                json!({"id":entity,"timeseries":names})
+            } else if path.len() == 6 {
                 json!({"id":entity,"timeseries":[
                     {"name":format!("{GENERATION}nuclear"),"provider":"entsoe"},
                     {"name":format!("{GENERATION}solar"),"provider":"entsoe"},
@@ -717,6 +802,13 @@ mod tests {
                 .map(|asked| {
                     let mut series = asked.clone();
                     let name = asked["name"].as_str().unwrap();
+                    if name.starts_with(DANISH_GENERATION) {
+                        series["unit"] = "MW".into();
+                        series["resolution"] = "PT5M".into();
+                        series["points"] = (0..13).filter(|i| *i != 12 || !name.ends_with("solar"))
+                            .map(|i| json!({"valid_time":iso(start + Duration::minutes(60 + i*5)), "value":10.0})).collect();
+                        return series;
+                    }
                     // Solar has nothing in the window.
                     let hours = if name.ends_with("solar") {
                         0
@@ -760,6 +852,28 @@ mod tests {
     const SE3: &str = "/api/v1/live/production?zone=SE3";
 
     #[tokio::test]
+    async fn danish_zones_use_only_complete_energinet_samples_and_entsoe_load() {
+        let app = app(Arc::default()).await;
+        for zone in ["DK_1", "DK2"] {
+            let (_, body) = request(
+                &app,
+                &format!("/api/v1/live/production?zone={zone}"),
+                "localhost",
+            )
+            .await;
+            assert_eq!(body["generation_source"], "rebase-energinet");
+            let series = body["generation"].as_array().unwrap();
+            assert_eq!(series.len(), 5);
+            assert!(
+                series
+                    .iter()
+                    .all(|s| s["points"].as_array().unwrap().len() == 12)
+            );
+            assert_eq!(body["consumption"][0]["type"], "load");
+        }
+    }
+
+    #[tokio::test]
     async fn production_is_read_once_per_zone_and_kept_apart_by_type() {
         let calls = Arc::new(AtomicUsize::new(0));
         let app = app(calls.clone()).await;
@@ -799,7 +913,7 @@ mod tests {
             })
         });
         let power = Power::new(fetch, post, Store::in_memory().await.unwrap());
-        let read = power.production("SE3".into(), "SE-SE3".into()).await;
+        let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
         let body = read.unwrap();
         for series in body.generation.iter().chain(&body.consumption) {
             let mut points = series.points.iter();
@@ -845,7 +959,7 @@ mod tests {
         });
         let power = Power::new(fetch, post, Store::in_memory().await.unwrap());
         let read = async || {
-            let read = power.production("SE3".into(), "SE-SE3".into()).await;
+            let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
             read.unwrap()
         };
         assert_eq!(read().await.generation_status, "ok");
