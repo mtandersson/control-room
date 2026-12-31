@@ -70,8 +70,18 @@ const mix = (zone, level) => ({
   source: { provider: 'esett', ...credit('esett', 'Invented settlement') },
 });
 
+// The API's trend days are Stockholm calendar labels. Shift those labels,
+// not local instants: Stockholm may already be on the next calendar date,
+// and successive local midnights are not always 24 hours apart.
+const stockholmDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' });
+const calendarDay = (ago, instant = Date.now()) =>
+  iso(Date.parse(stockholmDate.format(instant)) - ago * 24 * HOUR).slice(0, 10);
+assert.equal(calendarDay(0, Date.parse('2026-12-31T23:30:00Z')), '2027-01-01');
+assert.equal(calendarDay(1, Date.parse('2026-12-31T23:30:00Z')), '2026-12-31');
+assert.equal(calendarDay(0, Date.parse('2026-03-29T22:30:00Z')), '2026-03-30');
+assert.equal(calendarDay(1, Date.parse('2026-03-29T22:30:00Z')), '2026-03-29');
 // Two days with a gap between them, the older one incomplete and negative.
-const day = (ago, mean, partial) => ({ date: new Date(Date.now() - ago * 24 * HOUR).toISOString().slice(0, 10), mean, min: mean - 1, max: mean + 1, partial });
+const day = (ago, mean, partial) => ({ date: calendarDay(ago), mean, min: mean - 1, max: mean + 1, partial });
 const trend = zone => ({ mode: 'private-live-trend', zone,
   price: { status: 'ok', days: [day(4, -2, true), day(3, 0, false), day(2, 40, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] },
   load: { status: 'ok', days: [{ ...day(3, 7000, false), missing: 'an invented region' }, day(2, 9000, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] } });
@@ -445,8 +455,9 @@ try {
   const barCount = (section, fill) => evaluate(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length`);
   const hoverBar = async (section, fill, index) => {
     await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
-    // ECharts changes the hovered bar's fill; wait for its normal style again.
-    await until(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length>${index}`);
+    // ECharts restores the hovered bar's fill before its tooltip disappears.
+    // The rich-text tooltip can cover the next bar and intercept the mouse.
+    await until(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length>${index} && !document.querySelector(${JSON.stringify(`${section} .chart svg [fill="#14283a"]`)})`);
     const [x,y] = await evaluate(`(()=>{const bars=[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x);const bar=bars[${index}];bar.scrollIntoView({block:'center'});const r=bar.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
     await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
   };
