@@ -11,6 +11,11 @@
       "description": "Major versions of the Svelte plugin require a matching major version of Vite",
       "matchPackageNames": ["vite", "@sveltejs/vite-plugin-svelte"],
       "groupName": "vite"
+    },
+    {
+      "description": "svelte-check only has experimental support for TypeScript 7, which also needs another package and tsconfig setting",
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
     }
   ]
 }
