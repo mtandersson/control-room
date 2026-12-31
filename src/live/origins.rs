@@ -307,8 +307,20 @@ impl Origin {
     /// What was read of all pages, as it is to be stored. `parts` holds one read
     /// per entity.
     pub(super) fn shaped(&self, mut parts: Vec<Read>) -> Option<Read> {
+        if !self.parts.is_empty() && parts.len() != self.parts.len() {
+            return None;
+        }
         if parts.len() > 1 {
-            let points = parts.iter().map(|p| Some(&p.series.first()?.points));
+            // The Irish single market needs each part's actual total load.
+            // A surviving storage-only series is never a substitute.
+            let load = CONSUMPTION[0].0;
+            let points = parts.iter().map(|p| {
+                if p.failed.iter().any(|kind| kind == load) {
+                    return None;
+                }
+                let s = p.series.iter().find(|s| s.kind == load)?;
+                (!s.points.is_empty()).then_some(&s.points)
+            });
             let points: Option<Vec<_>> = points.collect();
             return Some(Read {
                 series: vec![TypeSeries {
@@ -460,6 +472,24 @@ mod tests {
         assert_eq!(sum.unwrap().series[0].points, hours(1..3, 48.0));
         let silent = EIRGRID_LOAD.shaped(vec![part(0..3, 40.0), Read::default()]);
         assert!(silent.is_none());
+        let storage = || series("pumped_storage_pumping_load", hours(0..3, 5.0));
+        assert!(
+            EIRGRID_LOAD
+                .shaped(vec![
+                    part(0..3, 40.0),
+                    read(vec![storage()], &["total_load"])
+                ])
+                .is_none()
+        );
+        assert!(EIRGRID_LOAD.shaped(vec![part(0..3, 40.0)]).is_none());
+        // Other series can precede the load in the API response.
+        let sum = EIRGRID_LOAD
+            .shaped(vec![
+                read(vec![storage(), series("total_load", hours(0..3, 40.))], &[]),
+                part(1..5, 8.),
+            ])
+            .unwrap();
+        assert_eq!(sum.series[0].points, hours(1..3, 48.));
     }
 
     #[test]

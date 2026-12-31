@@ -16,8 +16,9 @@ use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 /// How far back a zone's hours are read and shown.
 pub(super) fn generation_hours(zone: &str) -> i64 {
@@ -263,11 +264,22 @@ pub(super) struct Power {
     post: Post,
     /// One lock per zone, so that two requests do not read the same and a slow
     /// read holds up only its own zone.
-    reading: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    reading: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
+    foreground: watch::Sender<usize>,
+    batch_limit: usize,
     /// One lock per area, so a hanging source holds up only its own.
     frequency: [Mutex<Samples>; AREAS.len()],
     store: Store,
     parts: Arc<Parts>,
+}
+
+/// Foreground callers can cancel a low-priority origin read, including while
+/// it awaits the upstream provider. Dropping the guard always releases interest.
+struct Foreground(watch::Sender<usize>);
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 impl Power {
@@ -276,10 +288,96 @@ impl Power {
             parts: Arc::new(Parts::new(fetch.clone(), store.clone(), entsoe)),
             fetch,
             post,
-            reading: Mutex::default(),
+            reading: Arc::default(),
+            foreground: watch::Sender::default(),
+            batch_limit: usize::MAX,
             frequency: Default::default(),
             store,
         }
+    }
+
+    fn foreground(&self) -> Foreground {
+        self.foreground.send_modify(|count| *count += 1);
+        Foreground(self.foreground.clone())
+    }
+
+    async fn zone_lock(&self, entity: &str) -> Arc<Mutex<()>> {
+        self.reading
+            .lock()
+            .await
+            .entry(entity.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// The same storage and zone locks, with a stricter network reader.
+    pub(super) fn background_reader(&self, fetch: Fetch, post: Post, keyed: bool) -> Self {
+        Self {
+            fetch,
+            post,
+            reading: self.reading.clone(),
+            foreground: self.foreground.clone(),
+            batch_limit: if keyed { 8 } else { 2 },
+            frequency: Default::default(),
+            store: self.store.clone(),
+            parts: self.parts.clone(),
+        }
+    }
+
+    /// One eligible origin, no interactive response assembly or additional
+    /// German operator queries. Pacing deferral does not invalidate live data.
+    pub(super) async fn background_origin(
+        &self,
+        entity: &str,
+        zone: &str,
+        origin: &Origin,
+        deferred: &AtomicBool,
+    ) -> Result<bool, sqlx::Error> {
+        deferred.store(false, Ordering::Relaxed);
+        if self.store.is_read_only()
+            || origin.kind == Kind::Settled
+            || allowed(origin.source, origin.rights).is_none()
+        {
+            return Ok(false);
+        }
+        let mut foreground = self.foreground.subscribe();
+        if *foreground.borrow() != 0 {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        }
+        let lock = self.zone_lock(entity).await;
+        let Ok(_only) = lock.try_lock() else {
+            deferred.store(true, Ordering::Relaxed);
+            return Ok(false);
+        };
+        let now = Utc::now();
+        let read = self.store.fetched(&origin.job(zone)).await?;
+        // Interactive requests still keep their own short retry period.
+        if !Fetched::due(read, now, PRODUCTION_TTL, Duration::hours(1)) {
+            return Ok(false);
+        }
+        let from = now - Duration::hours(generation_hours(zone));
+        let answer = async {
+            let mut listed = BTreeMap::new();
+            self.read_origin(entity, origin, &mut listed, from, now)
+                .await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = foreground.wait_for(|count| *count != 0) => {
+                deferred.store(true, Ordering::Relaxed);
+                return Ok(false);
+            },
+            result = answer => result,
+        };
+        if deferred.load(Ordering::Relaxed)
+            || *foreground.borrow() != 0
+            || allowed(origin.source, origin.rights).is_none()
+        {
+            return Ok(false);
+        }
+        self.keep(origin, zone, result, Utc::now()).await;
+        Ok(true)
     }
 
     /// Many series over one range in one request, following pages. Returns
@@ -292,11 +390,6 @@ impl Power {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Option<Read> {
-        #[derive(Deserialize)]
-        struct Page {
-            series: Vec<Series>,
-            next: Option<String>,
-        }
         let wanted: Vec<&str> = names
             .iter()
             .filter(|(name, provider)| origin.kind_of(name, provider).is_some())
@@ -304,6 +397,46 @@ impl Power {
             .collect();
         if wanted.is_empty() {
             return Some(Read::default());
+        }
+        let mut all = Read::default();
+        for batch in wanted.chunks(self.batch_limit) {
+            match self.many_batch(entity, origin, batch, from, to).await {
+                Some(read) => {
+                    all.series.extend(read.series);
+                    all.failed.extend(read.failed);
+                }
+                // Independent fuel series that answered in an earlier batch
+                // still have valid intervals. Composite origins shape them
+                // after the full read (and fail closed if a part is required).
+                None if self.batch_limit != usize::MAX => {
+                    all.failed.extend(
+                        batch
+                            .iter()
+                            .filter_map(|name| origin.kind_of(name, origin.provider))
+                            .map(str::to_owned),
+                    );
+                }
+                None => return None,
+            }
+        }
+        if all.series.is_empty() && !all.failed.is_empty() {
+            return None;
+        }
+        Some(all)
+    }
+
+    async fn many_batch(
+        &self,
+        entity: &str,
+        origin: &Origin,
+        wanted: &[&str],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Option<Read> {
+        #[derive(Deserialize)]
+        struct Page {
+            series: Vec<Series>,
+            next: Option<String>,
         }
         let provider = origin.provider;
         let mut query = serde_json::json!({
@@ -347,10 +480,6 @@ impl Power {
             match page.next {
                 Some(next) => query["cursor"] = next.into(),
                 None => {
-                    // Errors and no values at all is a failed read.
-                    if found.is_empty() && !failed.is_empty() {
-                        return None;
-                    }
                     return Some(Read {
                         series: found
                             .into_iter()
@@ -384,13 +513,26 @@ impl Power {
                 ),
                 _ => (from, now),
             };
-            let read = match origin.provider {
-                "elexon" => self.british(origin.kind, from, to).await,
-                _ => self.listed(entity, origin, &mut listed, from, to).await,
-            };
+            let read = self
+                .read_origin(entity, origin, &mut listed, from, to)
+                .await;
             self.keep(origin, zone, read, now).await;
         }
         Ok(())
+    }
+
+    async fn read_origin<'a>(
+        &self,
+        entity: &'a str,
+        origin: &Origin,
+        listed: &mut BTreeMap<&'a str, Option<Vec<(String, String)>>>,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Option<Read> {
+        match origin.provider {
+            "elexon" => self.british(origin.kind, from, to).await,
+            _ => self.listed(entity, origin, listed, from, to).await,
+        }
     }
 
     /// Every entity of an origin, each listed at most once.
@@ -505,13 +647,8 @@ impl Power {
         entity: String,
         timeline: bool,
     ) -> Result<Production, sqlx::Error> {
-        let lock = self
-            .reading
-            .lock()
-            .await
-            .entry(entity.clone())
-            .or_default()
-            .clone();
+        let _foreground = self.foreground();
+        let lock = self.zone_lock(&entity).await;
         let _only = lock.lock().await;
         let now = Utc::now();
         self.refresh(&entity, now).await?;
@@ -657,6 +794,7 @@ impl Power {
     }
 
     async fn frequency(&self) -> Frequency {
+        let _foreground = self.foreground();
         let now = Utc::now();
         let read =
             futures_util::future::join_all((0..AREAS.len()).map(|i| self.area(i, now))).await;
@@ -819,11 +957,11 @@ async fn frequency(_: Local, State(service): State<Arc<Power>>) -> Result<Respon
     Ok(uncached(read.await?))
 }
 
-pub(super) fn router(service: Power) -> Router {
+pub(super) fn router(service: impl Into<Arc<Power>>) -> Router {
     Router::new()
         .route("/api/v1/live/production", get(production))
         .route("/api/v1/live/frequency", get(frequency))
-        .with_state(Arc::new(service))
+        .with_state(service.into())
 }
 
 #[cfg(test)]
@@ -949,6 +1087,258 @@ mod tests {
     }
 
     const SE3: &str = "/api/v1/live/production?zone=SE3";
+
+    #[tokio::test]
+    async fn background_power_is_persisted_for_a_non_swedish_zone_without_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("power.sqlite");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Consumption)
+            .unwrap();
+        let generation = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let defer = AtomicBool::new(false);
+        let run = |store: Store| {
+            let (fetch, post) = fake(calls.clone());
+            let owner = Power::new(fetch.clone(), post.clone(), store, false);
+            owner.background_reader(fetch, post, false)
+        };
+        {
+            let reader = run(Store::open(&db).await.unwrap());
+            assert!(
+                reader
+                    .background_origin("FR", "FR", origin, &defer)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                reader
+                    .background_origin("FR", "FR", generation, &defer)
+                    .await
+                    .unwrap()
+            );
+            assert!(!defer.load(Ordering::Relaxed));
+            let (from, to) = (Utc::now() - Duration::hours(31), Utc::now());
+            for measure in [Measure::Load, Measure::Generation] {
+                let found = reader
+                    .store
+                    .read(measure, &crate::store::Area::Zone("FR".into()), from, to)
+                    .await
+                    .unwrap();
+                assert!(found.iter().any(|series| series.source == "rebase-entsoe" && !series.values.is_empty()));
+            }
+        }
+        let count = calls.load(Ordering::SeqCst);
+        let reader = run(Store::open(&db).await.unwrap());
+        assert!(
+            !reader
+                .background_origin("FR", "FR", origin, &defer)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            count,
+            "restart respects persisted due time"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_later_background_batch_failure_retains_the_earlier_fuels() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, _) = fake(calls.clone());
+        let counter = Arc::new(AtomicUsize::new(0));
+        let post: Post = {
+            let count = counter.clone();
+            Arc::new(move |_, body| {
+                let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+                let query: Json_ = serde_json::from_slice(&body).unwrap();
+                Box::pin(async move {
+                    if !first {
+                        return None;
+                    }
+                    let mut series = query["series"][0].clone();
+                    series["unit"] = "MW".into();
+                    series["resolution"] = "PT1H".into();
+                    series["points"] = json!([{"valid_time":query["start"],"value":42}]);
+                    Some(serde_json::to_vec(&json!({"series":[series],"next":null})).unwrap())
+                })
+            })
+        };
+        let owner = Power::new(fetch.clone(), post.clone(), store.clone(), false);
+        let mut reader = owner.background_reader(fetch, post, false);
+        reader.batch_limit = 1;
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let deferred = AtomicBool::new(false);
+        assert!(
+            reader
+                .background_origin("FR", "FR", origin, &deferred)
+                .await
+                .unwrap()
+        );
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        let saved = store.fetched(&origin.job("FR")).await.unwrap().unwrap();
+        assert!(
+            saved.failed && saved.succeeded.is_some(),
+            "partial read, not a complete success"
+        );
+        let found = store
+            .read(
+                Measure::Generation,
+                &origin.area("FR"),
+                Utc::now() - Duration::hours(31),
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (&found[0].variant, found[0].values[0].value),
+            (&"nuclear".to_owned(), 42.)
+        );
+    }
+
+    #[tokio::test]
+    async fn interactive_interest_and_offline_cancel_background_without_marking_failure() {
+        let store = Store::in_memory().await.unwrap();
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Consumption)
+            .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let observer = started.clone();
+        let fetch: Fetch = Arc::new(move |_| {
+            let started = observer.clone();
+            Box::pin(async move {
+                started.notify_one();
+                std::future::pending().await
+            })
+        });
+        let owner = Power::new(
+            fetch.clone(),
+            super::super::net::no_post(),
+            store.clone(),
+            false,
+        );
+        let reader = owner.background_reader(fetch.clone(), super::super::net::no_post(), true);
+        let defer = AtomicBool::new(false);
+        let task = reader.background_origin("FR", "FR", origin, &defer);
+        tokio::pin!(task);
+        tokio::select! {
+            _ = started.notified() => {},
+            _ = &mut task => panic!("read must wait for the invented source"),
+        }
+        let guard = owner.foreground();
+        assert!(!task.await.unwrap());
+        assert!(defer.load(Ordering::Relaxed));
+        assert!(store.fetched(&origin.job("FR")).await.unwrap().is_none());
+        drop(guard);
+
+        let offline = Power::new(
+            fetch,
+            super::super::net::no_post(),
+            store.clone().only_read(),
+            false,
+        );
+        assert!(
+            !offline
+                .background_origin("FR", "FR", origin, &defer)
+                .await
+                .unwrap()
+        );
+        assert!(store.fetched(&origin.job("FR")).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn deferred_or_failed_background_reads_do_not_destroy_existing_intervals() {
+        let store = Store::in_memory().await.unwrap();
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Consumption)
+            .unwrap();
+        let old = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap() - Duration::hours(2);
+        let val = Value::new(old - Duration::hours(1), old, 42.);
+        let key = Key {
+            measure: Measure::Load,
+            area: origin.area("FR"),
+            variant: String::new(),
+            source: origin.source,
+            unit: "MW",
+        };
+        store
+            .save(Answer::new(&origin.job("FR"), vec![(key, vec![val])]), old)
+            .await;
+        let deferred = Arc::new(AtomicBool::new(false));
+        let noted = deferred.clone();
+        let refused: Fetch = Arc::new(move |_| {
+            let noted = noted.clone();
+            Box::pin(async move {
+                noted.store(true, Ordering::Relaxed);
+                None
+            })
+        });
+        let reader = Power::new(refused, super::super::net::no_post(), store.clone(), false);
+        assert!(
+            !reader
+                .background_origin("FR", "FR", origin, &deferred)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .fetched(&origin.job("FR"))
+                .await
+                .unwrap()
+                .unwrap()
+                .failed
+        );
+
+        let failing = Power::new(
+            super::super::net::no_fetch(),
+            super::super::net::no_post(),
+            store.clone(),
+            false,
+        );
+        assert!(
+            failing
+                .background_origin("FR", "FR", origin, &deferred)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .fetched(&origin.job("FR"))
+                .await
+                .unwrap()
+                .unwrap()
+                .failed
+        );
+        assert!(
+            !failing
+                .background_origin("FR", "FR", origin, &deferred)
+                .await
+                .unwrap(),
+            "background backs off after a real failure"
+        );
+        let found = store
+            .read(
+                Measure::Load,
+                &origin.area("FR"),
+                old - Duration::hours(2),
+                old,
+            )
+            .await
+            .unwrap();
+        assert_eq!(found[0].values, vec![val]);
+    }
 
     #[tokio::test]
     async fn danish_zones_use_only_complete_energinet_samples_and_entsoe_load() {

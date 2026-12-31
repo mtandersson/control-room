@@ -2,6 +2,7 @@
 //! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
 #[cfg(test)]
 mod api;
+mod background;
 mod catalog;
 mod changes;
 mod choice;
@@ -118,17 +119,29 @@ pub async fn router(
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();
     let usual = usual::Service::new(fetch.clone(), pace.clone(), store.clone());
+    let (raw_fetch, raw_post) = (fetch.clone(), post.clone());
     let (fetch, post) = grid::paced(fetch, post, pace.clone());
     let collector =
         collect::Collector::new(collect, exchanges, keys, keyed, pace.clone(), store.clone());
     let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
-    let power = power::Power::new(fetch, post, store.clone(), keys.entsoe);
+    let power = Arc::new(power::Power::new(fetch, post, store.clone(), keys.entsoe));
     if !offline {
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);
         tokio::spawn(collector.clone().collect());
+        if std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0") {
+            let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (fetch, post) = grid::background(raw_fetch, raw_post, pace, deferred.clone());
+            let reader = power.background_reader(fetch, post, keyed);
+            tokio::spawn(background::power(
+                collector.clone(),
+                reader,
+                deferred,
+                closing.clone(),
+            ));
+        }
     }
     Ok(europe::router(collector.clone())
         .merge(explorer::router(store))
