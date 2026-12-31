@@ -1,10 +1,10 @@
 <script lang="ts">
+  import type { Mix, ZoneAnchor } from './api';
   import { flag, oneOf, recall, remember } from './remember';
   import MixChart from './MixChart.svelte';
   import { getJson } from './model';
   import { FUELS, GROUPS, combine, countriesOf, countryName, countryOf, hasZoneFigures, limits, overlap, partial, perMonth, perYear, present, share, withoutLeadingZeros, yearsOf } from './mix-model';
-  import type { Mix, Period } from './mix-model';
-  import type { ZoneAnchor } from './live-model';
+  import type { Period } from './mix-model';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
   // A whole country is chosen here only. It gives way when the page's zone changes.

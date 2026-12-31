@@ -1,13 +1,7 @@
-export type Series = {
-  id: number; measure: string; area_kind: string; area: string; to_area: string;
-  source: string; variant: string; unit: string;
-};
-export type Interval = [id: number, start: number, end: number, value: number|null, estimated: number|null, written: number|null];
-export type Summary = { covered: number; count: number; points: Interval[] };
-export type Cursor = { key: number|string|null; series_id: number; start_s: number };
-export type Page = { rows: Interval[]; next: Cursor|null };
-export const place = (s: Series) => s.to_area ? s.area + ' → ' + s.to_area : s.area;
-export const status = (r: Interval) => r[3] === null ? 'Missing' : r[4] ? 'Estimated' : 'Recorded';
+import type { Observation, StoredSeries } from './api';
+
+export const place = (s: StoredSeries) => s.to_area ? s.area + ' → ' + s.to_area : s.area;
+export const status = (r: Observation) => r[3] === null ? 'Missing' : r[4] ? 'Estimated' : 'Recorded';
 export const stamp = (s: number) => new Date(s*1000).toISOString().slice(0,19).replace('T',' ');
 export const unique = (values: string[]) => [...new Set(values)].sort();
 export const measureLabel = (name: string) => ({
@@ -23,7 +17,7 @@ export async function read<T>(signal: AbortSignal, body?: object, path = ''): Pr
   return response.json();
 }
 
-export function detail(s: Series, [series_id,start_s,end_s,value,estimated,written_s]: Interval) {
+export function detail(s: StoredSeries, [series_id,start_s,end_s,value,estimated,written_s]: Observation) {
   return {series:s, observation:value===null ? null : {series_id,start_s,end_s,value,estimated,written_s}};
 }
 
@@ -33,7 +27,7 @@ function cell(value: string|number|null) {
   return '"'+safe.replaceAll('"','""')+'"';
 }
 
-export function csv(rows: Interval[], series: Map<number,Series>) {
+export function csv(rows: Observation[], series: Map<number,StoredSeries>) {
   return ['series_id,measure,area_kind,area,to_area,source,variant,unit,start_s,end_s,value,status,written_s',
     ...rows.map(r => {
       const s=series.get(r[0])!;

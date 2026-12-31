@@ -8,7 +8,7 @@ use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
 use super::parts::{self, Partial, Parts};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
-use crate::store::{Answer, Area as Place, Fetched, Key, Measure, Store, Value};
+use crate::store::{Answer, Area as Place, Fetched, Key, Measure, Status, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -21,6 +21,7 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
+use ts_rs::TS;
 
 pub(super) const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
 const DANISH_GENERATION: &str = "production.realised_output.production_per_plant_class.";
@@ -88,7 +89,7 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, provider, series)
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, TS)]
 struct TypeSeries {
     #[serde(rename = "type")]
     kind: String,
@@ -96,7 +97,8 @@ struct TypeSeries {
     points: Vec<Value>,
 }
 /// Energy of one complete market day.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, TS)]
+#[ts(rename = "ProductionDay")]
 struct Day {
     date: NaiveDate,
     #[serde(rename = "type")]
@@ -661,7 +663,7 @@ impl Power {
         let area = Area {
             id,
             status: if samples.is_empty() {
-                "unavailable"
+                Status::Unavailable
             } else {
                 Fetched::status(slot.read)
             },
@@ -686,43 +688,47 @@ impl Power {
     }
 }
 
-#[derive(Serialize)]
-struct Production {
+#[derive(Serialize, TS)]
+pub(super) struct Production {
+    #[ts(type = "'private-live-production'")]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
     zone: String,
     generation_source: &'static str,
-    generation_status: &'static str,
+    generation_status: Status,
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
     generation: Vec<TypeSeries>,
     /// Types without a national figure, from the operators that report them.
     partial: Vec<Partial>,
-    consumption_status: &'static str,
+    consumption_status: Status,
     /// `load`, and what storage took in per type, which `load` leaves out.
     consumption: Vec<TypeSeries>,
-    settled_status: &'static str,
+    settled_status: Status,
     /// Settled net production per type and complete day; trails by days.
     settled: Vec<Day>,
     sources: Vec<Credit>,
 }
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, TS)]
+#[ts(rename = "FrequencySample")]
 struct Sample {
     at: DateTime<Utc>,
     hz: f64,
 }
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "FrequencyArea")]
 struct Area {
     /// Synchronous area code.
     id: &'static str,
-    status: &'static str,
+    status: Status,
     latest: Option<Sample>,
     samples: Vec<Sample>,
 }
-#[derive(Serialize)]
-struct Frequency {
+#[derive(Serialize, TS)]
+pub(super) struct Frequency {
+    #[ts(type = "'private-live-frequency'")]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -1019,15 +1025,15 @@ mod tests {
             let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
             read.unwrap()
         };
-        assert_eq!(read().await.generation_status, "ok");
+        assert_eq!(read().await.generation_status, Status::Ok);
         // Every series of a dataset failing, and then one of them.
         for broken in ["production.", "nuclear", "total_load"] {
             *failing.lock().unwrap() = broken;
             power.store.age(PRODUCTION_TTL).await;
             let body = read().await;
             let expected = match broken {
-                "total_load" => ("ok", "stale"),
-                _ => ("stale", "ok"),
+                "total_load" => (Status::Ok, Status::Stale),
+                _ => (Status::Stale, Status::Ok),
             };
             let statuses = (body.generation_status, body.consumption_status);
             assert_eq!(statuses, expected, "{broken}");

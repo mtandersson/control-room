@@ -1,6 +1,6 @@
 <script lang="ts">
+  import type { Frequency } from './api';
   import { formatTime } from './model';
-  import type { Frequency } from './live-power';
   let { frequency, area }: { frequency: Frequency|null; area: string } = $props();
   const NAMES: Record<string, string> = { NSA: 'Nordic grid', CESA: 'Continental grid', GBSA: 'British grid', ISA: 'Irish grid' };
   let reading = $derived(frequency?.areas.find(a => a.id === area));

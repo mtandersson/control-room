@@ -1,31 +1,10 @@
+import type { CapacityKind, EuropeBorder, EuropeSnapshot, EuropeZone, ZoneAnchor } from './api';
 import type { Capacity, MapSnapshot } from './model';
-import type { FlowSeries } from './balance';
-import type { LivePoint, Maximum, ZoneAnchor } from './live-model';
 import { gridArea } from './price-scale.ts';
 
 /** Values that name no source: read there or through Rebase, as the source list
  * says. */
 export const ENTSOE = 'entsoe';
-export type CapacityKind = 'nordic'|'core'|'ntc'|'offered';
-export type EuropeBorder = { price_spread?: number|null; a: string; b: string; flow: { at: string; mw: number; source?: string }|null; flow_status: string; capacity_kind: CapacityKind|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
-export type EuropeZone = { id: string; label: string; longitude: number; latitude: number; status: 'ok'|'stale'|'pending'|'unavailable'|'none'; price: { start: string; end: string; value: number }|null; source?: string; note?: string };
-type Credit = { attribution: string; terms: string; source: string };
-export type EuropeSnapshot = {
-  mode: 'private-live-europe'; generated_at: string; next_change_ms: number;
-  /** Set when an earlier time was asked for. */
-  at: string|null;
-  progress: { keyed: boolean; read: number; failed: number; total: number };
-  zones: EuropeZone[]; borders: EuropeBorder[];
-  series_zone: string|null;
-  /** Set when the series is not ENTSO-E's. */
-  series_source?: string;
-  series: LivePoint[];
-  /** Flows on each border of `series_zone`. */
-  flow_series: FlowSeries[];
-  sources: Credit[];
-  /** The latest exchange rate of each currency that prices are converted from. */
-  rates: { currency: string; per_euro: number; date: string; status: string; source: Credit }[];
-};
 export const capacityName: Record<CapacityKind, string> = { nordic: 'Flow-based max, Nordic', core: 'Flow-based max, Core', ntc: 'Day-ahead NTC', offered: 'Offered day-ahead' };
 
 /** Set when the newest capacity is older than the running hour. */

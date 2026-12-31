@@ -1,10 +1,7 @@
-import type { Production } from './live-power';
+import type { FlowSeries, Interval, Production } from './api';
 import { generationOf, lacking, typeName } from './live-power.ts';
 import { shortZone } from './price-scale.ts';
 
-type Interval = { start: string; end: string; value: number };
-/** Flow on one border, positive a → b. */
-export type FlowSeries = { a: string; b: string; points: Interval[] };
 type Hours = Map<number, number>;
 /** Mean power over the hour that starts at `at`. */
 type Reading = { mw: number; at: number };

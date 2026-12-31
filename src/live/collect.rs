@@ -12,7 +12,7 @@ use super::rates;
 use super::series::{Direct, Group, KEPT_DAYS, Keys, SeriesId, Spec, next_read, specs};
 use super::sources::{self, Source};
 use crate::rights::{Credit, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE};
-use crate::store::{Answer, Key, Measure, Store, Value};
+use crate::store::{Answer, Key, Measure, Status, Store, Value};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::Serialize;
 use std::{
@@ -21,6 +21,7 @@ use std::{
     time::Instant,
 };
 use tokio::sync::{Mutex, MutexGuard};
+use ts_rs::TS;
 
 /// A series read from ENTSO-E takes at most two requests, so this stays under
 /// 200 a minute of the 400 that one token allows.
@@ -76,13 +77,13 @@ impl Entry {
     pub fn answered(&self) -> bool {
         self.values.is_some() || self.failed
     }
-    pub fn status(&self) -> &'static str {
+    pub fn status(&self) -> Status {
         match (&self.values, self.failed) {
-            (Some(v), false) if v.is_empty() => "unavailable",
-            (Some(_), false) => "ok",
-            (Some(_), true) => "stale",
-            (None, true) => "unavailable",
-            (None, false) => "pending",
+            (Some(v), false) if v.is_empty() => Status::Unavailable,
+            (Some(_), false) => Status::Ok,
+            (Some(_), true) => Status::Stale,
+            (None, true) => Status::Unavailable,
+            (None, false) => Status::Pending,
         }
     }
 }
@@ -101,7 +102,7 @@ impl Cache {
 }
 
 /// How far the collection has come, counted in reads.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 pub(super) struct Progress {
     pub keyed: bool,
     pub read: usize,
@@ -940,12 +941,12 @@ pub(super) mod tests {
         let answer = Answer::new("another", vec![(spec.key(false), vec![value])]);
         service.store.save(answer, now).await;
         let entry = service.stored(spec, now).await.unwrap();
-        assert_eq!((entry.values().len(), entry.status()), (1, "ok"));
+        assert_eq!((entry.values().len(), entry.status()), (1, Status::Ok));
         assert!(entry.due.is_none() && entry.covered.is_none());
         // It outlives a first read that fails.
         service.store.save_failure(&spec.job, now).await;
         let entry = service.stored(spec, now).await.unwrap();
-        assert_eq!((entry.values().len(), entry.status()), (1, "stale"));
+        assert_eq!((entry.values().len(), entry.status()), (1, Status::Stale));
     }
 
     #[tokio::test]

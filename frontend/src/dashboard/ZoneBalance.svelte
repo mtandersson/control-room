@@ -1,9 +1,8 @@
 <script lang="ts">
+  import type { FlowSeries, Production, Usual } from './api';
   import { formatInstant, formatValue } from './model';
   import { MIN_DAY_HOURS, incomplete, sums, zoneBalance } from './balance';
-  import type { FlowSeries } from './balance';
   import { blamed, lacking, latestMix, listed } from './live-power';
-  import type { Production, Usual } from './live-power';
   let { zone, production, usual, flows, error, now, flowStale }: { now: number; flowStale: boolean; zone: string; production: Production|null; usual: Usual|null; flows: FlowSeries[]|null; error: string } = $props();
   let balance = $derived(production?.zone === zone && flows ? zoneBalance(zone, production, flows, now) : null);
   let rows = $derived(balance ? [

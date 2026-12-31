@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use ts_rs::TS;
 
 /// Marks a file as this application's: "CtlR".
 const APPLICATION_ID: i64 = 0x4374_6c52;
@@ -104,7 +105,8 @@ pub struct Key {
     pub unit: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "Interval")]
 pub struct Value {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
@@ -133,6 +135,20 @@ impl Value {
     }
 }
 
+/// What there is to show of something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ok,
+    /// The last read failed, so what is shown is from an earlier one.
+    Stale,
+    /// Not read yet.
+    Pending,
+    Unavailable,
+    /// None of the sources that are read has it.
+    None,
+}
+
 /// How the reads of a source have gone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fetched {
@@ -159,12 +175,12 @@ impl Fetched {
         }
         (self.attempted + wait - now).max(Duration::zero())
     }
-    pub fn status(this: Option<Self>) -> &'static str {
+    pub fn status(this: Option<Self>) -> Status {
         match this {
-            Some(f) if f.succeeded.is_none() => "unavailable",
-            Some(f) if f.failed => "stale",
-            Some(_) => "ok",
-            None => "unavailable",
+            Some(f) if f.succeeded.is_none() => Status::Unavailable,
+            Some(f) if f.failed => Status::Stale,
+            Some(_) => Status::Ok,
+            None => Status::Unavailable,
         }
     }
 }
@@ -912,7 +928,7 @@ mod tests {
             .unwrap();
         store.save(answer(Vec::new()), at(10)).await;
         let read = store.fetched("test").await.unwrap();
-        assert_eq!(Fetched::status(read), "stale");
+        assert_eq!(Fetched::status(read), Status::Stale);
         assert_eq!(read.unwrap().succeeded, Some(at(0)));
         let due = |minutes| {
             let (ttl, retry) = (Duration::minutes(30), Duration::minutes(5));

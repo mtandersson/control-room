@@ -1,8 +1,8 @@
 <script lang="ts">
+  import type { EuropeBorder } from './api';
   import type { Snippet } from 'svelte';
   import { formatInstant, formatValue } from './model';
   import { ENTSOE, capacityName, isTradeLimit, maximumAlongFlow, outdatedCapacity, shareOfMaximum } from './europe-model';
-  import type { EuropeBorder } from './europe-model';
   import { provider } from './live-text';
   import { shortZone } from './price-scale';
   // `children` are more rows. A `long` table scrolls on its own.

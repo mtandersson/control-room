@@ -12,7 +12,7 @@ use super::rates::{self, in_euro};
 use super::series;
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
-use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
+use crate::store::{self, Answer, Area, Fetched, Key, Status, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -25,6 +25,7 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
+use ts_rs::TS;
 
 /// Days shown, and reached on the first read.
 const SHOWN_DAYS: i64 = 400;
@@ -59,7 +60,8 @@ const LOAD: Measure = Measure {
     stored: store::Measure::Load,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "TrendDay")]
 struct Day {
     date: NaiveDate,
     /// Of the values there are, weighted by their length.
@@ -277,9 +279,10 @@ impl Trend {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "TrendSeries")]
 struct SeriesView {
-    status: &'static str,
+    status: Status,
     /// Oldest first; a day without any value is left out.
     days: Vec<Day>,
     source: Option<Credit>,
@@ -289,15 +292,17 @@ struct SeriesView {
 impl SeriesView {
     fn empty() -> Self {
         Self {
-            status: "unavailable",
+            status: Status::Unavailable,
             days: Vec::new(),
             source: None,
             rate_source: None,
         }
     }
 }
-#[derive(Serialize)]
-struct Body {
+#[derive(Serialize, TS)]
+#[ts(rename = "Trend")]
+pub(super) struct Body {
+    #[ts(type = "'private-live-trend'")]
     mode: &'static str,
     zone: String,
     price: SeriesView,
@@ -408,7 +413,7 @@ mod tests {
             body.unwrap()
         };
         let body = read(&service).await;
-        assert_eq!((body.price.status, body.load.days.len()), ("ok", 1));
+        assert_eq!((body.price.status, body.load.days.len()), (Status::Ok, 1));
         // The hour that is not complete counts for prices only.
         assert_eq!(
             (body.price.days[0].max, body.load.days[0].max),
@@ -421,13 +426,16 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 10);
         // Then only the last weeks, in one part each.
         store.age(Duration::hours(7)).await;
-        assert_eq!(read(&again).await.price.status, "ok");
+        assert_eq!(read(&again).await.price.status, Status::Ok);
         assert_eq!(calls.load(Ordering::SeqCst), 12);
         // What was read stays when the source does not answer.
         store.age(Duration::hours(7)).await;
         down.store(true, Ordering::SeqCst);
         let body = read(&again).await;
-        assert_eq!((body.price.status, body.price.days.len()), ("stale", 1));
+        assert_eq!(
+            (body.price.status, body.price.days.len()),
+            (Status::Stale, 1)
+        );
     }
 
     #[tokio::test]
@@ -438,7 +446,7 @@ mod tests {
             let body = service.trend("TR".into(), "TR".into()).await;
             body.unwrap().price
         };
-        assert_eq!(read().await.status, "unavailable");
+        assert_eq!(read().await.status, Status::Unavailable);
         let now = Utc::now();
         let noon = |back| midnight(local_date(now) - Duration::days(back)) + Duration::hours(12);
         let own = national::foreign("TR").unwrap();
@@ -464,7 +472,7 @@ mod tests {
         assert!(read().await.days.is_empty());
         save(measure, currency, "ecb", "EUR/TRY", [0.5, 0.25], 24).await;
         let price = read().await;
-        assert_eq!(price.status, "ok");
+        assert_eq!(price.status, Status::Ok);
         let means: Vec<f64> = price.days.iter().map(|d| d.mean).collect();
         assert_eq!(means, [50.0, 25.0]);
         assert!(price.rate_source.is_some());
@@ -478,7 +486,7 @@ mod tests {
             Store::in_memory().await.unwrap(),
         );
         let body = service.trend("SE3".into(), "SE-SE3".into()).await.unwrap();
-        assert_eq!(body.price.status, "unavailable");
+        assert_eq!(body.price.status, Status::Unavailable);
         assert!(body.price.days.is_empty() && body.price.source.is_none());
     }
 }

@@ -1,11 +1,10 @@
 <script lang="ts">
+  import type { Frequency, LiveSnapshot } from './api';
   import { onMount } from 'svelte';
   import FrequencyChip from './FrequencyChip.svelte';
   import { dayStart, formatDay, formatTime, formatValue, iso } from './model';
   import type { MapSnapshot } from './model';
   import { at, latest } from './live-model';
-  import type { LiveSnapshot } from './live-model';
-  import type { Frequency } from './live-power';
   import { loadLevel, shortZone } from './price-scale';
   import ScaleChoice from './ScaleChoice.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';

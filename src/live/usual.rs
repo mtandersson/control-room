@@ -23,6 +23,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
+use ts_rs::TS;
 
 const SOURCE: &str = "rebase-entsoe";
 /// How many years back to look, and how far to each side of today's date.
@@ -45,7 +46,8 @@ const AT_ONCE: usize = 4;
 const READING_WAIT: Duration = Duration::seconds(5);
 const WAIT: Duration = Duration::minutes(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "UsualRange")]
 struct Usual {
     low: f64,
     normal: f64,
@@ -406,14 +408,16 @@ impl Drop for Done<'_> {
     }
 }
 
-#[derive(Serialize)]
+/// MW. Nine days in ten were between `low` and `high`.
+#[derive(Serialize, TS)]
+#[ts(rename = "UsualHour")]
 struct Hour {
     start: DateTime<Utc>,
-    /// MW. Nine days in ten were between `low` and `high`.
     #[serde(flatten)]
     usual: Usual,
 }
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "UsualType")]
 struct Type {
     #[serde(rename = "type")]
     kind: String,
@@ -424,8 +428,10 @@ struct Type {
     /// reporting.
     silent_since: Option<DateTime<Utc>>,
 }
-#[derive(Serialize)]
-struct Body {
+#[derive(Serialize, TS)]
+#[ts(rename = "Usual")]
+pub(super) struct Body {
+    #[ts(type = "'private-live-usual'")]
     mode: &'static str,
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,

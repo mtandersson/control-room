@@ -1,7 +1,9 @@
 //! The zones on the map: their names and where their labels stand.
 use serde::Serialize;
+use ts_rs::TS;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, TS)]
+#[ts(rename = "ZoneAnchor")]
 pub(crate) struct Zone {
     pub id: &'static str,
     pub label: &'static str,

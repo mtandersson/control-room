@@ -1,10 +1,6 @@
-/** Shapes of the private production and frequency routes. */
-type TypeSeries = { type: string; points: { start: string; end: string; value: number }[] };
-/** `consumption` holds `load`, and what storage took in, which load leaves out. */
-export type Production = { next_change_ms: number; generated_at?: string; generation_source?: string; zone: string; generation_status: string; generation: TypeSeries[];
-  /** What follows where the national figure ends: the sum of the operators that report. */
-  partial?: (TypeSeries & { missing: string[] })[]; consumption_status: string; consumption: TypeSeries[] };
-export type Frequency = { next_change_ms: number; areas: { id: string; status: string; latest: { at: string; hz: number }|null; samples: { at: string; hz: number }[] }[] };
+/** The values of the production and frequency routes, as the panels show them. */
+import type { Production, TypeSeries, Usual } from './api';
+
 const NAMES: Record<string, string> = {
   offshore_wind: 'Offshore wind', onshore_wind: 'Onshore wind', plants_ge_100mw: 'Plants ≥ 100 MW', plants_lt_100mw: 'Plants < 100 MW',
   nuclear: 'Nuclear', hydro_water_reservoir: 'Hydro', hydro_run_of_river: 'Run of river', hydro_run_of_river_and_poundage: 'Run of river', hydro_pumped_storage: 'Pumped hydro',
@@ -12,10 +8,6 @@ const NAMES: Record<string, string> = {
   fossil_brown_coal_lignite: 'Lignite', fossil_oil: 'Oil', energy_storage: 'Batteries', biomass: 'Biomass', waste: 'Waste', geothermal: 'Geothermal', other: 'Other',
 };
 export const typeName = (type: string) => NAMES[type] ?? type.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-/** What each type usually is in an hour of the day at this time of the year,
- * and when it stopped if the source no longer reports it. */
-export type Usual = { mode: string; next_change_ms: number; zone: string; reading: boolean;
-  types: { type: string; hours: { start: string; low: number; normal: number; high: number }[]; silent_since: string|null }[] };
 type Range = { low: number; normal: number; high: number };
 export type MixRow = { type: string; name: string; mw: number; at: string; usual: Range|null; level: 'above'|'below'|null; apart: boolean;
   /** Who the figure lacks. It is then too low, and not compared with what is usual. */

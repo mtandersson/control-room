@@ -43,6 +43,13 @@ lists what each source would allow.
 - Keys are read at runtime, each is sent to its own origin only, and they never
   reach the browser, the database, logs or errors.
 
+## The answers' types
+
+The page's types in `frontend/src/dashboard/api.ts` are generated from the Rust
+structs that are serialized. After a change to one, run `just types` and commit
+the file; `cargo test` fails when it is out of date. A field that is left out
+rather than null needs `#[ts(optional)]` beside `skip_serializing_if`.
+
 ## Tests
 
 `cargo test`, `node --test` for the page's models, and browser tests in Chromium.

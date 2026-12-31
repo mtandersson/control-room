@@ -1,11 +1,8 @@
 /** Production per type and month, grouped for the chart and its table. */
-export type Level = 'zone'|'country';
+import type { MixMonth as ReportedMonth } from './api';
+
 /** `missing` names types and groups that one of several summed areas lacks. */
-export type MixMonth = { month: string; estimated: boolean; gwh: Record<string, number>; missing?: Set<string> };
-export type Mix = {
-  mode: string; zone: string; level: Level; levels: Level[]; country: string; status: 'ok'|'stale'|'unavailable';
-  months: MixMonth[]; source: { provider: string; attribution: string; terms: string; source: string }|null;
-};
+export type MixMonth = ReportedMonth & { missing?: Set<string> };
 /** Drawn from the bottom up. Neighbours are told apart with any colour vision,
  * so keep the order and the colours in theme.ts together. */
 export const GROUPS = [

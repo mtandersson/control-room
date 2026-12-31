@@ -8,7 +8,7 @@ use super::power::generation_hours;
 use super::series::{Group, KEPT_DAYS, Spec};
 use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
-use crate::store::{Area, Value};
+use crate::store::{Area, Status, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -19,6 +19,7 @@ use axum::{
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use ts_rs::TS;
 
 async fn snapshot(
     collector: &Collector,
@@ -81,7 +82,7 @@ fn request_missing_flows(collector: &Collector, cache: &mut Cache, view: &mut Sn
             entry.requested = Some(entry.requested.map_or(at, |old| old.min(at)));
         }
         if entry.reading || entry.requested.is_some() {
-            shown.flow_status = "pending";
+            shown.flow_status = Status::Pending;
             if entry.values.is_some() || entry.failed {
                 view.progress.read = view.progress.read.saturating_sub(1);
             }
@@ -135,7 +136,7 @@ fn view(
         let Some(place) = PLACES.iter().find(|p| p.id == zone.id) else {
             continue;
         };
-        let price = Price::of(zone, cache, keys, now).unwrap_or_else(|| Price::new("none"));
+        let price = Price::of(zone, cache, keys, now).unwrap_or_else(|| Price::new(Status::None));
         used.extend(price.used);
         if selected == Some(zone.id.as_str()) {
             // The part of it around the shown time.
@@ -199,7 +200,7 @@ fn view(
             a: &border.a,
             b: &border.b,
             flow,
-            flow_status: chosen.entry.map_or("pending", |e| e.status()),
+            flow_status: chosen.entry.map_or(Status::Pending, |e| e.status()),
             capacity_kind: capacity.as_ref().map(|c| c.kind),
             capacity_now: capacity.as_ref().and_then(|c| c.latest(now, past)),
             capacity_at_flow: capacity.as_ref().zip(flow).map(|(c, f)| c.at(f.at)),
@@ -248,44 +249,52 @@ fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Vec<RateVi
     specs.filter_map(view).collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "EuropeZone")]
 struct ZoneView {
     id: &'static str,
     label: &'static str,
     longitude: f64,
     latitude: f64,
-    status: &'static str,
+    status: Status,
     /// The delivery interval that is running now.
     price: Option<Value>,
     /// Set where the price is not the day-ahead price from ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     source: Option<&'static str>,
     /// Which measure it is and how it was converted to EUR.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     note: Option<String>,
 }
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, TS)]
+#[ts(rename = "FlowReading")]
 struct Reading {
     at: DateTime<Utc>,
     mw: f64,
     /// Set for a grid operator's own reading; the others are from ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     source: Option<&'static str>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "EuropeBorder")]
 struct BorderView {
     /// Receiving minus sending price in EUR/MWh at the flow timestamp.
     price_spread: Option<f64>,
     a: &'static str,
     b: &'static str,
     flow: Option<Reading>,
-    flow_status: &'static str,
+    flow_status: Status,
     capacity_kind: Option<Kind>,
     capacity_now: Option<Maximum>,
     capacity_at_flow: Option<Maximum>,
 }
-#[derive(Serialize)]
-struct Snapshot {
+#[derive(Serialize, TS)]
+#[ts(rename = "EuropeSnapshot")]
+pub(super) struct Snapshot {
+    #[ts(type = "'private-live-europe'")]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -301,6 +310,7 @@ struct Snapshot {
     /// differ from the zone's `source`, which is that of the shown price.
     /// Values that only fill in name their own source.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     series_source: Option<&'static str>,
     series: Vec<Point>,
     /// Flows on every border of that zone, also those without values.
@@ -309,16 +319,17 @@ struct Snapshot {
     rates: Vec<RateView>,
 }
 /// The latest exchange rate of a currency that prices are converted from.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "ExchangeRate")]
 struct RateView {
     currency: String,
     per_euro: f64,
     date: NaiveDate,
-    status: &'static str,
+    status: Status,
     source: Credit,
 }
 /// Positive is `a` → `b`.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 struct FlowSeries {
     a: &'static str,
     b: &'static str,
@@ -652,7 +663,7 @@ mod tests {
             .position(|b| b.entity == id.entity)
             .unwrap();
         let view = snapshot(&europe, None, Some(at)).await;
-        assert_eq!(view.borders[index].flow_status, "pending");
+        assert_eq!(view.borders[index].flow_status, Status::Pending);
         assert_eq!(view.progress.read, 0);
         {
             let cache = europe.cache.lock().await;
