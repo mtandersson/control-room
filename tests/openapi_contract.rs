@@ -728,3 +728,87 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
     .await;
     error(&f.app, uri, None, None, (403, "access_denied")).await;
 }
+
+#[tokio::test]
+async fn historical_usual_http_as_of_baseline_is_stored_only() {
+    use chrono::{DateTime, Duration, Utc};
+    let f = Fixture::new().await;
+    let at = "2025-01-15T13:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    let at_s = at.timestamp();
+    sqlx::raw_sql(
+        "INSERT INTO series VALUES
+        (3,'generation','zone','SE4','','solar','rebase-entsoe','MW'),
+        (4,'generation','zone','SE4','','wind_onshore','rebase-entsoe','MW'),
+        (5,'storage_load','zone','SE4','','solar','rebase-entsoe','MW'),
+        (6,'generation','zone','SE4','','solar','unapproved','MW')",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    async fn row(db: &sqlx::SqlitePool, id: i64, start: i64, mw: f64, written: i64) {
+        sqlx::query("INSERT INTO observations VALUES(?,?,?,?,0,?)")
+            .bind(id)
+            .bind(start)
+            .bind(start + 3600)
+            .bind(mw)
+            .bind(written)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+    // Actual historical frame may contain a later revision, but the prior-year
+    // comparator must not mistake late backfills for as-of evidence.
+    row(&f.db, 3, at_s - 3600, 100.0, at_s + 900).await;
+    row(&f.db, 4, at_s - 3600, 25.0, at_s).await;
+    for (year, mw) in [(2024, 0.0), (2023, 20.0), (2022, 1000.0)] {
+        let start = format!("{year}-01-01T12:00:00Z")
+            .parse::<DateTime<Utc>>()
+            .unwrap();
+        for day in 0..15 {
+            let time = (start + Duration::days(day)).timestamp();
+            row(
+                &f.db,
+                3,
+                time,
+                mw,
+                if year == 2022 { at_s + 1 } else { time + 3600 },
+            )
+            .await;
+            row(&f.db, 4, time, mw, at_s + 1).await;
+            row(&f.db, 5, time, 8000.0, time + 3600).await;
+            row(&f.db, 6, time, 9000.0, time + 3600).await;
+        }
+    }
+    let frame = success(
+        &f.app,
+        "/api/v1/live/zone-history?zone=SE4&at=2025-01-15T13%3A00%3A00Z",
+        None,
+    )
+    .await;
+    let usual = &frame["usual"];
+    assert_eq!(usual["timezone"], "Europe/Stockholm");
+    assert_eq!(usual["local_start"], "2025-01-15 13:00 +01:00");
+    let types = usual["types"].as_array().unwrap();
+    let solar = types.iter().find(|r| r["type"] == "solar").unwrap();
+    assert_eq!(
+        solar["range"],
+        serde_json::json!({"low":0.0,"normal":10.0,"high":20.0})
+    );
+    assert_eq!(solar["days"], 30);
+    assert_eq!(solar["seasons"][2]["comparable_days"], 0);
+    assert!(solar["source"]["attribution"].is_string());
+    let wind = types.iter().find(|r| r["type"] == "wind_onshore").unwrap();
+    assert!(wind["range"].is_null());
+    assert_eq!(wind["days"], 0);
+    assert!(
+        wind["unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("Insufficient retained as-of history")
+    );
+    let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM observations WHERE series_id>=3")
+        .fetch_one(&f.db)
+        .await
+        .unwrap();
+    assert_eq!(seen, 182);
+}

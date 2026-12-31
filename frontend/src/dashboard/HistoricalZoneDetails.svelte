@@ -15,6 +15,7 @@
   import { typeName } from './live-power';
   import BalanceOperator from './BalanceOperator.svelte';
   import HistoricalReadingRow from './HistoricalReadingRow.svelte';
+  import HistoricalUsualDetails from './HistoricalUsualDetails.svelte';
   import PriceChart from './PriceChart.svelte';
   import ValuesDisclosure from './ValuesDisclosure.svelte';
   import HistoricalCredits from './HistoricalCredits.svelte';
@@ -87,6 +88,7 @@
       <HistoricalReadingRow label={typeName(r.type)} reading={r}/>
     {:else}<HistoricalReadingRow label="Production" reading={null} absent="No reported generation series."/>
     {/each}{:else}<HistoricalReadingRow label="Production" reading={null} absent={unavailable}/>{/if}</dl>
+    <HistoricalUsualDetails usual={frame?.usual ?? null} absent={unavailable}/>
   </section>
 
   <details class="more-history" bind:open={showDetails}>
@@ -131,7 +133,6 @@
         <h3>Other historical statistics</h3>
         <dl>
           <HistoricalReadingRow label="Station readings" reading={null} absent="No stored historical station readings in this view."/>
-          <HistoricalReadingRow label="Usual production" reading={null} absent="Live baseline is not valid for this historical hour."/>
           <HistoricalReadingRow label="Monthly and settled statistics" reading={null} absent="Different reporting periods; not substituted for this hour."/>
         </dl>
       </section>

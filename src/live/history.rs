@@ -3,6 +3,7 @@
 use super::{
     catalog::{CATALOG, zone_id},
     collect,
+    historical_usual::{self, HistoricalUsual},
     net::{Local, allowed_in, uncached},
     origins::{self, Kind, Origin},
     parts,
@@ -26,20 +27,20 @@ const SECONDS: i64 = 3600;
 /// One type of production or consumption in a single completed hour.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-struct HistoryReading {
+pub(super) struct HistoryReading {
     /// Fuel or consumption type, such as solar, load or energy_storage.
     #[serde(rename = "type")]
-    kind: String,
+    pub(super) kind: String,
     /// Mean power over the whole selected hour, or null if not covered.
     #[cfg_attr(test, schema(required = true))]
-    mw: Option<f64>,
+    pub(super) mw: Option<f64>,
     /// Credit of the source actually chosen for this hour, null without a reading.
     #[cfg_attr(test, schema(required = true))]
-    source: Option<Credit>,
+    pub(super) source: Option<Credit>,
     /// Published estimated/provisional values, never an interpolation by this API.
-    estimated: bool,
+    pub(super) estimated: bool,
     /// Disclosed scope omissions or why the value is absent.
-    missing: Vec<String>,
+    pub(super) missing: Vec<String>,
 }
 /// One incident physical border in a single completed hour.
 #[derive(Serialize)]
@@ -95,6 +96,8 @@ struct ZoneHistory {
     /// have been revised since the selected time; no later delivery interval is used.
     #[cfg_attr(test, schema(min_items = 24, max_items = 24))]
     hours: Vec<HistoryHour>,
+    /// Historically aligned seasonal usual production for the last completed hour.
+    usual: HistoricalUsual,
 }
 
 #[derive(Deserialize)]
@@ -114,14 +117,14 @@ struct Candidate<'a> {
     missing: Vec<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Mean {
-    mw: f64,
-    estimated: bool,
+pub(super) struct Mean {
+    pub(super) mw: f64,
+    pub(super) estimated: bool,
 }
 
 /// Require contiguous coverage; refuse gaps, overlaps, multi-hour/daily data,
 /// and any delivery interval ending after the selected instant. A zero is data.
-fn hourly(points: &[Value], start: DateTime<Utc>, at: DateTime<Utc>) -> Option<Mean> {
+pub(super) fn hourly(points: &[Value], start: DateTime<Utc>, at: DateTime<Utc>) -> Option<Mean> {
     let end = start + Duration::hours(1);
     let mut cursor = start;
     let mut energy = 0.0;
@@ -510,18 +513,24 @@ async fn history(store: &Store, id: &str, at: DateTime<Utc>) -> Result<ZoneHisto
             missing,
         });
     }
+    let usual =
+        historical_usual::baseline(store, id, at, &hours.last().expect("24 hours").generation)
+            .await?;
     Ok(ZoneHistory {
         mode: "private-live-zone-history",
         zone: id.into(),
         at,
         hours,
+        usual,
     })
 }
 
 /// Get a zone's stored historical detail frame
 ///
 /// The 24 completed UTC hours before the selected exclusive boundary. Every
-/// component is aligned to a full hour and carries its own source. No network
+/// component is aligned to a full hour and carries its own source. The selected
+/// hour also has a stored-only prior-year usual-production baseline with as-of
+/// availability and comparable-sample coverage. No network
 /// request is made; unavailable readings remain missing, never zero.
 #[cfg_attr(test, utoipa::path(
     get, path = "/api/v1/live/zone-history", operation_id = "getZoneHistory", params(Selection),
