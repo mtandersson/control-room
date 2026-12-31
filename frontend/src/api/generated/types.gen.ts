@@ -296,7 +296,7 @@ export type Credit = {
  */
 export type Cursor = {
     /**
-     * What the last row was ordered by: a text, or a number for a value or a time. Null when it had no such value.
+     * What the last row was ordered by: integer Unix seconds for start/written, a number for value, or text for area/source/variant/status. Null only for missing value or written time. The key must match the selected sort.
      */
     key: number | string | null;
     /**

@@ -323,6 +323,97 @@ async fn explorer_tuples_nulls_and_cursors_survive_a_round_trip() {
 }
 
 #[tokio::test]
+async fn explorer_sort_keys_are_validated_and_pages_match_export_in_both_directions() {
+    let f = Fixture::new().await;
+    for sort in [
+        "start", "written", "value", "area", "source", "variant", "status",
+    ] {
+        for desc in [false, true] {
+            for status in [None, Some("Missing")] {
+                let mut req =
+                    json!({"ids":[1],"from":0,"to":2040,"sort":sort,"desc":desc,"status":status});
+                let mut paged = Vec::new();
+                let mut keys = Vec::new();
+                loop {
+                    let page = success(&f.app, PAGE, Some(&req)).await;
+                    paged.extend(page["rows"].as_array().unwrap().iter().cloned());
+                    if page["next"].is_null() {
+                        break;
+                    }
+                    assert!(keys.len() < 5, "cursor did not advance");
+                    keys.push(page["next"]["key"].clone());
+                    req["after"] = page["next"].clone();
+                }
+                req["after"] = Value::Null;
+                req["export"] = json!(true);
+                let exported = success(&f.app, PAGE, Some(&req)).await;
+                assert_eq!(json!(paged), exported["rows"], "{sort} {desc} {status:?}");
+                if status.is_some() && ["value", "written"].contains(&sort) {
+                    assert_eq!(keys, [Value::Null]);
+                }
+                if status.is_none() && ["value", "written"].contains(&sort) {
+                    assert_eq!(keys.len(), 2);
+                    assert!(keys[1].is_null(), "trailing null page");
+                }
+            }
+        }
+    }
+
+    // Every mismatched key gets the typed semantic 400, including otherwise
+    // valid scalar shapes advertised by the common wire schema. True null
+    // cursors are valid only for the two nullable sort columns.
+    for (sort, bad) in [
+        ("start", json!("1234")),
+        ("start", json!(1.25)),
+        ("start", json!(1.0)),
+        ("start", json!(u64::MAX)),
+        ("start", Value::Null),
+        ("written", json!("1234")),
+        ("written", json!(1.25)),
+        ("value", json!("1")),
+        ("area", json!(1)),
+        ("area", Value::Null),
+        ("source", json!(1.25)),
+        ("source", Value::Null),
+        ("variant", json!(3)),
+        ("variant", Value::Null),
+        ("status", json!(1)),
+        ("status", Value::Null),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "start", "written", "value", "area", "source", "variant", "status",
+        ]
+        .into_iter()
+        .flat_map(|sort| {
+            [json!(false), json!([]), json!({"key":1234})]
+                .into_iter()
+                .map(move |bad| (sort, bad))
+        }),
+    ) {
+        let req = json!({"ids":[1],"from":0,"to":2040,"sort":sort,"desc":false,
+            "after":{"key":bad,"series_id":1,"start_s":0}});
+        let message = error(
+            &f.app,
+            PAGE,
+            Some("localhost"),
+            Some((JSON, req.to_string())),
+            (400, "invalid_request"),
+        )
+        .await;
+        assert!(message.contains("cursor key"), "{sort}: {bad:?}");
+    }
+    // A JSON integer is also a valid MW number; negative, zero and fractional
+    // sort boundaries must use numeric comparison rather than text comparison.
+    for key in [json!(-1), json!(0), json!(0.0), json!(0.5), Value::Null] {
+        let req = json!({"ids":[1],"from":0,"to":2040,"sort":"value","desc":false,
+            "after":{"key":key,"series_id":1,"start_s":0}});
+        success(&f.app, PAGE, Some(&req)).await;
+    }
+}
+
+#[tokio::test]
 async fn change_stream_is_not_a_json_http_response() {
     let f = Fixture::new().await;
     let response = send(&f.app, EVENTS, Some("localhost"), None).await;
