@@ -11,6 +11,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Row};
+use ts_rs::TS;
 
 pub(super) fn router(store: Store) -> Router {
     Router::new()
@@ -22,12 +23,47 @@ pub(super) fn router(store: Store) -> Router {
 fn allowed(headers: &HeaderMap) -> bool {
     loopback_host(headers) && can_cache_live()
 }
-fn reply(result: Result<Value, sqlx::Error>) -> Response {
+fn reply(result: Result<impl Serialize, sqlx::Error>) -> Response {
     match result {
         Ok(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
+#[derive(Serialize, TS)]
+#[ts(rename = "StoredSeries")]
+pub(super) struct Series {
+    id: i64,
+    measure: String,
+    area_kind: String,
+    area: String,
+    /// Empty unless it is between two areas.
+    to_area: String,
+    variant: String,
+    source: String,
+    unit: String,
+}
+/// Series, start, end, value, whether it is estimated and when it was stored.
+/// The times are Unix seconds. The last three are null where nothing is stored.
+#[derive(Serialize, TS)]
+struct Observation(i64, i64, i64, Option<f64>, Option<i64>, Option<i64>);
+/// What is stored of the chosen series in a window of time.
+#[derive(Serialize, TS)]
+#[ts(rename = "StoredSummary")]
+pub(super) struct Summary {
+    /// Seconds with a value, summed over the series.
+    covered: i64,
+    count: i64,
+    /// Empty where there are too many to draw.
+    points: Vec<Observation>,
+}
+#[derive(Serialize, TS)]
+#[ts(rename = "StoredPage")]
+pub(super) struct Page {
+    rows: Vec<Observation>,
+    /// Where the next page begins.
+    next: Option<Cursor>,
+}
+
 async fn catalog(State(store): State<Store>, headers: HeaderMap) -> Response {
     if !allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -35,9 +71,22 @@ async fn catalog(State(store): State<Store>, headers: HeaderMap) -> Response {
     let rows=sqlx::query_as::<_,(i64,String,String,String,String,String,String,String)>(
         "SELECT id,measure,area_kind,area,to_area,variant,source,unit FROM series ORDER BY measure,area,to_area,source,variant")
         .fetch_all(store.reader_pool()).await;
-    reply(rows.map(|rows|Value::Array(rows.into_iter().map(|(id,measure,area_kind,area,to_area,variant,source,unit)|
-        json!({ "id":id,"measure":measure,"area_kind":area_kind,"area":area,"to_area":to_area,"variant":variant,"source":source,"unit":unit })
-    ).collect())))
+    reply(rows.map(|rows| {
+        rows.into_iter()
+            .map(
+                |(id, measure, area_kind, area, to_area, variant, source, unit)| Series {
+                    id,
+                    measure,
+                    area_kind,
+                    area,
+                    to_area,
+                    variant,
+                    source,
+                    unit,
+                },
+            )
+            .collect::<Vec<_>>()
+    }))
 }
 
 #[derive(Deserialize)]
@@ -73,7 +122,7 @@ async fn chart(State(store): State<Store>, headers: HeaderMap, Json(w): Json<Win
     }
     reply(summary(&store, &w).await)
 }
-async fn summary(store: &Store, w: &Window) -> Result<Value, sqlx::Error> {
+async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
     let ids = json!(w.ids).to_string();
     let mut tx = store.reader_pool().begin().await?;
     let (covered, count): (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
@@ -92,7 +141,24 @@ async fn summary(store: &Store, w: &Window) -> Result<Value, sqlx::Error> {
     } else {
         vec![]
     };
-    Ok(json!({"covered":covered,"count":count,"points":points}))
+    let points = points
+        .into_iter()
+        .map(|(series, start, end, value, estimated, written)| {
+            Observation(
+                series,
+                start,
+                end,
+                Some(value),
+                Some(estimated),
+                Some(written),
+            )
+        })
+        .collect();
+    Ok(Summary {
+        covered,
+        count,
+        points,
+    })
 }
 
 #[derive(Deserialize)]
@@ -119,8 +185,9 @@ impl Sort {
         }
     }
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, TS)]
 struct Cursor {
+    #[ts(type = "number | string | null")]
     key: Value,
     series_id: i64,
     start_s: i64,
@@ -165,7 +232,7 @@ edges AS (
  CASE estimated WHEN 0 THEN 'Recorded' WHEN 1 THEN 'Estimated' ELSE 'Missing' END AS status
  FROM spans JOIN selected ON selected.id=series_id
 )";
-async fn observations(store: &Store, q: &Request) -> Result<Value, sqlx::Error> {
+async fn observations(store: &Store, q: &Request) -> Result<Page, sqlx::Error> {
     // Only fixed SQL fragments enter the statement. Ties use the real composite
     // primary key, including for descending order. Null keys always come last.
     let limit: usize = if q.export { 50_000 } else { 100 };
@@ -205,7 +272,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Value, sqlx::Error> 
     for r in rows.iter().take(limit) {
         let series_id = r.try_get::<i64, _>(0)?;
         let start_s = r.try_get::<i64, _>(1)?;
-        items.push((
+        items.push(Observation(
             series_id,
             start_s,
             r.try_get::<i64, _>(2)?,
@@ -226,7 +293,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Value, sqlx::Error> 
             });
         }
     }
-    Ok(json!({"rows":items,"next":next}))
+    Ok(Page { rows: items, next })
 }
 
 #[cfg(test)]
@@ -234,6 +301,15 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request as Http};
     use tower::ServiceExt;
+    // As the page gets them.
+    async fn summary(store: &Store, w: &Window) -> Result<Value, sqlx::Error> {
+        let summary = super::summary(store, w).await?;
+        Ok(serde_json::to_value(summary).unwrap())
+    }
+    async fn observations(store: &Store, q: &Request) -> Result<Value, sqlx::Error> {
+        let page = super::observations(store, q).await?;
+        Ok(serde_json::to_value(page).unwrap())
+    }
     async fn fixture() -> Store {
         let store = Store::in_memory().await.unwrap();
         sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','SE3','SE4','','a','MW'),(2,'physical_flow','border','SE3','SE4','','b','MW');

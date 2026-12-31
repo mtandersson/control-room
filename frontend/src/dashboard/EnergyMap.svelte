@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Production } from './api';
   import type { Snippet } from 'svelte';
   import { onMount, untrack } from 'svelte';
   import * as maplibregl from 'maplibre-gl';
@@ -8,7 +9,6 @@
   import { zones, isGeometryZone, zoneById } from './geometry';
   import { after, FALLBACK_MS, waitOf } from './repeat';
   import { localNet, localNetSeries } from './balance';
-  import type { Production } from './live-power';
   import { direction, formatValue, getJson } from './model';
   import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';

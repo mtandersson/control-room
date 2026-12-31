@@ -5,7 +5,7 @@ use super::catalog::{grid_entity, zone_id};
 use super::net::{Fetch, allowed_in, loopback_host, midnight, url};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
-use crate::store::{Answer, Area, Fetched, Key, Measure, Store, Value};
+use crate::store::{Answer, Area, Fetched, Key, Measure, Status, Store, Value};
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -18,6 +18,7 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
+use ts_rs::TS;
 
 const ESETT: &str = "https://api.opendata.esett.com/EXP16/Aggregate";
 const EUROSTAT: &str =
@@ -72,8 +73,9 @@ fn country(entity: &str) -> &str {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
+#[ts(rename = "MixLevel")]
 enum Level {
     /// The bidding zone itself.
     Zone,
@@ -81,7 +83,8 @@ enum Level {
     Country,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "MixMonth")]
 struct Month {
     /// `YYYY-MM`, a calendar month in the area's own statistics.
     month: String,
@@ -458,14 +461,17 @@ impl Mix {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "MixSource")]
 struct SourceView {
     provider: &'static str,
     #[serde(flatten)]
     credit: Credit,
 }
-#[derive(Serialize)]
-struct Body {
+#[derive(Serialize, TS)]
+#[ts(rename = "Mix")]
+pub(super) struct Body {
+    #[ts(type = "'private-live-mix'")]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     zone: String,
@@ -474,7 +480,7 @@ struct Body {
     levels: Vec<Level>,
     /// Eurostat country code.
     country: String,
-    status: &'static str,
+    status: Status,
     fetched_at: Option<DateTime<Utc>>,
     /// Whole months only, oldest first.
     months: Vec<Month>,
@@ -644,7 +650,7 @@ mod tests {
         empty.store(true, Ordering::SeqCst);
         service.store.age(Duration::days(2)).await;
         let after = read().await.unwrap().unwrap();
-        assert_eq!((after.status, after.months), ("stale", before));
+        assert_eq!((after.status, after.months), (Status::Stale, before));
     }
 
     #[test]

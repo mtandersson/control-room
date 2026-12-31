@@ -1,11 +1,11 @@
 <script lang="ts">
+  import type { Trend, ZoneAnchor } from './api';
   import { oneOf, recall, remember } from './remember';
   import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
   import { dayStart, formatValue, getJson, iso } from './model';
   import { perDay, perMonth } from './trend-model';
-  import type { Row, Trend } from './trend-model';
-  import type { ZoneAnchor } from './live-model';
+  import type { Row } from './trend-model';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
   let measure = $state<'price'|'load'>(recall('history.measure', 'price', oneOf('price', 'load')));

@@ -1,23 +1,5 @@
-import type { Zone } from './model';
+import type { LiveSeries, LiveSnapshot } from './api';
 
-/** `source` is set where it is not from the source of the series. */
-export type LivePoint = { start: string; end: string; value: number; source?: string };
-export type LiveSeries = { status: 'ok'|'stale'|'pending'|'unavailable'; source: string|null; points: LivePoint[] };
-export type Maximum = { at: string; a_to_b: number|null; b_to_a: number|null };
-/** Sweden in more detail than the map has. */
-export type LiveSnapshot = {
-  refreshing: boolean;
-  mode: 'private-live'; generated_at: string; next_change_ms: number;
-  zones: { id: string; price: LiveSeries; load: LiveSeries }[];
-  flow_status: LiveSeries['status']; fingrid_status: LiveSeries['status']|null; capacity_status: LiveSeries['status'];
-  /** Published apart from the zones, and part of the flow between them. */
-  links: { name: string; a: string; b: string; capacity_now: Maximum|null }[];
-  energinet_status: LiveSeries['status'];
-  settlement: { id: string; status: LiveSeries['status']; days: { date: string; gwh: number }[] }[];
-  monthly_status: LiveSeries['status'];
-  monthly_use: { months: string[]; gwh: (number|null)[][] }|null;
-  sources: { attribution: string; terms: string; source: string }[];
-};
 export const at = (series: LiveSeries, ms: number) =>
   series.points.find(p => Date.parse(p.start) <= ms && ms < Date.parse(p.end)) ?? null;
 export const latest = (series: LiveSeries) => series.points.at(-1) ?? null;
@@ -34,7 +16,6 @@ export function settledDays(zones: LiveSnapshot['settlement']) {
   const dates = [...new Set(zones.flatMap(z => z.days.map(d => d.date)))].sort().reverse();
   return dates.map(date => ({ date, gwh: zones.map(z => z.days.find(d => d.date === date)?.gwh ?? null) }));
 }
-export type ZoneAnchor = Pick<Zone, 'id' | 'label' | 'longitude' | 'latitude'>;
 
 // The map's ids where they are not the zone's market name.
 const mapIds: Record<string, string> = {

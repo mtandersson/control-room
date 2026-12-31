@@ -2,14 +2,14 @@
   import { onMount } from 'svelte';
   import DataSelect from './DataSelect.svelte';
   import DataChart from './DataChart.svelte';
-  import { csv, detail, measureLabel, place, read, stamp, status, unique,
-    type Series, type Interval, type Summary, type Cursor, type Page } from './explorer';
+  import { csv, detail, measureLabel, place, read, stamp, status, unique } from './explorer';
+  import type { Cursor, Observation, StoredPage, StoredSeries, StoredSummary } from './api';
   import type { Theme } from './theme';
   let {theme}:{theme:Theme}=$props();
   const columns = [['start','Interval · UTC'],['area','Area'],['source','Source'],['variant','Variant'],
     ['value','Value'],['status','Status'],['written','Written · UTC']] as const;
   const today=()=>stamp(Date.now()/1000).slice(0,10);
-  let catalog=$state.raw<Series[]>([]);
+  let catalog=$state.raw<StoredSeries[]>([]);
   let loading=$state(true), failed=$state(false);
   let measure=$state('physical_flow'), unit=$state('MW'), day=$state(today());
   let areas=$state<string[]>([]), sources=$state<string[]>([]), variants=$state<string[]>([]);
@@ -25,11 +25,11 @@
   let refresh=$state(0);
   let range=$derived(chosen.length && from>=0 && to>from ? {refresh,ids:chosen.map(s=>s.id),from,to} : null);
   let request=$derived(range && { ...range, sort, desc, status:quality||null, min:low, max:high, search:search.trim() });
-  let summary=$state.raw<Summary>(), chartError=$state(false);
-  let rows=$state.raw<Interval[]>([]), next=$state.raw<Cursor|null>(null);
+  let summary=$state.raw<StoredSummary>(), chartError=$state(false);
+  let rows=$state.raw<Observation[]>([]), next=$state.raw<Cursor|null>(null);
   let busy=$state(false), error=$state(false), exportError=$state(false), exporting=$state(false);
   let scroller=$state<HTMLDivElement>(), dialog:HTMLDialogElement;
-  let selected=$state.raw<Interval>();
+  let selected=$state.raw<Observation>();
   let controller:AbortController;
   function clear(){
     quality=''; search=''; start=''; end='';
@@ -46,7 +46,7 @@
   }
   onMount(()=>{
     const load=new AbortController();
-    read<Series[]>(load.signal).then(result=>{
+    read<StoredSeries[]>(load.signal).then(result=>{
       catalog=result;
       if(result.length) choose(measures.includes(measure)?measure:measures[0]);
     }).catch(()=>failed=true).finally(()=>loading=false);
@@ -57,7 +57,7 @@
     summary=undefined; chartError=false;
     if(!w) return;
     const c=new AbortController();
-    read<Summary>(c.signal,w,'/chart').then(result=>{if(!c.signal.aborted)summary=result;})
+    read<StoredSummary>(c.signal,w,'/chart').then(result=>{if(!c.signal.aborted)summary=result;})
       .catch(()=>{if(!c.signal.aborted)chartError=true;});
     return ()=>c.abort();
   });
@@ -73,7 +73,7 @@
   async function loadPage(after:Cursor|null,signal:AbortSignal){
     busy=true; error=false;
     try{
-      const data=await read<Page>(signal,{...request,after});
+      const data=await read<StoredPage>(signal,{...request,after});
       if(!signal.aborted){ rows=[...rows,...data.rows]; next=data.next; }
     }catch{if(!signal.aborted) error=true;}
     finally{if(!signal.aborted) busy=false;}
@@ -85,14 +85,14 @@
   function order(key:string){
     desc=key===sort?!desc:false; sort=key;
   }
-  function inspect(row:Interval){
+  function inspect(row:Observation){
     selected=row; dialog.showModal();
   }
   async function download(){
     const signal=controller.signal;
     exporting=true; exportError=false;
     try{
-      const page=await read<Page>(signal,{...request,export:true});
+      const page=await read<StoredPage>(signal,{...request,export:true});
       if(signal.aborted)return;
       if(page.next){exportError=true;return;}
       const result=page.rows;

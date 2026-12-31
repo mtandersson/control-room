@@ -10,6 +10,7 @@ use super::parse::{Day, Monthly, whole_hours};
 use super::series::{Group, LOAD, Spec, own_capacity};
 use super::sources::{MONTHS, SETTLED_DAYS, SOUTHWEST, Source, ZONES};
 use crate::rights::Credit;
+use crate::store::Status;
 use axum::{
     Json, Router,
     extract::State,
@@ -21,36 +22,43 @@ use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
+use ts_rs::TS;
 
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "LiveSeries")]
 struct SeriesView {
-    status: &'static str,
+    status: Status,
     source: Option<&'static str>,
     points: Vec<Point>,
 }
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "LiveZone")]
 struct ZoneView {
     id: &'static str,
     price: SeriesView,
     load: SeriesView,
 }
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
 struct Settlement {
     id: &'static str,
-    status: &'static str,
+    status: Status,
     days: Vec<Day>,
 }
 /// A connection that is published apart from its zones, and is part of the flow
 /// between them.
-#[derive(Serialize)]
+#[derive(Serialize, TS)]
+#[ts(rename = "LiveLink")]
 struct Link {
     name: &'static str,
     a: &'static str,
     b: &'static str,
     capacity_now: Option<Maximum>,
 }
-#[derive(Serialize)]
-struct Snapshot {
+/// Sweden in more detail than the map has.
+#[derive(Serialize, TS)]
+#[ts(rename = "LiveSnapshot")]
+pub(super) struct Snapshot {
+    #[ts(type = "'private-live'")]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -58,26 +66,31 @@ struct Snapshot {
     /// Something has not been read for the first time yet.
     refreshing: bool,
     zones: Vec<ZoneView>,
-    flow_status: &'static str,
+    flow_status: Status,
     /// Absent when no Fingrid key is configured.
-    fingrid_status: Option<&'static str>,
-    energinet_status: &'static str,
-    capacity_status: &'static str,
+    fingrid_status: Option<Status>,
+    energinet_status: Status,
+    capacity_status: Status,
     links: Vec<Link>,
     /// Settled daily consumption per zone, in SE1–SE4 order.
     settlement: Vec<Settlement>,
-    monthly_status: &'static str,
+    monthly_status: Status,
     monthly_use: Option<Monthly>,
     sources: Vec<Credit>,
 }
 
 /// How the reads of a source are doing. Some of its series can be empty.
-fn status_of(collector: &Collector, cache: &Cache, source: Source) -> &'static str {
+fn status_of(collector: &Collector, cache: &Cache, source: Source) -> Status {
     let own = |s: &&Spec| s.own == Some(source);
     let entries = collector.specs.iter().filter(own);
-    let mut statuses = entries.map(|s| cache.entries.get(&s.id).map_or("pending", Entry::status));
-    let first = statuses.next().unwrap_or("unavailable");
-    if first == "unavailable" {
+    let mut statuses = entries.map(|s| {
+        cache
+            .entries
+            .get(&s.id)
+            .map_or(Status::Pending, Entry::status)
+    });
+    let first = statuses.next().unwrap_or(Status::Unavailable);
+    if first == Status::Unavailable {
         return statuses.find(|&s| s != first).unwrap_or(first);
     }
     first
@@ -149,7 +162,7 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
                 points: price.series.into_iter().filter(shown).collect(),
             },
             load: SeriesView {
-                status: load.map_or("pending", Entry::status),
+                status: load.map_or(Status::Pending, Entry::status),
                 source: load.and_then(|e| e.sources.first().copied()),
                 points: points.iter().map(|&v| v.into()).filter(shown).collect(),
             },
@@ -164,7 +177,7 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
         });
         settlement.push(Settlement {
             id,
-            status: settled.map_or("pending", Entry::status),
+            status: settled.map_or(Status::Pending, Entry::status),
             days: days.collect(),
         });
         let monthly = cache.get(&entity, Source::Scb.id());

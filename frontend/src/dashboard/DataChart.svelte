@@ -4,11 +4,12 @@
   import { LineChart } from 'echarts/charts';
   import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
   import { SVGRenderer } from 'echarts/renderers';
-  import { place, stamp, type Interval, type Series } from './explorer';
+  import type { Observation, StoredSeries } from './api';
+  import { place, stamp } from './explorer';
   import type { Theme } from './theme';
   echarts.use([LineChart,GridComponent,LegendComponent,TooltipComponent,SVGRenderer]);
   let { points, series, from, to, theme, inspect }: {
-    points:Interval[]; series:Series[]; from:number; to:number; theme:Theme; inspect:(row:Interval)=>void;
+    points:Observation[]; series:StoredSeries[]; from:number; to:number; theme:Theme; inspect:(row:Observation)=>void;
   } = $props();
   let container: HTMLDivElement;
   let chart = $state.raw<echarts.EChartsType>();
@@ -18,7 +19,7 @@
     const observer=new ResizeObserver(()=>instance.resize());
     observer.observe(container);
     instance.on('click', event=>{
-      const row=(event.data as {row?:Interval})?.row;
+      const row=(event.data as {row?:Observation})?.row;
       if(row) inspect(row);
     });
     return ()=>{ observer.disconnect(); instance.dispose(); };
@@ -32,7 +33,7 @@
       xAxis:{type:'time',min:from*1000,max:to*1000,axisLabel:{color:theme.axis,formatter:(t:number)=>stamp(t/1000).slice(11,16)}},
       yAxis:{type:'value',axisLabel:{color:theme.axis},splitLine:{lineStyle:{color:theme.grid}}},
       series:series.map(s=>{
-        const data:{value:[number,number|null];row?:Interval}[]=[];
+        const data:{value:[number,number|null];row?:Observation}[]=[];
         let last=from;
         for(const row of points){
           if(row[0]!==s.id) continue;
@@ -42,7 +43,7 @@
           data.push({value:[last*1000,row[3]],row});
         }
         return {name:[place(s),s.source,s.variant].filter(Boolean).join(' · '),type:'line',symbolSize:5,data,
-          tooltip:{formatter:(p:{data:{row:Interval}})=>{
+          tooltip:{formatter:(p:{data:{row:Observation}})=>{
             const r=p.data.row;
             return [place(s),s.source,s.variant].filter(Boolean).join(' · ')+'\n'+stamp(r[1])+' – '+stamp(r[2])+' UTC\n'+r[3]+' '+s.unit;
           }}};

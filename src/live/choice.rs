@@ -7,10 +7,11 @@ use super::national::{self, National};
 use super::rates::{GBP, euro, in_euro, rate_at};
 use super::series::{FLOW, Group, Keys, capacity_name, own_capacity};
 use super::sources::Source;
-use crate::store::Value;
+use crate::store::{Status, Value};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::{Europe::London, Tz};
 use serde::Serialize;
+use ts_rs::TS;
 
 /// Provider and series, as the rights registry names them.
 pub(super) type Used = (&'static str, &'static str);
@@ -26,12 +27,14 @@ pub(super) fn credits(entry: Option<&Entry>, group: Group) -> Vec<Used> {
 }
 
 /// A value in a series.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, TS)]
+#[ts(rename = "LivePoint")]
 pub(super) struct Point {
     #[serde(flatten)]
     pub value: Value,
     /// Set where it is not from the source of the series.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub source: Option<&'static str>,
 }
 impl From<Value> for Point {
@@ -45,7 +48,7 @@ impl From<Value> for Point {
 
 /// A zone's price in EUR.
 pub(super) struct Price {
-    pub status: &'static str,
+    pub status: Status,
     /// The delivery interval that is running.
     pub current: Option<Value>,
     pub series: Vec<Point>,
@@ -82,7 +85,7 @@ impl Price {
         let values = |e: Option<&Entry>| e.map_or(&[][..], Entry::values).to_vec();
         let first = values(usual);
         let filled = beside(&first, values(second));
-        let mut price = Self::new(usual.map_or("pending", Entry::status));
+        let mut price = Self::new(usual.map_or(Status::Pending, Entry::status));
         if !first.is_empty() {
             price.used = credits(usual, Group::Price);
         }
@@ -101,15 +104,15 @@ impl Price {
         price.source = current.and_then(|p| p.source);
         if price.source.is_some() {
             // The usual source may have failed, but what it lacks is here.
-            price.status = second.map_or("pending", Entry::status);
+            price.status = second.map_or(Status::Pending, Entry::status);
         }
-        if price.current.is_none() && price.status == "ok" {
-            price.status = "unavailable";
+        if price.current.is_none() && price.status == Status::Ok {
+            price.status = Status::Unavailable;
         }
         price
     }
 
-    pub fn new(status: &'static str) -> Self {
+    pub fn new(status: Status) -> Self {
         Self {
             status,
             current: None,
@@ -123,11 +126,11 @@ impl Price {
 
     /// The rate for the shown time, set or kept from before. Without one, the
     /// zone's status says why.
-    fn rate(entry: Option<&Entry>, zone: Tz, now: DateTime<Utc>) -> Result<Value, &'static str> {
+    fn rate(entry: Option<&Entry>, zone: Tz, now: DateTime<Utc>) -> Result<Value, Status> {
         let rates = entry.map_or(&[][..], Entry::values);
-        rate_at(rates, zone, now).ok_or(match entry.map_or("pending", Entry::status) {
-            "pending" => "pending",
-            _ => "unavailable",
+        rate_at(rates, zone, now).ok_or(match entry.map_or(Status::Pending, Entry::status) {
+            Status::Pending => Status::Pending,
+            _ => Status::Unavailable,
         })
     }
 
@@ -135,7 +138,7 @@ impl Price {
     fn national(zone: &National, cache: &Cache, now: DateTime<Utc>) -> Self {
         let entry = |name| cache.get(zone.zone, name);
         let price = entry(zone.price.0);
-        let mut own = Self::new(price.map_or("pending", Entry::status));
+        let mut own = Self::new(price.map_or(Status::Pending, Entry::status));
         let points = price.map_or(&[][..], Entry::values);
         if points.is_empty() {
             return own;
@@ -170,7 +173,7 @@ impl Price {
     fn british(cache: &Cache, now: DateTime<Utc>) -> Self {
         let entry = |name| cache.get("GB", name);
         let values = |name| entry(name).map_or(&[][..], Entry::values).to_vec();
-        let state = |name| entry(name).map_or("pending", Entry::status);
+        let state = |name| entry(name).map_or(Status::Pending, Entry::status);
         let mut british = Self::new(state(gb::DAY_AHEAD));
         let rates = entry(GBP.series);
         let rate = match Self::rate(rates, London, now) {
@@ -362,7 +365,7 @@ impl Capacity {
 
 /// Maximum exchange. Not simultaneously achievable across borders and not
 /// additive.
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, TS)]
 pub(super) struct Maximum {
     /// The time the values apply to.
     pub at: DateTime<Utc>,
@@ -394,10 +397,13 @@ mod tests {
         cache.entries.insert(id(zone.price.0), price);
         let own = Price::national(zone, &cache, now);
         assert!(own.current.is_none() && own.series.is_empty());
-        assert_eq!(own.status, "pending");
+        assert_eq!(own.status, Status::Pending);
         let old = entry(now - Duration::days(RATE_DAYS + 1), 0.05);
         cache.entries.insert(id(zone.currency.series), old);
-        assert_eq!(Price::national(zone, &cache, now).status, "unavailable");
+        assert_eq!(
+            Price::national(zone, &cache, now).status,
+            Status::Unavailable
+        );
         let fresh = entry(now - Duration::hours(20), 0.05);
         cache.entries.insert(id(zone.currency.series), fresh);
         let own = Price::national(zone, &cache, now);
@@ -464,14 +470,14 @@ mod tests {
         assert_eq!((shown.current.unwrap().value, shown.source), (0.0, filled));
         // Both sources answered, but neither has this time.
         let shown = price(&cache, 90);
-        assert_eq!((shown.status, shown.current), ("unavailable", None));
+        assert_eq!((shown.status, shown.current), (Status::Unavailable, None));
 
         // The first one fails or is outdated: its state is not the zone's.
         let mut failed = entry("entsoe", vec![at(now, -999, 15, 1.0)]);
         failed.failed = true;
         put(&mut cache, "SE-SE1", PRICE, failed);
         let shown = price(&cache, 0);
-        assert_eq!((shown.status, shown.source), ("ok", filled));
+        assert_eq!((shown.status, shown.source), (Status::Ok, filled));
         assert_eq!(shown.used.len(), 2);
     }
 

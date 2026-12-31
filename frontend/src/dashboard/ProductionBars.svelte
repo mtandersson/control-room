@@ -1,7 +1,8 @@
 <script lang="ts">
+  import type { Production, Usual } from './api';
   import { formatInstant, formatTime, formatValue } from './model';
   import { latestMix, listed } from './live-power';
-  import type { MixRow, Production, Usual } from './live-power';
+  import type { MixRow } from './live-power';
   let { production, usual, error }: { production: Production|null; usual: Usual|null; error: string } = $props();
   let mix = $derived(production ? latestMix(production, usual) : null);
   // More than the usual delay of an hour or two.

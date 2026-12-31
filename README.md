@@ -24,7 +24,8 @@ The development command overrides `CONTROL_ROOM_BIND` for the Vite proxy.
 Restart with Ctrl+C and `just dev` after editing `.env`.
 
 `just arrows` opens a separate editor for [moving the map's arrows and zone
-names](docs/flow-arrows.md) by dragging them.
+names](docs/flow-arrows.md) by dragging them. `just types` writes the page's
+types again after a change to [the server's answers](docs/architecture.md#the-answers-types).
 
 ## Run
 

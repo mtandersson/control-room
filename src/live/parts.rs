@@ -15,6 +15,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex},
 };
+use ts_rs::TS;
 
 pub(super) const ZONE: &str = "DE_LU";
 const SOURCE: &str = "entsoe";
@@ -47,7 +48,8 @@ const TYPES: [(&str, &str, &[Operator]); 3] = [
     ("wind_onshore", "B19", &[HERTZ, AMPRION, TENNET, TRANSNET]),
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "PartialSeries")]
 pub(super) struct Partial {
     #[serde(rename = "type")]
     kind: &'static str,

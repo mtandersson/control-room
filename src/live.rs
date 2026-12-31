@@ -1,5 +1,7 @@
 //! Private real values, kept in a local SQLite database: SE1–SE4 in detail,
 //! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
+#[cfg(test)]
+mod api;
 mod catalog;
 mod choice;
 mod collect;

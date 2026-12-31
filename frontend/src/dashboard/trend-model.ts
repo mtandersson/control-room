@@ -1,9 +1,5 @@
-export type TrendDay = { date: string; mean: number; min: number; max: number; partial: boolean };
-type Credit = { attribution: string; terms: string; source: string };
-export type TrendSeries = { status: 'ok'|'stale'|'unavailable'; days: TrendDay[]; source: Credit|null;
-  /** Set where the prices are converted to EUR. */
-  rate_source?: Credit|null };
-export type Trend = { mode: 'private-live-trend'; zone: string; price: TrendSeries; load: TrendSeries };
+import type { TrendDay } from './api';
+
 /** A day or a month; `value` is null where there is nothing. */
 export type Row = { id: string; first: string; after: string; value: number|null; min: number|null; max: number|null; partial: boolean };
 

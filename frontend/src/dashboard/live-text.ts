@@ -1,5 +1,5 @@
+import type { LiveSeries } from './api';
 import { formatValue } from './model';
-import type { LiveSeries } from './live-model';
 
 const sourceNames: Record<string, string> = {
   svk: 'Svenska kraftnät', fingrid: 'Fingrid', energinet: 'Energinet',

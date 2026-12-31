@@ -5,6 +5,7 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use ts_rs::TS;
 
 /// Upstream bodies and values are never put into errors.
 #[derive(Debug, PartialEq, Eq)]
@@ -212,7 +213,8 @@ pub fn energinet(bytes: &[u8]) -> Result<Flows, Invalid> {
     Ok(flows)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "SettledDay")]
 pub struct Day {
     pub date: NaiveDate,
     pub gwh: f64,
@@ -303,7 +305,8 @@ pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>
 }
 
 /// Statistics Sweden table TAB78, total use (`Användning`) per bidding zone.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, TS)]
+#[ts(rename = "MonthlyUse")]
 pub struct Monthly {
     /// `YYYYMmm`, oldest first.
     pub months: Vec<String>,
