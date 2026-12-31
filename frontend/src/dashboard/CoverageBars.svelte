@@ -6,7 +6,7 @@
 </script>
 <div class="coverage-days" aria-label="Seven consecutive days of stored coverage">
   {#each series.days as day,i}
-    <span class="day" title={describe(day,i)} aria-label={describe(day,i)}>
+    <span class="day" role="img" title={describe(day,i)} aria-label={describe(day,i)}>
       <span class="recorded" style:width={100*(day.covered_seconds-day.estimated_seconds)/DAY+'%'}></span>
       <span class="estimated" style:width={100*day.estimated_seconds/DAY+'%'}></span>
     </span>

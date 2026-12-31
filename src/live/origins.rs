@@ -277,6 +277,12 @@ impl Origin {
             parts => parts.to_vec(),
         }
     }
+    /// Only readers that retain storage components support a storage audit.
+    /// Elexon reads total demand only; combined multi-entity reads retain
+    /// only the aligned total load.
+    pub(super) fn supports_storage(&self) -> bool {
+        self.kind == Kind::Consumption && self.provider != "elexon" && self.parts.len() <= 1
+    }
     /// The type that a series of the Grid API holds, if it is one to read here.
     pub(super) fn kind_of<'a>(&self, name: &'a str, provider: &str) -> Option<&'a str> {
         let kind = name.strip_prefix(self.prefix)?;

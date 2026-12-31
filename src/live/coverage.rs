@@ -71,7 +71,7 @@ impl CoverageMeasure {
 #[derive(Clone, Serialize, Default)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct CoverageDay {
-    /// Seconds covered by stored intervals, including estimated and zero.
+    /// Seconds covered by stored intervals clipped to this block, including estimated and zero.
     covered_seconds: i64,
     /// Subset of covered seconds where the publisher marked the value estimated.
     estimated_seconds: i64,
@@ -83,7 +83,8 @@ struct CoverageDay {
     last: Option<i64>,
 }
 
-/// A single persisted series. Earlier imported intervals may have inferred
+/// A single persisted series. Known intervals may overlap the right edge;
+/// only the part inside the selected window counts. Earlier imported intervals may have inferred
 /// duration through source gaps, so this is not independently validated
 /// upstream completeness. Durations are not added across publishers,
 /// types or directions; the calendar window is the denominator of each row.
@@ -103,7 +104,7 @@ struct CoverageSeries {
     /// Longest included delivery interval in this window, in seconds.
     #[cfg_attr(test, schema(required = true))]
     max_interval_seconds: Option<i64>,
-    /// End of the latest completed stored interval, even before the window, in Unix seconds.
+    /// End of the latest stored interval completed at the window end, even before the window, in Unix seconds.
     #[cfg_attr(test, schema(required = true))]
     latest_end: Option<i64>,
     /// When the latest completed interval was written, in Unix seconds.
@@ -197,7 +198,8 @@ pub(super) struct CoverageCollection {
 struct DataCoverage {
     /// Inclusive start in Unix seconds.
     from: i64,
-    /// Exclusive end in Unix seconds at the last completed UTC hour.
+    /// Exclusive end in Unix seconds at the last completed UTC hour. Stored intervals
+    /// extending beyond this boundary contribute only their elapsed intersection.
     to: i64,
     /// When this audit ran, in Unix seconds.
     generated_at: i64,
@@ -288,6 +290,9 @@ fn zone_plans(zone: &str, off_grid: bool, keys: Keys, maps: &[Plan]) -> Vec<Plan
             Kind::Settled => &[CoverageMeasure::SettledGeneration],
         };
         for &measure in measures {
+            if measure == CoverageMeasure::StorageLoad && !origin.supports_storage() {
+                continue;
+            }
             let area = origin.area(zone);
             let note =
                 if origin.kind == Kind::Settled && !super::power::unattended(zone, origin.kind) {
@@ -427,7 +432,7 @@ SELECT s.id,d.n,
 FROM selected s CROSS JOIN days d
 LEFT JOIN observations o ON o.series_id=s.id
  AND o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<d.lo),d.lo)
- AND o.start_s<d.hi AND o.end_s>d.lo AND o.end_s<=?3
+ AND o.start_s<d.hi AND o.end_s>d.lo
  AND (s.measure IN ('settled_generation','transfer_capacity') OR o.end_s-o.start_s<=3600)
 GROUP BY s.id,d.n ORDER BY s.id,d.n";
 const LATEST: &str = "
@@ -509,7 +514,6 @@ async fn audit(
     let days: Vec<Daily> = sqlx::query_as(DAILY)
         .bind(ids)
         .bind(from)
-        .bind(to)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -690,8 +694,9 @@ mod tests {
             estimated,
             p(from + DAY - 900, from + DAY + 900, 2.0),
             p(from + DAY + 3600, from + DAY + 10800, 7.0), // too coarse for live coverage
-            p(to, to + 900, 9.0),
-        ]; // future is not included
+            p(to - 900, to + 900, 9.0),                    // only elapsed intersection counts
+            p(to + 900, to + 1800, 9.0),                   // future-only excluded
+        ];
         let loads = key(Measure::Load, area.clone(), "", "rebase-entsoe", "MW");
         let g = key(
             Measure::Generation,
@@ -748,7 +753,7 @@ mod tests {
         assert_eq!(load.days[0].first, Some(from));
         assert_eq!(load.days[0].last, Some(from + DAY));
         assert_eq!(load.days[1].covered_seconds, 900);
-        assert_eq!(load.days[6].covered_seconds, 0);
+        assert_eq!(load.days[6].covered_seconds, 900);
         assert_eq!(load.min_interval_seconds, Some(900));
         assert_eq!(load.max_interval_seconds, Some(1800));
         assert_eq!(load.latest_end, Some(from + DAY + 10800));
@@ -780,6 +785,17 @@ mod tests {
                 .is_empty()
         );
         assert!(zone(&a, "IS", CoverageMeasure::Load).sources.is_empty());
+        assert!(
+            zone(&a, "GB", CoverageMeasure::StorageLoad)
+                .sources
+                .is_empty()
+        );
+        assert!(
+            zone(&a, "IE_SEM", CoverageMeasure::StorageLoad)
+                .sources
+                .iter()
+                .all(|s| s.source != "rebase-eirgrid")
+        );
         assert_eq!(a.zones.len(), CATALOG.zones.len());
         assert_eq!(a.borders.len(), CATALOG.borders.len());
     }
@@ -829,7 +845,14 @@ mod tests {
                     source: cap.source,
                     unit: cap.unit,
                 },
-                vec![Value::new(t(from), t(from + DAY), 0.0)],
+                vec![
+                    Value::new(t(from), t(from + DAY), 0.0),
+                    Value::new(
+                        t(from + 7 * DAY - DAY / 2),
+                        t(from + 7 * DAY + DAY / 2),
+                        0.0,
+                    ),
+                ],
             ),
         ];
         store.save(Answer::new("fixture", keys), now).await;
@@ -864,6 +887,10 @@ mod tests {
             source(&b.reverse_capacity, cap.source).series[0].days[0].covered_seconds,
             DAY
         );
+        assert_eq!(
+            source(&b.reverse_capacity, cap.source).series[0].days[6].covered_seconds,
+            DAY / 2
+        );
     }
 
     #[tokio::test]
@@ -895,7 +922,6 @@ mod tests {
             sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {DAILY}")))
                 .bind("[1]")
                 .bind(to - 7 * DAY)
-                .bind(to)
                 .fetch_all(store.reader_pool())
                 .await
                 .unwrap();

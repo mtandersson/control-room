@@ -5,7 +5,7 @@ for (const url of [debug,app]) assert.equal(url.hostname,'127.0.0.1');
 const target=(await (await fetch(new URL('/json',debug))).json()).find(p=>p.type==='page');
 const ws=new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
-let id=0, fake=false, requests=0, errors=[],foreign=[];
+let id=0, fake=false, requests=0, errors=[],foreign=[],liveRequests=[];
 const replies=new Map();
 async function call(method,params={}){
   const key=++id;
@@ -15,7 +15,7 @@ async function call(method,params={}){
   });
   ws.send(JSON.stringify({id:key,method,params}));return promise;
 }
-const DAY=86400,to=Math.floor(Date.now()/3600000)*3600,from=to-7*DAY;
+const DAY=86400,to=Date.UTC(2026,11,31,15)/1000,from=to-7*DAY;
 const row=(variant,seconds,estimated=0,last=to)=>({variant,unit:'MW',days:Array.from({length:7},(_,i)=>({covered_seconds:seconds,estimated_seconds:estimated,first:seconds?from+i*DAY:null,last:seconds?from+i*DAY+seconds:null})),latest_end:last,latest_written:last,min_interval_seconds:900,max_interval_seconds:900,latest_interval_seconds:900});
 const source=(area,series,configured=true)=>({area,source:'invented',series,configured,note:'Invented coverage',credit:{attribution:'Invented source credit',source:'https://example.invalid/',terms:'https://example.invalid/terms'}});
 const profile=(measure,sources=[])=>({measure,sources});
@@ -31,6 +31,7 @@ ws.addEventListener('message',event=>{
   const {requestId,request}=m.params,url=new URL(request.url);
   async function answer(){
     if(url.origin!==app.origin){foreign.push(url.origin);await call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});return}
+    if(url.pathname.startsWith('/api/v1/live/'))liveRequests.push(url.pathname);
     if(url.pathname==='/api/v1/live/coverage'){
       requests++;
       if(fake){await call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(fixture)).toString('base64')});return}
@@ -52,20 +53,23 @@ try {
   await call('Page.enable');await call('Runtime.enable');
   await call('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]});
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
-  await call('Page.navigate',{url:app.href});
-  await until('[...document.querySelectorAll("nav button")].some(b=>b.textContent==="Coverage")');
-  await click('[...document.querySelectorAll("nav button")].find(b=>b.textContent==="Coverage")');
+  await call('Page.navigate',{url:new URL('?view=coverage',app).href});
   await until('document.querySelector(".coverage-view .matrix")!==null');
   assert.equal(await evaluate('location.search'),'?view=coverage');
   assert.ok(await evaluate('document.querySelector(".coverage-view").textContent.includes("No stored series")'));
   assert.ok(await evaluate('document.querySelector(".coverage-view").textContent.includes("Offline")'));
   assert.ok(requests>=1,'real endpoint requested');
+  assert.deepEqual(liveRequests,['/api/v1/live/coverage'],'direct audit page does not start other live reads');
   fake=true;await click('document.querySelector(".coverage-head button")');
-  await until('document.querySelector(".matrix").textContent.includes("50%")');
+  await until('document.querySelector(".matrix").textContent.includes("50.0%")');
+  assert.ok(await evaluate('document.querySelector(".period").textContent.includes("Last 168 completed hours")'));
+  assert.ok(await evaluate('document.querySelector(".period").textContent.includes("2026-12-24 15:00 UTC – 2026-12-31 15:00 UTC")'));
+  assert.ok(await evaluate('document.querySelector(".legend").textContent.includes("aggregate proportions")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("100% stored")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Missing · 0% stored")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Not configured")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("stale")'));
+  assert.deepEqual(liveRequests,['/api/v1/live/coverage','/api/v1/live/coverage'],'refresh contacts only the stored audit');
   await evaluate('(()=>{let i=document.querySelector(".filters input[type=search]");i.value="SE4";i.dispatchEvent(new Event("input",{bubbles:true}))})()');
   await until('document.querySelectorAll(".matrix > tbody > tr").length===1');
   await click('document.querySelector(".zone-button")');
@@ -73,12 +77,20 @@ try {
   await click('[...document.querySelectorAll(".profile summary")].find(e=>e.textContent.startsWith("Load"))');
   assert.ok(await evaluate('document.querySelector(".detail-body").innerText.includes("Invented source credit")'));
   assert.ok(await evaluate('document.querySelector(".detail-body").innerText.includes("15m")'));
+  const ax=await call('Accessibility.getFullAXTree');
+  assert.ok(ax.nodes.some(n=>n.role?.value==='image' && n.name?.value.includes('50.0% stored')),'daily aggregate has an accessible text label');
+  await evaluate('document.querySelector(".profile[open] .scroll").focus()');
+  assert.ok(await evaluate('document.activeElement.getAttribute("role")==="region"'),'detail table can receive keyboard scroll focus');
+  await click('document.querySelector(".profile[open] .day-details summary")');
+  assert.ok(await evaluate('document.querySelector(".day-details[open]").innerText.includes("marked estimated")'),'daily data can be opened by keyboard or touch without hover');
+
   assert.ok(await evaluate('document.querySelector(".detail-body").textContent.includes("SE4 → SE3 capacity")'));
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await until('innerWidth===390');
   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'phone has no page-wide horizontal scroll');
   await click('[...document.querySelectorAll("nav button")].find(b=>b.textContent==="Map")');
   await until('document.querySelector(".coverage-view")===null');
+  await until('performance.getEntriesByType("resource").some(e=>e.name.includes("/api/v1/live/europe"))');
   await evaluate('history.back()');await until('document.querySelector(".coverage-view .matrix")!==null');
   assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
   console.log('NOTE Real empty coverage API, populated fixture, drill-down, refresh/filter/navigation and mobile layout passed.');
