@@ -30,7 +30,9 @@ fn reply(result: Result<impl Serialize, sqlx::Error>) -> Response {
     }
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "StoredSeries")]
+#[cfg_attr(test, schema(as = StoredSeries))]
 pub(super) struct Series {
     id: i64,
     measure: String,
@@ -46,9 +48,43 @@ pub(super) struct Series {
 /// The times are Unix seconds. The last three are null where nothing is stored.
 #[derive(Serialize, TS)]
 struct Observation(i64, i64, i64, Option<f64>, Option<i64>, Option<i64>);
+
+#[cfg(test)]
+impl utoipa::PartialSchema for Observation {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ArrayBuilder, ArrayItems, ObjectBuilder, Schema, Type};
+        let integer = || ObjectBuilder::new().schema_type(Type::Integer).build();
+        let nullable_integer = || {
+            ObjectBuilder::new()
+                .schema_type(utoipa::openapi::schema::SchemaType::Array(vec![
+                    Type::Integer,
+                    Type::Null,
+                ]))
+                .build()
+        };
+        let nullable_number = ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::SchemaType::Array(vec![
+                Type::Number,
+                Type::Null,
+            ]))
+            .build();
+        ArrayBuilder::new()
+            .description(Some("Series ID, start epoch seconds, end epoch seconds, value, estimated (integer), stored epoch seconds. Last three null for gaps."))
+            .prefix_items::<_, Schema>([integer().into(), integer().into(), integer().into(), nullable_number.into(), nullable_integer().into(), nullable_integer().into()])
+            .items(ArrayItems::False)
+            .min_items(Some(6))
+            .max_items(Some(6))
+            .into()
+    }
+}
+#[cfg(test)]
+impl utoipa::ToSchema for Observation {}
+
 /// What is stored of the chosen series in a window of time.
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "StoredSummary")]
+#[cfg_attr(test, schema(as = StoredSummary))]
 pub(super) struct Summary {
     /// Seconds with a value, summed over the series.
     covered: i64,
@@ -57,13 +93,26 @@ pub(super) struct Summary {
     points: Vec<Observation>,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "StoredPage")]
+#[cfg_attr(test, schema(as = StoredPage))]
 pub(super) struct Page {
     rows: Vec<Observation>,
     /// Where the next page begins.
+    #[cfg_attr(test, schema(required = true))]
     next: Option<Cursor>,
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/data",
+    operation_id = "getStoredSeries",
+    responses(
+        (status = 200, description = "Successful response", body = Vec<Series>, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 403, description = "Private live access denied"),
+        (status = 503, description = "Stored data temporarily unavailable"),
+    )
+))]
 async fn catalog(State(store): State<Store>, headers: HeaderMap) -> Response {
     if !allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -90,7 +139,10 @@ async fn catalog(State(store): State<Store>, headers: HeaderMap) -> Response {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+#[cfg_attr(test, schema(as = StoredWindow))]
 struct Window {
+    #[cfg_attr(test, schema(min_items = 1, max_items = 4096))]
     ids: Vec<i64>,
     from: i64,
     to: i64,
@@ -113,6 +165,21 @@ stored AS (
  WHERE o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<?2),?2)
  AND o.start_s<?3 AND o.end_s>?2
 )";
+#[cfg_attr(test, utoipa::path(
+    post,
+    path = "/api/v1/live/data/chart",
+    operation_id = "getStoredSummary",
+    request_body = Window,
+    responses(
+        (status = 200, description = "Successful response", body = Summary, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
+        (status = 403, description = "Private live access denied"),
+        (status = 413, description = "Request body exceeds Axum body limit", body = String, content_type = "text/plain"),
+        (status = 415, description = "Content-Type must be application/json", body = String, content_type = "text/plain"),
+        (status = 422, description = "JSON body does not match request schema", body = String, content_type = "text/plain"),
+        (status = 503, description = "Stored data temporarily unavailable"),
+    )
+))]
 async fn chart(State(store): State<Store>, headers: HeaderMap, Json(w): Json<Window>) -> Response {
     if !allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -162,6 +229,8 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+#[cfg_attr(test, schema(as = StoredSort))]
 #[serde(rename_all = "snake_case")]
 enum Sort {
     Start,
@@ -186,13 +255,17 @@ impl Sort {
     }
 }
 #[derive(Deserialize, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Cursor {
     #[ts(type = "number | string | null")]
+    #[cfg_attr(test, schema(schema_with = super::api::cursor_key))]
     key: Value,
     series_id: i64,
     start_s: i64,
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+#[cfg_attr(test, schema(as = StoredRequest))]
 struct Request {
     #[serde(flatten)]
     window: Window,
@@ -206,6 +279,21 @@ struct Request {
     max: Option<f64>,
     search: Option<String>,
 }
+#[cfg_attr(test, utoipa::path(
+    post,
+    path = "/api/v1/live/data",
+    operation_id = "getStoredPage",
+    request_body = Request,
+    responses(
+        (status = 200, description = "Successful response", body = Page, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
+        (status = 403, description = "Private live access denied"),
+        (status = 413, description = "Request body exceeds Axum body limit", body = String, content_type = "text/plain"),
+        (status = 415, description = "Content-Type must be application/json", body = String, content_type = "text/plain"),
+        (status = 422, description = "JSON body does not match request schema", body = String, content_type = "text/plain"),
+        (status = 503, description = "Stored data temporarily unavailable"),
+    )
+))]
 async fn page(State(store): State<Store>, headers: HeaderMap, Json(q): Json<Request>) -> Response {
     if !allowed(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -294,6 +382,14 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, sqlx::Error> {
         }
     }
     Ok(Page { rows: items, next })
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(catalog, page, chart))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

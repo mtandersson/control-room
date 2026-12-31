@@ -7,6 +7,7 @@ use super::national::{self, National};
 use super::rates::{GBP, euro, in_euro, rate_at};
 use super::series::{FLOW, Group, Keys, capacity_name, own_capacity};
 use super::sources::Source;
+use crate::store::Value as Interval;
 use crate::store::{Series, Status, Value};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::{Europe::London, Tz};
@@ -28,13 +29,16 @@ pub(super) fn credits(entry: Option<&Entry>, group: Group) -> Vec<Used> {
 
 /// A value in a series.
 #[derive(Clone, Copy, Debug, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "LivePoint")]
+#[cfg_attr(test, schema(as = LivePoint))]
 pub(super) struct Point {
     #[serde(flatten)]
-    pub value: Value,
+    pub value: Interval,
     /// Set where it is not from the source of the series.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[cfg_attr(test, schema(value_type = String))]
     pub source: Option<&'static str>,
 }
 impl From<Value> for Point {
@@ -384,10 +388,13 @@ impl Capacity {
 /// Maximum exchange. Not simultaneously achievable across borders and not
 /// additive.
 #[derive(Clone, Copy, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Maximum {
     /// The time the values apply to.
     pub at: DateTime<Utc>,
+    #[cfg_attr(test, schema(required = true))]
     pub a_to_b: Option<f64>,
+    #[cfg_attr(test, schema(required = true))]
     pub b_to_a: Option<f64>,
 }
 

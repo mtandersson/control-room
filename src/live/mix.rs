@@ -74,8 +74,10 @@ fn country(entity: &str) -> &str {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 #[ts(rename = "MixLevel")]
+#[cfg_attr(test, schema(as = MixLevel))]
 enum Level {
     /// The bidding zone itself.
     Zone,
@@ -84,7 +86,9 @@ enum Level {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "MixMonth")]
+#[cfg_attr(test, schema(as = MixMonth))]
 struct Month {
     /// `YYYY-MM`, a calendar month in the area's own statistics.
     month: String,
@@ -462,16 +466,21 @@ impl Mix {
 }
 
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "MixSource")]
+#[cfg_attr(test, schema(as = MixSource))]
 struct SourceView {
     provider: &'static str,
     #[serde(flatten)]
     credit: Credit,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "Mix")]
+#[cfg_attr(test, schema(as = Mix))]
 pub(super) struct Body {
     #[ts(type = "'private-live-mix'")]
+    #[cfg_attr(test, schema(schema_with = super::api::private_live_mix))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     zone: String,
@@ -481,18 +490,36 @@ pub(super) struct Body {
     /// Eurostat country code.
     country: String,
     status: Status,
+    #[cfg_attr(test, schema(required = true))]
     fetched_at: Option<DateTime<Utc>>,
     /// Whole months only, oldest first.
     months: Vec<Month>,
+    #[cfg_attr(test, schema(required = true))]
     source: Option<SourceView>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::IntoParams))]
+#[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    #[cfg_attr(test, param(required = true, value_type = String))]
     zone: Option<String>,
     level: Option<Level>,
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/mix",
+    operation_id = "getMix",
+    params(Selection),
+    responses(
+        (status = 200, description = "Successful response", body = Body, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
+        (status = 403, description = "Private live access denied"),
+        (status = 404, description = "Unknown or unsupported bidding zone"),
+        (status = 500, description = "Could not complete read"),
+    )
+))]
 async fn mix(
     State(service): State<Arc<Mix>>,
     Query(selection): Query<Selection>,
@@ -521,6 +548,14 @@ pub(super) fn router(service: Mix) -> Router {
     Router::new()
         .route("/api/v1/live/mix", get(mix))
         .with_state(Arc::new(service))
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(mix))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

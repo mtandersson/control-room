@@ -25,20 +25,26 @@ use std::{collections::BTreeMap, sync::Arc};
 use ts_rs::TS;
 
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "LiveSeries")]
+#[cfg_attr(test, schema(as = LiveSeries))]
 struct SeriesView {
     status: Status,
+    #[cfg_attr(test, schema(required = true))]
     source: Option<&'static str>,
     points: Vec<Point>,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "LiveZone")]
+#[cfg_attr(test, schema(as = LiveZone))]
 struct ZoneView {
     id: &'static str,
     price: SeriesView,
     load: SeriesView,
 }
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Settlement {
     id: &'static str,
     status: Status,
@@ -47,18 +53,24 @@ struct Settlement {
 /// A connection that is published apart from its zones, and is part of the flow
 /// between them.
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "LiveLink")]
+#[cfg_attr(test, schema(as = LiveLink))]
 struct Link {
     name: &'static str,
     a: &'static str,
     b: &'static str,
+    #[cfg_attr(test, schema(required = true))]
     capacity_now: Option<Maximum>,
 }
 /// Sweden in more detail than the map has.
 #[derive(Serialize, TS)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
 #[ts(rename = "LiveSnapshot")]
+#[cfg_attr(test, schema(as = LiveSnapshot))]
 pub(super) struct Snapshot {
     #[ts(type = "'private-live'")]
+    #[cfg_attr(test, schema(schema_with = super::api::private_live))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
@@ -68,6 +80,7 @@ pub(super) struct Snapshot {
     zones: Vec<ZoneView>,
     flow_status: Status,
     /// Absent when no Fingrid key is configured.
+    #[cfg_attr(test, schema(required = true))]
     fingrid_status: Option<Status>,
     energinet_status: Status,
     capacity_status: Status,
@@ -75,6 +88,7 @@ pub(super) struct Snapshot {
     /// Settled daily consumption per zone, in SE1–SE4 order.
     settlement: Vec<Settlement>,
     monthly_status: Status,
+    #[cfg_attr(test, schema(required = true))]
     monthly_use: Option<Monthly>,
     sources: Vec<Credit>,
 }
@@ -211,6 +225,15 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/live/se",
+    operation_id = "getSweden",
+    responses(
+        (status = 200, description = "Successful response", body = Snapshot, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 403, description = "Private live access denied"),
+    )
+))]
 async fn sweden(State(collector): State<Arc<Collector>>, headers: HeaderMap) -> Response {
     if !loopback_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -223,6 +246,14 @@ pub(super) fn router(collector: Arc<Collector>) -> Router {
     Router::new()
         .route("/api/v1/live/se", get(sweden))
         .with_state(collector)
+}
+
+#[cfg(test)]
+pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(sweden))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
 
 #[cfg(test)]

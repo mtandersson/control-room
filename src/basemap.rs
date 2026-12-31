@@ -40,8 +40,11 @@ struct Archive {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+#[cfg_attr(test, schema(as = BasemapAvailability))]
 struct Availability {
     available: bool,
+    #[cfg_attr(test, schema(required = true))]
     url: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     online_available: bool,
@@ -226,6 +229,14 @@ pub fn router(archive: Basemap) -> Router {
         .with_state(archive)
 }
 
+#[cfg_attr(test, utoipa::path(
+    get,
+    path = "/api/v1/basemap",
+    operation_id = "getBasemap",
+    responses(
+        (status = 200, description = "Basemap availability", body = Availability, headers(("Cache-Control" = String, description = "no-store"))),
+    )
+))]
 async fn availability(State(basemap): State<Basemap>) -> impl IntoResponse {
     let available = if let Some(archive) = &basemap.archive {
         archive.file().await.is_ok()
@@ -407,4 +418,12 @@ async fn serve_archive(
         content_range,
         Body::from_stream(stream),
     )
+}
+
+#[cfg(test)]
+pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
+    #[derive(utoipa::OpenApi)]
+    #[openapi(paths(availability))]
+    struct Api;
+    <Api as utoipa::OpenApi>::openapi()
 }
