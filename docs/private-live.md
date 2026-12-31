@@ -34,9 +34,17 @@ Automatic reads are limited to visible tags on keyed installations. Without
 a key the map reuses the open zone panel's production data. Arrows are placed by hand, see
 [flow-arrows.md](flow-arrows.md).
 
-The slider under the map goes back up to seven days, one hour at a time. An
+The slider under the map defaults to seven days, one hour at a time. Its range
+selector extends it to 30 or 90 days of already stored observations. The
+older part uses stored-only historical queries, does not schedule historical
+provider reads, skips neighboring
+preloads, and refreshes no more often than every five minutes. Missing old
+observations stay unavailable; the range is not a promise of coverage. The
+recent production-marker route cannot serve that older window, so detailed
+net markers are disabled there even when zooming. An
 earlier hour shows the price and the measured flows that cover it, from the
-Europe series only. A missing flow brings that border forward in the normal
+Europe series only. Normal current-state refreshes continue. Within the recent
+window, a missing flow brings that border forward in the normal
 collection queue. The map retries while it is being read. If the source has
 no value, the gap remains and the same range waits five minutes before retry.
 The historical zone drawer also reads the stored 24 completed hours ending at

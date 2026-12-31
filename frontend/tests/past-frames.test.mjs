@@ -4,10 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pastFrames } from '../src/dashboard/past-frames.ts';
 
 const HOUR = 3_600_000;
-function setup() {
+function setup(policy) {
   const requests = [], shown = [];
   const read = wanted => new Promise((done, fail) => requests.push({ ...wanted, done: () => done({ hour: wanted.at / HOUR, next_change_ms: 60_000, progress: { read: 1, total: 1 } }), fail }));
-  const frames = pastFrames(read, (frame, failure) => shown.push(frame ? frame.hour : failure.message), () => 100 * HOUR);
+  const frames = pastFrames(read, (frame, failure) => shown.push(frame ? frame.hour : failure.message), () => 100 * HOUR, policy);
   const want = hour => frames.want({ at: hour * HOUR, zone: 'SE3' });
   return { requests, shown, frames, want };
 }
@@ -49,5 +49,14 @@ test('a failed hour is reported', async () => {
   const { requests, shown, frames, want } = setup();
   want(50); requests[0].fail(new Error('gone')); await delay(0);
   assert.deepEqual(shown, ['gone']);
+  frames.stop();
+});
+
+test('deep stored-only frames do not prefetch neighbors, while recent frames still do', async () => {
+  const { requests, frames, want } = setup({near: w => w.at >= 90 * HOUR, wait: (_, delay) => delay});
+  want(20); requests[0].done(); await delay(0);
+  assert.equal(requests.length, 1);
+  want(90); requests[1].done(); await delay(0);
+  assert.equal(requests[2].at, 91 * HOUR, 'prefetch never crosses into deep range');
   frames.stop();
 });
