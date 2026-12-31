@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod api;
 mod catalog;
+mod changes;
 mod choice;
 mod collect;
 mod elma;
@@ -35,6 +36,7 @@ use crate::{
 };
 
 use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
+use tokio::sync::watch;
 
 pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
 /// For tests and development: no source is contacted, so only what the
@@ -76,7 +78,8 @@ pub enum ConfigError {
 
 /// All private routes, reading over the network with whichever keys are set.
 /// The values on the map are collected from here on, also when nobody looks,
-/// unless `offline`, when no source is contacted at all.
+/// unless `offline`, when no source is contacted at all. `closing` turns true
+/// when the server is to stop.
 pub async fn router(
     offline: bool,
     grid_key: Option<Confidential<String>>,
@@ -84,6 +87,7 @@ pub async fn router(
     entsoe_key: Option<Confidential<String>>,
     epias: Option<Login>,
     database: Option<OsString>,
+    closing: watch::Receiver<bool>,
 ) -> Result<axum::Router, StartError> {
     let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
     // Nothing is kept past the run without the right to.
@@ -126,7 +130,8 @@ pub async fn router(
     }
     Ok(europe::router(collector.clone())
         .merge(explorer::router(store))
-        .merge(sweden::router(collector))
+        .merge(sweden::router(collector.clone()))
+        .merge(changes::router(collector, closing))
         .merge(power::router(power))
         .merge(mix::router(mix))
         .merge(trend::router(trend))
@@ -186,9 +191,12 @@ mod tests {
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite");
-        let open = || router(true, None, None, None, None, Some(path.clone().into()));
+        let (_open, closing) = watch::channel(false);
+        let database = || Some(path.clone().into());
+        let open = || router(true, None, None, None, None, database(), closing.clone());
         for uri in [
             "/api/v1/live/se",
+            "/api/v1/live/changes",
             "/api/v1/live/europe?zone=SE4",
             "/api/v1/live/production?zone=SE4",
             "/api/v1/live/frequency",

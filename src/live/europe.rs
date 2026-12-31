@@ -2,7 +2,7 @@
 //! Europe, now or at an earlier time.
 use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
-use super::collect::{Cache, Collector, Progress, allowed, reviewed};
+use super::collect::{Cache, Collector, Progress, allowed, on_map, reviewed};
 use super::net::loopback_host;
 use super::power::generation_hours;
 use super::series::{Group, KEPT_DAYS, Spec};
@@ -83,6 +83,7 @@ fn request_missing_flows(collector: &Collector, cache: &mut Cache, view: &mut Sn
         }
         if entry.reading || entry.requested.is_some() {
             shown.flow_status = Status::Pending;
+            entry.awaited = true;
             if entry.values.is_some() || entry.failed {
                 view.progress.read = view.progress.read.saturating_sub(1);
             }
@@ -99,8 +100,7 @@ fn next_change(
     empty: bool,
 ) -> i64 {
     let filling = progress.read < progress.total;
-    let shown = |s: &Spec| s.group <= Group::Capacity;
-    let next = collector.next_change(cache, now, shown, filling, empty);
+    let next = collector.next_change(cache, now, on_map, filling, empty);
     next.num_milliseconds()
 }
 

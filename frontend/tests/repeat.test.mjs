@@ -103,3 +103,41 @@ test('without an answer it reads again after a minute, or when back online', asy
     assert.equal(listeners.size, 0);
   } finally { globalThis.addEventListener = add; globalThis.removeEventListener = remove; }
 });
+
+/** A repeated read that is told of changes while `up`. */
+function told() {
+  const asked = [], state = { up: true, reads: 0, asked };
+  state.repeated = repeat(() => { state.reads++; return new Promise((resolve, reject) => asked.push({ resolve, reject })); }, () => {}, () => state.up);
+  state.answer = async (wait = 1_000) => { asked.at(-1).resolve(wait); await settle(); };
+  return state;
+}
+const pass = async ms => { const { now } = performance; const from = now.call(performance); performance.now = () => from + ms; mock.timers.tick(ms); await settle(); performance.now = now; };
+test('while changes are told of, only they lead to a read', async () => {
+  const page = told();
+  await page.answer(); await pass(2_000);
+  assert.equal(page.reads, 1);
+  page.repeated.changed(); assert.equal(page.reads, 2);
+  await page.answer(); await pass(2_000);
+  // The time that has passed counts once nobody tells any more.
+  page.up = false; page.repeated.lost(); assert.equal(page.reads, 3);
+  await page.answer(); await pass(2_000);
+  assert.equal(page.reads, 4);
+  page.repeated.stop();
+});
+test('a change during a read is read after it, and not in place of it', async () => {
+  const page = told();
+  page.repeated.changed(); page.repeated.changed();
+  assert.equal(page.reads, 1);
+  await page.answer(); assert.equal(page.reads, 2);
+  await page.answer(); assert.equal(page.reads, 2);
+  page.repeated.stop();
+});
+test('a read from before the connection, and one that failed, use the time', async () => {
+  const page = told();
+  await page.answer(); page.up = false; page.repeated.changed(); page.up = true;
+  await page.answer(); await pass(2_000);
+  assert.equal(page.reads, 3);
+  page.asked.at(-1).reject(new Error('Refused')); await settle(); await pass(FALLBACK_MS + 1_000);
+  assert.equal(page.reads, 4);
+  page.repeated.stop();
+});
