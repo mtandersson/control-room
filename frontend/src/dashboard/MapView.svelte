@@ -61,17 +61,19 @@
     </EnergyMap>
   </div>
   <div class="time-bar" role="group" aria-label="Time shown on the map">
-    <label class="history-range"><span class="sr-only">Map time range</span>
-      <select aria-label="Map time range" value={data.historyDays} onchange={event => data.historyRange(Number(event.currentTarget.value))}>
-        {#each HISTORY_RANGES as days}<option value={days}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
-      </select>
-    </label>
+    <div class="time-summary">
+      <label class="history-range"><span class="sr-only">Map time range</span>
+        <select aria-label="Map time range" value={data.historyDays} onchange={event => data.historyRange(Number(event.currentTarget.value))}>
+          {#each HISTORY_RANGES as days}<option value={days}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
+        </select>
+      </label>
+      <output aria-live="polite">{data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}{#if data.loading}<small> · loading…</small>{:else if data.pastError}<small class="error"> · {data.pastError}</small>{/if}</output>
+    </div>
     <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= data.historyHours} onclick={() => data.goBack(data.hoursBack + 1)}>‹</button>
     <TimeScrubber hoursBack={data.hoursBack} keptHours={data.historyHours}
       absolute={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
       onChange={hours => data.goBack(hours)}/>
     <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => data.goBack(data.hoursBack - 1)}>›</button>
-    <output aria-live="polite">{data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}{#if data.loading}<small> · loading…</small>{:else if data.pastError}<small class="error"> · {data.pastError}</small>{/if}</output>
     <button type="button" disabled={data.chosen === null} onclick={() => data.chosen = null}>Now</button>
   </div>
 </section>
@@ -89,18 +91,25 @@
   .past-note strong { color: var(--map-warn); }
   .past-note button { border-radius: 999px; min-height: 34px; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
+  /* On desktop these two items keep their original places in the flex bar. */
+  .time-summary { display: contents; }
   .history-range select { max-width: 100%; font-size: 13px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
-  .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; order: 1; }
+  .time-bar button:last-child { order: 2; }
   @media (max-width: 680px) {
     .past-note { top: 108px; left: 8px; right: 8px; justify-content: space-between; font-size: 12px; }
-    .time-bar { display: grid; grid-template-columns: 40px minmax(0,1fr) 40px auto; align-items: end; gap: 6px; padding: 6px 0; }
-    .time-bar output { grid-row: 1; grid-column: 1 / -1; min-width: 0; text-align: center; }
-    .history-range { grid-row: 2; grid-column: 1 / -1; justify-self: start; }
-    .time-bar button[aria-label="One hour earlier"] { grid-row: 3; grid-column: 1; }
-    .time-bar :global(.time-scrubber) { grid-row: 3; grid-column: 2; min-width: 0; }
-    .time-bar button[aria-label="One hour later"] { grid-row: 3; grid-column: 3; }
-    .time-bar button:last-child { grid-row: 3; grid-column: 4; }
+    .time-bar { display: grid; grid-template-columns: 44px minmax(0,1fr) 44px auto; align-items: center; gap: 4px; padding: 2px 0; }
+    .time-summary { grid-row: 1; grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
+    .time-bar output { order: -1; flex: 1; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+    .time-bar output small { font-size: 11px; }
+    .history-range { min-width: 0; flex: 0 0 auto; max-width: 48%; }
+    .history-range select { max-width: 100%; min-height: 44px; padding: 4px 6px; }
+    .time-bar button { min-width: 44px; min-height: 44px; padding: 4px 8px; }
+    .time-bar button[aria-label="One hour earlier"] { grid-row: 2; grid-column: 1; }
+    .time-bar :global(.time-scrubber) { grid-row: 2; grid-column: 2; min-width: 0; }
+    .time-bar button[aria-label="One hour later"] { grid-row: 2; grid-column: 3; }
+    .time-bar button:last-child { grid-row: 2; grid-column: 4; }
   }
   .map-stage :global(.flow-choice), .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
   .map-stage :global(.flow-choice) { left: 210px; top: 8px; }

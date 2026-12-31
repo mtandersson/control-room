@@ -56,9 +56,13 @@
   .time-tooltip::after { content: ''; position: absolute; left: 50%; top: 100%; transform: translate(-50%, -2px) rotate(45deg); width: 6px; height: 6px;
     background: var(--card); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
   .dragging .time-tooltip, .hovering .time-tooltip, .keyboard .time-tooltip { visibility: visible; }
-  /* Reserve the label's tiny clearance on phones so it cannot cover the
-     selected timestamp in the row above, or cause a jump as it appears. */
-  @media (max-width: 680px) { .time-scrubber { padding-top: 26px; } }
+  /* Use the top of the 44px touch target for the floating label on phones,
+     with the native track slightly lower. The tooltip fits above the thumb
+     without a separate empty row or covering the selected timestamp. */
+  @media (max-width: 680px) {
+    input { height: 44px; padding: 10px 0 0; }
+    .time-tooltip { bottom: 26px; padding: 2px 6px; font-size: 12px; line-height: 1; }
+  }
   @media (forced-colors: active) {
     input::-webkit-slider-runnable-track { forced-color-adjust: none; background: CanvasText; }
     input::-moz-range-track { forced-color-adjust: none; background: CanvasText; }

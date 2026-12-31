@@ -169,6 +169,69 @@ try {
   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'deep phone range chooser and tooltip still fit');
   await key('End','End',35); await assertLabel(0,'Now'); await aligned(0);
   assert.ok(await evaluate('document.querySelector(\".map-stage\").getBoundingClientRect().height>150'),'small phone still has a useful map viewport');
+  // The actual selected-zone drawer and bottom navigation remain usable on
+  // narrow phones; the timeline uses two compact rows, not a third blank row.
+  await evaluate(`${input}.blur()`);
+  await call('Page.navigate',{url:new URL('/?zone=SE4',app).href});
+  await until(`${input} !== null && document.querySelector('.zone-panel')!==null`);
+  const previous = '.time-bar button[aria-label="One hour earlier"]';
+  const next = '.time-bar button[aria-label="One hour later"]';
+  const nowButton = '.time-bar button:last-child';
+  const mobileBoxes = () => evaluate(`(()=>{const box=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}};return {
+    bar:box('.time-bar'),output:box('.time-bar output'),range:box('.history-range select'),slider:box('.time-scrubber input'),
+    previous:box(${JSON.stringify(previous)}),next:box(${JSON.stringify(next)}),now:box(${JSON.stringify(nowButton)}),
+    map:box('.map-stage'),drawer:box('.zone-panel'),nav:box('nav[aria-label="Views"]'),scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth
+  }})()`);
+  const checkMobile = async (width, historical=false) => {
+    const b = await mobileBoxes();
+    assert.ok(b.bar.h <= (historical ? 112 : 100), `compact timeline at ${width}px: ${b.bar.h}px`);
+    assert.ok(b.output.right <= b.range.x + 1,'exact time and range do not overlap');
+    assert.ok(b.range.y < b.slider.y && b.output.bottom <= b.slider.y,'two separate rows');
+    for (const control of [b.previous,b.slider,b.next,b.now]) {
+      assert.ok(Math.abs(control.y-b.slider.y)<1,'stepping and slider are in one row');
+      assert.ok(control.w>=44 && control.h>=44,'minimum 44px touch target');
+      assert.ok(control.bottom<=b.nav.y+1,'controls are above fixed navigation');
+    }
+    assert.ok(b.range.w>=44 && b.range.h>=44,'native range selector remains a 44px target');
+    assert.ok(b.drawer.bottom<=b.bar.y+1 && b.map.bottom<=b.bar.y+1,'drawer and map stay above timeline');
+    assert.ok(b.drawer.h>190 && b.map.h>320,'even the smallest selected drawer retains useful height');
+    assert.equal(b.scroll,b.client,'no horizontal page overflow');
+  };
+  async function tap(selector) {
+    const p = await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    await touch('touchStart',p); await touch('touchEnd');
+  }
+  for (const [width,height] of [[320,568],[375,812],[390,844],[430,932]]) {
+    await screen(width,height,true);
+    await selectRange(7); await assertLabel(0,'Now');
+    await until(`document.querySelector('.zone-panel')!==null`);
+    await checkMobile(width);
+    // Stepping buttons receive real touch taps, including returning to Now.
+    await tap(previous); await assertLabel(1,'−1h');
+    await tap(next); await assertLabel(0,'Now');
+    await tap(previous); await assertLabel(1,'−1h');
+    await tap(nowButton); await assertLabel(0,'Now');
+
+    // The full timestamp and the relative label coexist even during a drag.
+    await touch('touchStart',await point(0)); await until(visible);
+    await touch('touchMove',await point(168)); await assertLabel(168,'−7d'); await aligned(168);
+    await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
+    assert.ok(await evaluate(`document.querySelector('.time-bar output').getBoundingClientRect().bottom <= ${tooltip}.getBoundingClientRect().top + 1`));
+    await checkMobile(width,true);
+    await touch('touchEnd');
+
+    await selectRange(30); await until(`Number(${input}.min)===-720`);
+    await selectRange(90); await until(`Number(${input}.min)===-2160`);
+    await evaluate(`${input}.focus()`);
+    await key('Home','Home',36); await assertLabel(2160,'−90d'); await aligned(2160);
+    await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
+    assert.match(await evaluate("document.querySelector('.time-bar output').textContent"),/\d{4}, \d{2}:\d{2} GMT[+-]\d+.*stored data only/);
+    assert.ok(await evaluate(`document.querySelector('.time-bar output').getBoundingClientRect().bottom <= ${tooltip}.getBoundingClientRect().top + 1`));
+    await checkMobile(width,true);
+    await key('End','End',35); await assertLabel(0,'Now');
+    await evaluate(`${input}.blur()`);
+  }
+  console.log('NOTE Mobile 320/375/390/430px selected drawer: compact timeline, 44px touch targets, time/range, stepping, drag and keyboard, no nav collision or overflow.');
   assert.deepEqual(foreign,[]); assert.deepEqual(exceptions,[]);
   console.log('PASS: native historical range tooltip follows pointer, keyboard, touch and endpoints; absolute time and existing reads preserved.');
 } finally { ws.close(); }
