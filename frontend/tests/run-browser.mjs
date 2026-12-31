@@ -31,6 +31,7 @@ const suites = [
   { name: 'timeline', servers: [plain] },
   { name: 'day-prices', servers: [plain] },
   { name: 'mobile', servers: [plain] },
+  { name: 'navigation', servers: [plain] },
   { name: 'mobile-basemap', file: 'mobile', servers: [local], args: ['local-basemap'] },
   { name: 'mobile-basemap-offer', file: 'mobile', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }], args: ['local-basemap-offer'] },
   { name: 'coverage', servers: [plain] },
