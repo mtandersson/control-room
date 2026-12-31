@@ -12,7 +12,10 @@ export type Reading = { value: number | null; unit: string; start: string; end: 
 export type Zone = ZoneAnchor & { price?: Reading };
 /** `share` is the flow in percent of it, where the two can be compared. */
 export type Capacity = { mw: number; kind: CapacityKind; share?: number };
-export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity };
+export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity;
+  /** Keep original MW for direction-sensitive details; flow.value is rounded for map labels. */
+  rawFlowMw?: number;
+};
 export type MapSnapshot = {zones:Zone[];borders:Border[]};
 export const QUARTER = 15 * 60 * 1000;
 const nordicZone = 'Europe/Stockholm';

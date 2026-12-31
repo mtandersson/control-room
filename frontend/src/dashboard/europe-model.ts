@@ -82,6 +82,7 @@ export function europeMap(anchors: ZoneAnchor[], europe: EuropeSnapshot|null, no
       return { ...place, price: { ...zone.price, unit: 'EUR/MWh', source: zone.source ?? ENTSOE, quality: zone.status } };
     }),
     borders: (europe?.borders ?? []).flatMap(b => b.flow ? [{ id: `${b.a}-${b.b}`, a: b.a, b: b.b,
+      rawFlowMw: b.flow.mw,
       flow: { value: Math.round(b.flow.mw), unit: 'MW', start: b.flow.at, end: '', source: b.flow.source ?? ENTSOE, quality: 'reported' },
       capacity: capacityOf(b) }] : []),
   };
