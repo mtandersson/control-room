@@ -10,6 +10,7 @@
   import { formatInstant, formatValue, iso } from './model';
   import { note, provider } from './live-text';
   import { shortZone } from './price-scale';
+  import { preliminaryFlow } from './reading-cues';
 
   let { link, frame, when, now, loading, error, theme, onClose }: {
     link: LinkIdentity; frame: EuropeSnapshot|null; when: number|null; now: number; loading: boolean;
@@ -31,7 +32,7 @@
 <MapDetailPanel variant="link-panel" label={`${a} ↔ ${b} connection details`} title={`${a} ↔ ${b}`} {onClose}>
   <p class="subtitle">Physical interconnection · {when === null ? 'latest readings' : formatInstant(iso(when))}</p>
   {#if error}<p class="notice warn" role="status">{error}{#if frame} · Showing earlier reported values.{/if}</p>{/if}
-  {#if border?.flow_status === 'stale'}<p class="warn notice">{note('stale')}</p>{/if}
+  {#if border?.flow_status === 'stale'}<p class="warn notice">{when === null ? note('stale') : 'Last source refresh failed.'}</p>{/if}
   <section class="history" aria-label="Physical flow history">
     <div class="section-head"><h3>Physical flow history</h3><span class="range">24 h · MW</span></div>
     <p class="convention">Positive {a} → {b} · Negative {b} → {a}</p>
@@ -50,7 +51,7 @@
     <h3>{when === null ? 'Latest measured flow' : 'Flow at shown time'}</h3>
     {#if measures.flow}
       <div class="reading-line"><strong>{signed(measures.flow.mw)} <small>MW</small></strong><span>{direction}</span></div>
-      <p class="notice">{formatInstant(measures.flow.at)} · {provider(measures.flow.source ?? ENTSOE)}</p>
+      <p class="notice">{formatInstant(measures.flow.at)} · {provider(measures.flow.source ?? ENTSOE)}{preliminaryFlow(measures.flow.source) ? ' · Preliminary' : ''}</p>
     {:else}
       <p class="empty">{pending ? 'Reading flow…' : 'Physical flow unavailable for this time.'}</p>
     {/if}

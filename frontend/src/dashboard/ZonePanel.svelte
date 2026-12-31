@@ -16,6 +16,7 @@
   import { formatValue, formatInstant } from './model';
   import { provider, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
+  import { priceCue, flowCues } from './reading-cues';
   let { data, scale, theme, onClose, onArea }: { data: LiveData; scale: PriceScale; theme: Theme; onClose: () => void; onArea: () => void } = $props();
   let connectionScale = $state<ConnectionScale>('mw');
   let maxMw = $derived(commonMwScale(data.zoneFlows.map(b => b.rawFlowMw ?? b.flow.value)));
@@ -39,10 +40,12 @@
   let historical = $derived(data.when !== null);
   let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
   let price = $derived(!historical || exactPast ? data.zonePrice : null);
+  let priceStatus = $derived(historical ? '' : priceCue(data.place?.status, price));
+  let liveFlowStatus = $derived(new Map(data.connections.map(b => [`${b.a}-${b.b}`, b.flow_status])));
 </script>
 
 <MapDetailPanel variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
-  <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}</span></p>
+  <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}{priceStatus ? ` · ${priceStatus}` : ''}</span></p>
   {#if historical && !exactPast}<p class="notice">{data.loading ? 'Reading the selected price time…' : data.pastError || 'Price unavailable for this time.'}</p>{/if}
   <DayPrices readings={historical && !exactPast ? [] : data.dayReadings} at={data.when ?? data.drawnAt} past={historical} loading={data.loading} colorFor={scale.color} ink={theme} {provider}/>
   <h3>{historical ? 'Connections at map instant' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
@@ -62,7 +65,8 @@
     {const ref = $derived(observedFor(b))}
     {const peak = $derived(ref?.mw)}
     {const bar = $derived(connectionBar(connectionScale, data.zoneId, b.a, b.b, flow, b.capacity?.share, maxMw, peak))}
-    <li><span>{bar.fromTo} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong></span><strong class="mw">{connectionMagnitude(flow)}</strong>
+    {const cues = $derived(flowCues(b.flow.source, liveFlowStatus.get(b.id), historical))}
+    <li><span>{bar.fromTo} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong>{#if cues.length}<small class="reading-cue">{cues.join(' · ')}</small>{/if}</span><strong class="mw">{connectionMagnitude(flow)}</strong>
       <CapacityShareBar direction={bar.direction} width={bar.width}/>
       <span class={['share', bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
   {:else}<li>No measured connections{historical ? ' for this instant' : ''}.</li>{/each}</ul>
@@ -94,6 +98,7 @@
   .capacity-legend { grid-column: 3; position: relative; display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); padding-bottom: 3px; }
   .capacity-legend span:nth-child(2) { position: absolute; left: 50%; transform: translateX(-50%); }
   .mw, .share { text-align: right; white-space: nowrap; }
+  .reading-cue { display: block; font-size: 10px; color: var(--muted); line-height: 1.2; overflow-wrap: anywhere; }
   @media (max-width: 380px) { .connections li, .connection-scale { grid-template-columns: 68px 44px minmax(0,1fr) 58px; gap: 4px; } }
   .share.warn { color: var(--map-warn); font-weight: 700; }
   .share.full { color: var(--map-full); font-weight: 700; }
