@@ -1,0 +1,954 @@
+//! The one collection behind the map and the Swedish view. Series are read one
+//! at a time when they are due, paced to the APIs' limits, so the views fill
+//! progressively. It runs for as long as the server does. Everything read is
+//! kept in the database; the last days of it also in memory.
+use super::catalog::{CATALOG, Catalog, PRICE};
+use super::entsoe;
+use super::gb;
+use super::grid::{self, Pace};
+use super::national;
+use super::net::{Fetch, Post, allowed_in};
+use super::series::{Direct, Group, KEPT_DAYS, Keys, SeriesId, Spec, next_read, specs};
+use super::sources::{self, Source};
+use crate::rights::{Credit, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE};
+use crate::store::{Answer, Key, Measure, Store, Value};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio::sync::{Mutex, MutexGuard};
+
+/// A series read from ENTSO-E takes at most two requests, so this stays under
+/// 200 a minute of the 400 that one token allows.
+const ENTSOE_SPACING: std::time::Duration = std::time::Duration::from_millis(600);
+/// Older flows and capacity are no longer shown as the latest ones.
+pub(super) const SHOWN_HOURS: i64 = 12;
+const RETRY: Duration = Duration::minutes(5);
+
+#[derive(Default)]
+pub(super) struct Entry {
+    /// `None` until a read succeeds; a failed read keeps the earlier values.
+    pub values: Option<Vec<Value>>,
+    /// When to read again; `None` has never been tried.
+    pub due: Option<DateTime<Utc>>,
+    pub failed: bool,
+    /// Not to be picked again until the read under way has answered, however
+    /// long that waits for its turn.
+    pub reading: bool,
+    /// Where the values came from, as the rights registry names it.
+    pub sources: Vec<&'static str>,
+    /// Everything there was until then has been read.
+    pub covered: Option<DateTime<Utc>>,
+}
+impl Entry {
+    /// How far back the next read reaches: over what was missed, such as while
+    /// the server was stopped, and as far as is kept on the first one.
+    pub fn lookback(&self, spec: &Spec, now: DateTime<Utc>) -> Duration {
+        let kept = spec.group.kept();
+        self.covered.map_or(kept, |until| {
+            let missed = (now - until).max(Duration::zero());
+            (missed + Duration::hours(spec.window().0)).min(kept)
+        })
+    }
+    pub fn values(&self) -> &[Value] {
+        self.values.as_deref().unwrap_or_default()
+    }
+    pub fn answered(&self) -> bool {
+        self.values.is_some() || self.failed
+    }
+    pub fn status(&self) -> &'static str {
+        match (&self.values, self.failed) {
+            (Some(v), false) if v.is_empty() => "unavailable",
+            (Some(_), false) => "ok",
+            (Some(_), true) => "stale",
+            (None, true) => "unavailable",
+            (None, false) => "pending",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    pub entries: BTreeMap<SeriesId, Entry>,
+}
+impl Cache {
+    pub fn get(&self, entity: &str, name: &str) -> Option<&Entry> {
+        self.entries.get(&SeriesId {
+            entity: entity.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+}
+
+/// How far the collection has come, counted in reads.
+#[derive(Serialize)]
+pub(super) struct Progress {
+    pub keyed: bool,
+    pub read: usize,
+    pub failed: usize,
+    pub total: usize,
+}
+
+pub(super) struct Collector {
+    /// Must not wait for the Grid API's pace itself: the collection takes the
+    /// turns that are to spare.
+    pub fetch: Fetch,
+    /// `fetch` authenticates to the Grid API.
+    pub keyed: bool,
+    /// Shared with the other views, which ask the Grid API when somebody looks.
+    pub pace: Arc<Pace>,
+    pub keys: Keys,
+    /// Asks EPİAŞ, logged in; Türkiye has no price without it.
+    epias: Option<Post>,
+    pub catalog: &'static Catalog,
+    pub specs: Vec<Spec>,
+    pub cache: Mutex<Cache>,
+    pub store: Store,
+}
+
+/// The grant that a value is shown under. The same provider may have one for
+/// the whole overview or only for the Swedish zones.
+pub(super) fn allowed(provider: &str, series: &str) -> Option<Credit> {
+    let in_scope = |scope| allowed_in(scope, provider, series);
+    in_scope(PRIVATE_LIVE_EUROPE_SCOPE).or_else(|| in_scope(PRIVATE_LIVE_SCOPE))
+}
+/// All grants share one review period. After it nothing is shown.
+pub(super) fn reviewed() -> bool {
+    allowed("rebase-entsoe", "physical-flow").is_some()
+}
+
+/// What a source answered.
+struct Reply {
+    series: Vec<(Key, Vec<Value>)>,
+    /// Some of the time asked for may be missing.
+    partial: bool,
+}
+
+/// `other`, where `first` has nothing for any part of the interval. Intervals
+/// are kept whole: an hourly value never overwrites a quarter.
+pub(super) fn beside(first: &[Value], mut other: Vec<Value>) -> Vec<Value> {
+    other.retain(|v| {
+        let before = first.partition_point(|d| d.start < v.end);
+        before == 0 || first[before - 1].end <= v.start
+    });
+    other
+}
+
+/// Both in order of time, the second only where the first has nothing.
+pub(super) fn merge(first: Vec<Value>, other: Vec<Value>) -> Vec<Value> {
+    let mut values = beside(&first, other);
+    values.extend(first);
+    values.sort_by_key(|v| v.start);
+    values
+}
+
+impl Collector {
+    /// `fetch` must authenticate to the sources that `keys` and `keyed` name,
+    /// and `epias` log in to EPİAŞ.
+    pub fn new(
+        fetch: Fetch,
+        epias: Option<Post>,
+        keys: Keys,
+        keyed: bool,
+        pace: Arc<Pace>,
+        store: Store,
+    ) -> Self {
+        let keys = Keys {
+            epias: epias.is_some(),
+            ..keys
+        };
+        Self {
+            fetch,
+            keyed,
+            pace,
+            keys,
+            epias,
+            catalog: &CATALOG,
+            specs: specs(&CATALOG, keys),
+            cache: Mutex::default(),
+            store,
+        }
+    }
+
+    /// Restores stored series; each is read again when its own age says so.
+    pub async fn restored(mut self) -> Self {
+        let now = Utc::now();
+        for spec in &self.specs {
+            match self.stored(spec, now).await {
+                Ok(entry) => {
+                    let entries = &mut self.cache.get_mut().entries;
+                    entries.insert(spec.id.clone(), entry);
+                }
+                Err(error) => {
+                    eprintln!("Cannot read from the database: {error}");
+                    break;
+                }
+            }
+        }
+        self
+    }
+
+    /// What the database has of the series in the days that are kept in memory.
+    pub async fn stored(&self, spec: &Spec, now: DateTime<Utc>) -> Result<Entry, sqlx::Error> {
+        let from = now - spec.group.kept() - Duration::hours(1);
+        let to = now + Duration::days(KEPT_DAYS);
+        let mut entry = self.within(spec, from, to).await?;
+        let Some(read) = self.store.fetched(&spec.job).await? else {
+            // Another view may have stored some of it.
+            entry.values = entry.values.filter(|v| !v.is_empty());
+            return Ok(entry);
+        };
+        let values = entry.values.as_deref().unwrap_or_default();
+        entry.due = Some(match read.succeeded {
+            Some(at) if !read.failed => at + next_read(spec, values, at),
+            _ => read.attempted + RETRY,
+        });
+        if read.succeeded.is_none() {
+            entry.values = entry.values.filter(|v| !v.is_empty());
+        }
+        entry.failed = read.failed;
+        entry.covered = read.covered.map(|(_, until)| until);
+        Ok(entry)
+    }
+
+    /// The stored values that touch the range.
+    async fn within(
+        &self,
+        spec: &Spec,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Entry, sqlx::Error> {
+        let mut found = self.store.read(spec.measure, &spec.area, from, to).await?;
+        let mut of = |direct| {
+            let key = spec.key(direct);
+            let mut found = found.iter_mut();
+            let own = found.find(|s| {
+                (s.source.as_str(), s.unit.as_str()) == (key.source, key.unit)
+                    && s.variant == key.variant
+            });
+            own.map(|s| std::mem::take(&mut s.values))
+                .unwrap_or_default()
+        };
+        // Taken first, so what only one source has is never taken twice.
+        let other = of(false);
+        let first = of(true);
+        let other = beside(&first, other);
+        let some = |values: &Vec<Value>, direct| (!values.is_empty()).then(|| spec.source(direct));
+        let sources = some(&first, true).into_iter().chain(some(&other, false));
+        Ok(Entry {
+            sources: sources.collect(),
+            values: Some(merge(first, other)),
+            ..Entry::default()
+        })
+    }
+
+    /// Everything on the map around an earlier time than is kept in memory.
+    pub async fn past(&self, at: DateTime<Utc>) -> Result<Cache, sqlx::Error> {
+        let mut cache = Cache::default();
+        let on_map = |s: &&Spec| s.group <= Group::Capacity;
+        for spec in self.specs.iter().filter(on_map) {
+            let days = match spec.measure {
+                Measure::ExchangeRate => gb::RATE_DAYS,
+                _ => 2,
+            };
+            let (from, to) = (at - Duration::days(days), at + Duration::days(2));
+            let entry = self.within(spec, from, to).await?;
+            cache.entries.insert(spec.id.clone(), entry);
+        }
+        Ok(cache)
+    }
+
+    /// The next series to read: those of the zones shown in most detail first,
+    /// then untried ones in priority order, then the one that has been due
+    /// longest. The clock on the wall decides, because it goes on while a
+    /// computer sleeps.
+    pub fn due(&self, cache: &Cache, now: DateTime<Utc>) -> Option<&Spec> {
+        let waiting = self.specs.iter().filter_map(|spec| {
+            let entry = cache.entries.get(&spec.id);
+            if entry.is_some_and(|e| e.reading) {
+                return None;
+            }
+            let Some(due) = entry.and_then(|e| e.due) else {
+                return Some((!spec.first, None, spec));
+            };
+            // Further ahead than any wait: the clock has been set back.
+            let passed = due <= now || due > now + spec.refresh().max(RETRY);
+            passed.then_some((!spec.first, Some(due), spec))
+        });
+        // The first of equals.
+        let next = waiting.min_by_key(|&(later, due, _)| (later, due));
+        next.map(|(.., spec)| spec)
+    }
+
+    /// Reads the series `back` from now. The Grid API is the
+    /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
+    async fn read(&self, spec: &Spec, back: Duration) -> Option<Reply> {
+        let now = Utc::now();
+        if let Some(source) = spec.own {
+            let series = match source {
+                Source::Elpriset => {
+                    let days = self.missing_prices(spec, now).await;
+                    sources::elpriset(&self.fetch, &spec.area, &days, now).await
+                }
+                _ => source.read(&self.fetch, &spec.area, back, now).await,
+            };
+            return series.map(|series| Reply {
+                series,
+                partial: !source.whole(),
+            });
+        }
+        if !matches!(spec.provider, "entsoe" | "jao" | "litgrid") {
+            allowed(spec.source(false), spec.group.rights())?;
+        }
+        let whole = |points: Option<Vec<gb::Point>>| points.map(|p| (p, false));
+        let own = match spec.id.name.as_str() {
+            gb::DAY_AHEAD => Some(whole(gb::day_ahead(&self.fetch).await)),
+            gb::INDEX => Some(whole(gb::market_index(&self.fetch, back, now).await)),
+            gb::RATE => Some(whole(gb::rate(&self.fetch, "GBP", now).await)),
+            gb::FLOW => Some(whole(
+                gb::flow(&self.fetch, &spec.id.entity, back, now).await,
+            )),
+            name => national::read(&self.fetch, self.epias.as_ref(), name, back, now).await,
+        };
+        if let Some(points) = own {
+            let value = |(start, end, value)| Value::new(start, end, value);
+            return points.map(|(points, partial)| Reply {
+                series: vec![(spec.key(false), points.into_iter().map(value).collect())],
+                partial,
+            });
+        }
+        let ahead = spec.window().1;
+        let (start, end) = (now - back, now + Duration::hours(ahead));
+        // The Grid API may lack some of what ENTSO-E itself would have given.
+        let fallback = self.keys.entsoe && spec.direct.is_some();
+        let from = |values, direct| Reply {
+            series: vec![(spec.key(direct), values)],
+            partial: fallback && !direct,
+        };
+        let mut direct = None;
+        if let Some(route) = spec.direct.as_ref().filter(|_| self.keys.entsoe) {
+            direct = self.read_entsoe(spec, route, start, end).await;
+        }
+        let shown = |values: &Vec<Value>| match spec.group {
+            Group::Flow => values
+                .last()
+                .is_some_and(|v| now - v.start < Duration::hours(SHOWN_HOURS)),
+            _ => !values.is_empty(),
+        };
+        if spec.direct_only || direct.as_ref().is_some_and(shown) {
+            return direct.map(|values| from(values, true));
+        }
+        let grid = self.read_grid(spec, start, end).await;
+        match (grid, direct) {
+            (Some(grid), _) if !grid.is_empty() => Some(from(grid, false)),
+            (_, Some(direct)) if !direct.is_empty() => Some(from(direct, true)),
+            // An answer without values, unless the fallback failed: then the
+            // read is retried and earlier values are kept.
+            (grid, _) => grid.map(|values| from(values, false)),
+        }
+    }
+
+    async fn read_entsoe(
+        &self,
+        spec: &Spec,
+        route: &Direct,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Option<Vec<Value>> {
+        use entsoe::Request;
+        allowed("entsoe", spec.group.rights())?;
+        let get = |request| entsoe::read(&self.fetch, request, start, end);
+        let points = match route {
+            Direct::Price(zone, currency) => get(Request::Price { zone, currency }).await?,
+            Direct::Ntc(from, to) => get(Request::Ntc { from, to }).await?,
+            Direct::Offered(from, to) => get(Request::Offered { from, to }).await?,
+            Direct::Flow(from, to) => {
+                let (forward, reverse) = tokio::join!(
+                    get(Request::Flow { from, to }),
+                    get(Request::Flow { from: to, to: from })
+                );
+                entsoe::net(&forward?, &reverse?)
+            }
+        };
+        Some(
+            points
+                .into_iter()
+                .filter(|&(at, (until, _))| until > start && at < end)
+                .map(|(start, (end, value))| Value::new(start, end, value))
+                .collect(),
+        )
+    }
+
+    async fn read_grid(
+        &self,
+        spec: &Spec,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Option<Vec<Value>> {
+        allowed(spec.source(false), spec.group.rights())?;
+        self.pace.spare(spec.first).await;
+        let wanted = grid::Wanted {
+            entity: &spec.id.entity,
+            name: &spec.id.name,
+            provider: spec.provider,
+            unit: spec.unit,
+        };
+        grid::values(&self.fetch, wanted, start, end).await
+    }
+
+    /// The days whose prices the zone's usual source lacks.
+    async fn missing_prices(&self, spec: &Spec, now: DateTime<Utc>) -> Vec<NaiveDate> {
+        let cache = self.cache.lock().await;
+        let usual = cache.get(&spec.id.entity, PRICE);
+        sources::missing_days(usual.map_or(&[], Entry::values), now)
+    }
+
+    /// The series that the same read gives.
+    fn sharing<'a>(&'a self, spec: &'a Spec) -> impl Iterator<Item = &'a Spec> {
+        self.specs.iter().filter(|s| s.job == spec.job)
+    }
+
+    /// Reads the series and stores what it answers.
+    pub async fn refresh(&self, spec: &Spec) {
+        let asked = Utc::now();
+        if spec.own == Some(Source::Elpriset) && self.missing_prices(spec, asked).await.is_empty() {
+            // Nothing to fill in for now.
+            let mut cache = self.cache.lock().await;
+            let entry = cache.entries.entry(spec.id.clone()).or_default();
+            entry.values.get_or_insert_default();
+            entry.failed = false;
+            entry.reading = false;
+            entry.due = Some(asked + spec.refresh());
+            return;
+        }
+        let back = {
+            let cache = self.cache.lock().await;
+            let entry = cache.entries.get(&spec.id);
+            entry.map_or(spec.group.kept(), |e| e.lookback(spec, asked))
+        };
+        let result = self.read(spec, back).await;
+        let now = Utc::now();
+        match result {
+            Some(reply) => {
+                // Up to the last value, because what came late is still to be
+                // read. A partial answer is read again from the start, and the
+                // ECB gives only the latest rate.
+                let whole = !reply.partial && spec.provider != "ecb";
+                let values = reply.series.iter().flat_map(|(_, values)| values);
+                let until = values.map(|v| v.end).max().map(|end| end.min(asked));
+                let until = until.filter(|&until| whole && until > asked - back);
+                let answer = Answer {
+                    covers: until.map(|until| (asked - back, until)),
+                    ..Answer::new(&spec.job, reply.series)
+                };
+                self.store.save(answer, now).await;
+            }
+            None => self.store.save_failure(&spec.job, now).await,
+        }
+        for spec in self.sharing(spec) {
+            let stored = self.stored(spec, now).await;
+            let mut cache = self.cache.lock().await;
+            let entry = cache.entries.entry(spec.id.clone()).or_default();
+            match stored {
+                Ok(stored) => *entry = stored,
+                Err(error) => {
+                    eprintln!("Cannot read from the database: {error}");
+                    entry.failed = true;
+                    entry.reading = false;
+                    entry.due = Some(now + RETRY);
+                }
+            }
+        }
+    }
+
+    /// Takes the next series that is due, with those that the same read gives,
+    /// so that they are not picked again until it has answered.
+    async fn claim(&self) -> Option<&Spec> {
+        if !reviewed() {
+            return None;
+        }
+        let mut cache = self.cache.lock().await;
+        let now = Utc::now();
+        let next = self.due(&cache, now)?;
+        for spec in self.sharing(next) {
+            let entry = cache.entries.entry(spec.id.clone()).or_default();
+            entry.due = Some(now + spec.refresh());
+            entry.reading = true;
+        }
+        Some(next)
+    }
+
+    /// Reads each series when it is due, for as long as the server runs.
+    pub async fn collect(self: Arc<Self>) {
+        loop {
+            let mut spacing = self.pace.spacing;
+            if let Some(spec) = self.claim().await {
+                if spec.own.is_some() {
+                    // Seldom asked, and each on its own.
+                    spacing = std::time::Duration::ZERO;
+                } else if self.keys.entsoe && spec.direct.is_some() {
+                    // Series only the Grid API has keep its pace.
+                    spacing = ENTSOE_SPACING;
+                }
+                let (this, id) = (self.clone(), spec.id.clone());
+                // Concurrent reads, spaced starts: a slow series holds up nobody.
+                tokio::spawn(async move {
+                    if let Some(spec) = this.specs.iter().find(|s| s.id == id) {
+                        this.refresh(spec).await;
+                    }
+                });
+            }
+            tokio::time::sleep(spacing).await;
+        }
+    }
+
+    /// What is left when nothing may be shown: every series is unavailable.
+    pub fn withheld(&self) -> Cache {
+        let entry = || Entry {
+            failed: true,
+            ..Entry::default()
+        };
+        let entries = self.specs.iter().map(|s| (s.id.clone(), entry()));
+        Cache {
+            entries: entries.collect(),
+        }
+    }
+
+    /// The values in memory, emptied once the review has ended.
+    pub async fn current(&self) -> MutexGuard<'_, Cache> {
+        let mut cache = self.cache.lock().await;
+        if !reviewed() {
+            *cache = self.withheld();
+        }
+        cache
+    }
+
+    pub fn progress(&self, cache: &Cache) -> Progress {
+        let (mut read, mut failed) = (0, 0);
+        let mut jobs = BTreeSet::new();
+        for spec in &self.specs {
+            if jobs.insert(&spec.job)
+                && let Some(entry) = cache.entries.get(&spec.id)
+            {
+                read += usize::from(entry.answered());
+                failed += usize::from(entry.failed);
+            }
+        }
+        Progress {
+            keyed: self.keyed,
+            read,
+            failed,
+            total: jobs.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::net::iso;
+    use super::super::series::FLOW;
+    use super::*;
+    use reqwest::Url;
+    use serde_json::{Value as Json_, json};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub fn collector_of(fetch: Fetch, epias: Option<Post>, keys: Keys, store: Store) -> Collector {
+        let pace = Arc::new(Pace::of(std::time::Duration::ZERO, 1));
+        Collector::new(fetch, epias, keys, true, pace, store)
+    }
+    pub async fn service(fetch: Fetch) -> Collector {
+        with_keys(fetch, Keys::default()).await
+    }
+    pub async fn with_keys(fetch: Fetch, keys: Keys) -> Collector {
+        collector_of(fetch, None, keys, Store::in_memory().await.unwrap())
+    }
+    pub const ENTSOE: Keys = Keys {
+        entsoe: true,
+        epias: false,
+        fingrid: false,
+    };
+
+    /// Reads everything once.
+    pub async fn read_all(collector: &Collector) {
+        while let Some(spec) = collector.claim().await {
+            collector.refresh(spec).await;
+        }
+    }
+
+    /// Invented values only: 10 forward, 20 reverse, 30 for anything else.
+    pub fn fake(calls: Arc<AtomicUsize>) -> Fetch {
+        Arc::new(move |url: Url| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            if url.host_str() != Some("grid.rebase.energy") {
+                let body = sources::fake(&url)
+                    .or_else(|| national::fake(&url))
+                    .or_else(|| gb::fake(&url));
+                return Box::pin(async move { body });
+            }
+            let path: Vec<&str> = url.path().split('/').collect();
+            let (entity, name) = (path[4].to_owned(), path[6].to_owned());
+            let provider = url
+                .query_pairs()
+                .find(|(k, _)| k == "provider")
+                .unwrap()
+                .1
+                .into_owned();
+            let unit = if name == PRICE { "EUR/MWh" } else { "MW" };
+            let value = if name.ends_with("forward") {
+                10.0
+            } else if name.ends_with("reverse") {
+                20.0
+            } else {
+                30.0
+            };
+            let points: Vec<Json_> = (-40..=1)
+                .map(|h| {
+                    json!({"valid_time": iso(Utc::now() + Duration::hours(h) - Duration::minutes(1)),
+                        "value": value})
+                })
+                .collect();
+            let body = json!({"entity":entity,"name":name,"provider":provider,"unit":unit,
+                "resolution":"PT1H","points":points});
+            Box::pin(async move { Some(serde_json::to_vec(&body).unwrap()) })
+        })
+    }
+
+    /// ENTSO-E answers prices and flows for France only; anything else it has
+    /// nothing for. The Grid API answers as `fake` does.
+    pub fn with_platform(calls: Arc<AtomicUsize>) -> Fetch {
+        use crate::live::entsoe::tests::{MW, document, period, point};
+        let grid = fake(calls);
+        Arc::new(move |url: Url| {
+            if url.host_str() != Some(entsoe::HOST) {
+                return grid(url);
+            }
+            let get = |key: &str| {
+                let found = url.query_pairs().find(|(k, _)| k == key);
+                found.map(|(_, v)| v.into_owned()).unwrap_or_default()
+            };
+            let (from, to) = (get("out_Domain"), get("in_Domain"));
+            let stamp = |h: i64| {
+                (Utc::now() + Duration::hours(h))
+                    .format("%Y-%m-%dT%H:00Z")
+                    .to_string()
+            };
+            let france = "10YFR-RTE------C";
+            let one = |unit: &str, element: &str, value| {
+                let p = period(&stamp(-3), &stamp(2), "PT60M", &point(1, element, value));
+                document(&from, &to, unit, &p)
+            };
+            let body = match get("documentType").as_str() {
+                "A44" if from == france => one(
+                    "<contract_MarketAgreement.type>A01</contract_MarketAgreement.type><currency_Unit.name>EUR</currency_Unit.name><price_Measure_Unit.name>MWH</price_Measure_Unit.name>",
+                    "price.amount",
+                    77.0,
+                ),
+                "A44" if from == "10Y1001C--000182" => one(
+                    "<contract_MarketAgreement.type>A01</contract_MarketAgreement.type><currency_Unit.name>UAH</currency_Unit.name><price_Measure_Unit.name>MWH</price_Measure_Unit.name>",
+                    "price.amount",
+                    5000.0,
+                ),
+                "A11" if to == "10Y1001A1001A83F" => one(MW, "quantity", 300.0),
+                "A11" if from == "10Y1001A1001A83F" => one(MW, "quantity", 0.0),
+                "A11" if from == france => one(MW, "quantity", 500.0),
+                "A11" if to == france => one(MW, "quantity", 100.0),
+                "A31" if get("auction.Type") == "A01" && from == "10Y1001A1001A39I" => {
+                    one(MW, "quantity", 900.0)
+                }
+                _ => "<Acknowledgement_MarketDocument><Reason><code>999</code></Reason></Acknowledgement_MarketDocument>".into(),
+            };
+            Box::pin(async move { Some(body.into_bytes()) })
+        })
+    }
+
+    #[tokio::test]
+    async fn collection_keeps_its_pace_and_goes_on_when_nobody_looks() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = fake(calls.clone());
+        // Sweden's own sources are not held to the Grid API's pace.
+        let grid: Fetch = Arc::new(move |url| {
+            if url.host_str() == Some(grid::HOST) {
+                return count(url);
+            }
+            Box::pin(async { None })
+        });
+        let mut service = service(grid).await;
+        service.pace = Arc::new(Pace::of(std::time::Duration::from_millis(20), 1));
+        let service = Arc::new(service);
+        let started = std::time::Instant::now();
+        let task = tokio::spawn(service.clone().collect());
+        while calls.load(Ordering::SeqCst) < 10 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        task.abort();
+        assert!(started.elapsed() >= service.pace.spacing * 9);
+
+        let service = with_keys(fake(Arc::default()), Keys::default()).await;
+        read_all(&service).await;
+        let mut cache = service.cache.lock().await;
+        assert!(service.due(&cache, Utc::now()).is_none());
+        let later = Utc::now() + Duration::hours(1);
+        assert!(service.due(&cache, later).is_some());
+        // A read that still waits for its turn is not started again.
+        cache.entries.values_mut().for_each(|e| e.reading = true);
+        assert!(service.due(&cache, later).is_none());
+        cache.entries.values_mut().for_each(|e| e.reading = false);
+        // The clock has been set back by a day.
+        let earlier = Utc::now() - Duration::days(1);
+        assert!(service.due(&cache, earlier).is_some());
+    }
+
+    #[tokio::test]
+    async fn stored_series_survive_a_restart_and_are_not_read_again() {
+        let first = service(fake(Arc::default())).await;
+        let test = |s: &&Spec| s.id.entity == "FR" && s.id.name == PRICE;
+        let spec = first.specs.iter().find(test).unwrap();
+        first.refresh(spec).await;
+        let before = first.cache.lock().await.entries[&spec.id].values.clone();
+        assert!(before.as_ref().is_some_and(|v| !v.is_empty()));
+
+        let start = || {
+            collector_of(
+                fake(Arc::default()),
+                None,
+                Keys::default(),
+                first.store.clone(),
+            )
+            .restored()
+        };
+        let second = start().await;
+        let cache = second.cache.lock().await;
+        assert_eq!(cache.entries[&spec.id].values, before);
+        // Fresh enough: the next read is for something else.
+        assert!(cache.entries[&spec.id].due.unwrap() > Utc::now());
+        // Not after a while, and then from where the last one ended.
+        first.store.age(Duration::days(2)).await;
+        let entry = &start().await.cache.into_inner().entries[&spec.id];
+        assert!(entry.due.unwrap() < Utc::now());
+        assert_eq!(entry.lookback(spec, Utc::now()).num_hours(), 72);
+    }
+
+    #[tokio::test]
+    async fn what_another_read_has_stored_is_shown_but_still_read() {
+        let service = service(fake(Arc::default())).await;
+        let spec = service.specs.iter().find(|s| s.first).unwrap();
+        let now = Utc::now();
+        let nothing = service.stored(spec, now).await.unwrap();
+        assert!(nothing.values.is_none());
+        let value = Value::new(now - Duration::hours(1), now, 5.0);
+        let answer = Answer::new("another", vec![(spec.key(false), vec![value])]);
+        service.store.save(answer, now).await;
+        let entry = service.stored(spec, now).await.unwrap();
+        assert_eq!((entry.values().len(), entry.status()), (1, "ok"));
+        assert!(entry.due.is_none() && entry.covered.is_none());
+        // It outlives a first read that fails.
+        service.store.save_failure(&spec.job, now).await;
+        let entry = service.stored(spec, now).await.unwrap();
+        assert_eq!((entry.values().len(), entry.status()), (1, "stale"));
+    }
+
+    #[tokio::test]
+    async fn the_swedish_zones_pass_the_queue_for_the_grid_api() {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            seen.lock().unwrap().push(url.path().to_owned());
+            Box::pin(async { None })
+        });
+        let mut service = service(fetch).await;
+        service.pace = Arc::new(Pace::of(std::time::Duration::from_millis(20), 1));
+        let flows = service.specs.iter().filter(|s| s.id.name == FLOW).take(8);
+        let load = service.specs.iter().filter(|s| s.group == Group::Load);
+        let reads = flows.chain(load.take(1)).map(|s| service.refresh(s));
+        futures_util::future::join_all(reads).await;
+        let asked = asked.lock().unwrap();
+        let place = asked.iter().position(|path| path.contains("SE-SE1"));
+        // After the one that went at once, and the one whose turn was next.
+        assert!(place.is_some_and(|place| place <= 2), "{asked:?}");
+        assert_eq!(asked.len(), 9);
+    }
+
+    #[tokio::test]
+    async fn what_was_not_read_is_asked_for_again() {
+        // Moldova's exchange fails for all days but today, and flows are empty.
+        let other = fake(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            let today = Utc::now().with_timezone(&chrono_tz::Europe::Chisinau);
+            let today = format!("Data={}", today.date_naive());
+            let old = url.host_str() == Some("opem.md") && !url.as_str().contains(&today);
+            let flow = url.path().contains(FLOW);
+            let answer = other(url);
+            Box::pin(async move {
+                let mut body: Vec<u8> = answer.await.filter(|_| !old)?;
+                if flow {
+                    let mut page: Json_ = serde_json::from_slice(&body).ok()?;
+                    page["points"] = json!([]);
+                    body = serde_json::to_vec(&page).ok()?;
+                }
+                Some(body)
+            })
+        });
+        let service = service(fetch).await;
+        let find = |test: &dyn Fn(&Spec) -> bool| service.specs.iter().find(|s| test(s)).unwrap();
+        let moldova = find(&|s| s.provider == "opem");
+        let flow = find(&|s| s.id.name == FLOW);
+        let france = find(&|s| s.id.entity == "FR" && s.id.name == PRICE);
+        for (spec, days) in [(moldova, KEPT_DAYS), (flow, KEPT_DAYS), (france, 1)] {
+            service.refresh(spec).await;
+            let entry = &service.cache.lock().await.entries[&spec.id];
+            assert!(!entry.failed);
+            let back = entry.lookback(spec, Utc::now()).num_hours();
+            assert_eq!(back, 24 * days, "{}", spec.id.entity);
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_direct_and_a_failed_fallback_is_retried() {
+        let platform = with_platform(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            if url.host_str() == Some(entsoe::HOST) {
+                platform(url)
+            } else {
+                Box::pin(async { None })
+            }
+        });
+        let service = with_keys(fetch, ENTSOE).await;
+        let spain = service.specs.iter().find(|s| s.id.entity == "ES").unwrap();
+        assert!(service.read(spain, Duration::days(1)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn without_a_token_entsoe_is_never_asked() {
+        let service = service(with_platform(Arc::default())).await;
+        assert!(service.specs.iter().all(|s| !s.direct_only));
+        let price = |zone: &str| {
+            service
+                .specs
+                .iter()
+                .find(|s| s.id.entity == zone && s.id.name == PRICE)
+        };
+        assert!(price("CY").is_none());
+        let reply = service
+            .read(price("FR").unwrap(), Duration::days(1))
+            .await
+            .unwrap();
+        let (key, values) = &reply.series[0];
+        assert_eq!((key.source, values[0].value), ("rebase-entsoe", 30.0));
+    }
+
+    #[tokio::test]
+    async fn one_read_gives_all_that_share_it() {
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (asked, other) = (calls.clone(), fake(Arc::default()));
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            asked.lock().unwrap().push(url.to_string());
+            other(url)
+        });
+        let count = |part: &str| {
+            let calls = calls.lock().unwrap();
+            calls.iter().filter(|url| url.contains(part)).count()
+        };
+        let service = service(fetch).await;
+        read_all(&service).await;
+        assert_eq!(count("data.svk.se"), 1);
+        assert_eq!(count("publicationtool.jao.eu"), 1);
+        assert_eq!(count("statistikdatabasen.scb.se"), 1);
+        // Without a key.
+        assert_eq!(count("data.fingrid.fi"), 0);
+        let cache = service.cache.lock().await;
+        let read =
+            |s: &&Spec| s.own == Some(Source::Svk) && !cache.entries[&s.id].values().is_empty();
+        assert_eq!(service.specs.iter().filter(read).count(), 14);
+        let progress = service.progress(&cache);
+        assert_eq!((progress.read, progress.failed), (progress.total, 0));
+        assert!(progress.total < service.specs.len());
+    }
+
+    #[tokio::test]
+    async fn sweden_goes_before_the_rest_after_a_stop() {
+        let service = service(fake(Arc::default())).await;
+        read_all(&service).await;
+        // The others have waited longer.
+        let mut cache = service.cache.lock().await;
+        let now = Utc::now();
+        for spec in &service.specs {
+            let entry = cache.entries.get_mut(&spec.id).unwrap();
+            entry.due = Some(now - Duration::hours(if spec.first { 1 } else { 2 }));
+        }
+        let mut order = Vec::new();
+        while let Some(spec) = service.due(&cache, now) {
+            order.push(spec.first);
+            cache.entries.get_mut(&spec.id).unwrap().reading = true;
+        }
+        assert!(order[0] && order.is_sorted_by(|a, b| a >= b));
+    }
+
+    #[tokio::test]
+    async fn more_is_read_only_after_a_stop() {
+        let limits: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (asked, other) = (limits.clone(), fake(Arc::default()));
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            let limit = url.query_pairs().find(|(k, _)| k == "limit").unwrap().1;
+            asked.lock().unwrap().push(limit.into_owned());
+            other(url)
+        });
+        let service = service(fetch).await;
+        let mut specs = service.specs.iter();
+        let svk = specs.find(|s| s.own == Some(Source::Svk)).unwrap();
+        for stopped in [0, 0, 24] {
+            service.store.age(Duration::hours(stopped)).await;
+            let entry = service.stored(svk, Utc::now()).await.unwrap();
+            let mut cache = service.cache.lock().await;
+            cache.entries.insert(svk.id.clone(), entry);
+            drop(cache);
+            service.refresh(svk).await;
+        }
+        assert_eq!(*limits.lock().unwrap(), ["10000", "1000", "10000"]);
+    }
+
+    #[tokio::test]
+    async fn the_second_price_is_asked_for_only_what_the_first_lacks() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = service(fake(calls.clone())).await;
+        let mut specs = service.specs.iter();
+        let second = specs.find(|s| s.own == Some(Source::Elpriset)).unwrap();
+        let day = |days| {
+            let today = Utc::now().with_timezone(&chrono_tz::Europe::Stockholm);
+            super::super::net::midnight(today.date_naive() + Duration::days(days))
+        };
+        let mut first = Entry {
+            values: Some(vec![Value::new(day(-1), day(2), 1.0)]),
+            ..Entry::default()
+        };
+        let id = SeriesId {
+            entity: second.id.entity.clone(),
+            name: PRICE.to_owned(),
+        };
+        let mut cache = service.cache.lock().await;
+        cache.entries.insert(id.clone(), first);
+        drop(cache);
+        service.refresh(second).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let mut cache = service.cache.lock().await;
+        let entry = &cache.entries[&second.id];
+        assert!(entry.answered() && !entry.failed && entry.due.unwrap() > Utc::now());
+        // Today is missing.
+        first = Entry {
+            values: Some(vec![
+                Value::new(day(-1), day(0), 1.0),
+                Value::new(day(1), day(2), 1.0),
+            ]),
+            ..Entry::default()
+        };
+        cache.entries.insert(id, first);
+        drop(cache);
+        service.refresh(second).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            service.cache.lock().await.entries[&second.id].values()[0].value,
+            42.0
+        );
+    }
+}

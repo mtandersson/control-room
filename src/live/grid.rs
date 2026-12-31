@@ -142,8 +142,11 @@ pub(super) struct Pace {
     burst: u32,
     /// When all series so far would have been read, had they been spaced.
     even: Mutex<Option<Instant>>,
-    /// Held by the one that waits for a spare turn.
-    collecting: Mutex<()>,
+    /// Held by the one that waits for the next spare turn.
+    next: Mutex<()>,
+    /// Held by the one of the less urgent that has come so far as to wait for
+    /// `next`; the others queue here, where the urgent pass them.
+    later: Mutex<()>,
 }
 
 impl Pace {
@@ -157,7 +160,8 @@ impl Pace {
             spacing,
             burst,
             even: Mutex::default(),
-            collecting: Mutex::default(),
+            next: Mutex::default(),
+            later: Mutex::default(),
         }
     }
 
@@ -182,9 +186,14 @@ impl Pace {
     }
 
     /// Waits for a turn that nobody else wants, for what is read unasked. What
-    /// somebody waits for goes before it, however much there is to collect.
-    pub async fn spare(&self) {
-        let _first = self.collecting.lock().await;
+    /// somebody waits for goes before it, however much there is to collect, and
+    /// what is `urgent` before the rest of that.
+    pub async fn spare(&self, urgent: bool) {
+        let _later = match urgent {
+            true => None,
+            false => Some(self.later.lock().await),
+        };
+        let _next = self.next.lock().await;
         loop {
             let busy = {
                 let mut even = self.even.lock().await;
@@ -323,13 +332,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 6);
         // Collecting waits until the five requests are evened out, and then
         // keeps the pace. A request that somebody makes goes before it.
-        pace.spare().await;
+        pace.spare(false).await;
         assert_eq!(started.elapsed(), second * 5);
         // Many series in one request count as many.
         post(url(API, &[]), many(3)).await;
         assert_eq!(started.elapsed(), second * 6);
         let collected = async {
-            tokio::join!(pace.spare(), pace.spare());
+            tokio::join!(pace.spare(false), pace.spare(true));
             started.elapsed()
         };
         let asked = async {
@@ -346,5 +355,24 @@ mod tests {
             (calls.load(Ordering::SeqCst), started.elapsed()),
             (made, since)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_urgent_passes_a_long_queue() {
+        let second = std::time::Duration::from_secs(1);
+        let pace = Pace::of(second, 1);
+        let started = Instant::now();
+        let turn = async |urgent| {
+            pace.spare(urgent).await;
+            started.elapsed()
+        };
+        let many = futures_util::future::join_all((0..20).map(|_| turn(false)));
+        let (others, urgent) = tokio::join!(many, async {
+            tokio::time::sleep(second * 3 / 2).await;
+            turn(true).await
+        });
+        // Only the one whose turn was next goes before it.
+        assert_eq!(urgent, second * 3);
+        assert_eq!(others.last(), Some(&(second * 20)));
     }
 }

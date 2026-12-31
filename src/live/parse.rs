@@ -67,14 +67,7 @@ pub fn elpriset(bytes: &[u8]) -> Result<Vec<Point>, Invalid> {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct Flow {
-    pub at: DateTime<Utc>,
-    /// Signed MW, positive `a` → `b`.
-    pub mw: f64,
-}
-
-/// Flows per border and start.
+/// Signed MW per border `(a, b)` and start, positive `a` → `b`.
 pub type Flows = BTreeMap<(&'static str, &'static str), BTreeMap<DateTime<Utc>, f64>>;
 
 /// Reported quarters per border from Svenska kraftnät's datastore page.

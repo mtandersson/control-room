@@ -251,25 +251,26 @@ test('zoom-dependent OMT settlement and road labels use bounded visible source f
  assert.deepEqual(roadLabels([{...road,properties:{name:'bad\u202e'}}],12),[]);
 });
 
-test('live map joins zone prices and signed multi-provider flows without synthetic values', async () => {
-  const {liveMap,liveZone} = await import('../src/dashboard/live-model.ts');
+test('the map takes values and their sources as the server gives them', async () => {
+  const {europeMap} = await import('../src/dashboard/europe-model.ts');
+  const {geometryZone,liveZone} = await import('../src/dashboard/live-model.ts');
   const start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z';
   const anchors=['SE_1','FI','DK_1','SE3','DE_LU'].map(id=>({id,label:id,price:reading(999)}));
-  const price={source:'rebase-entsoe',status:'ok',points:[{start,end,value:0}],fallback_starts:[start]};
-  const snapshot={zones:[{id:'SE1',price}],borders:[
-    {a:'SE1',b:'FI',flow_source:'fingrid',flow:{at:start,mw:-12}},
-    {a:'SE3',b:'DK1',flow_source:'energinet',flow:{at:start,mw:0}},
-    {a:'SE3',b:'SE4',link:'SouthWest Link',flow:null}
+  const capacity={at:start,a_to_b:24,b_to_a:48};
+  const europe={zones:[{id:'SE_1',status:'ok',source:'elprisetjustnu',price:{start,end,value:0}}],borders:[
+    {a:'FI',b:'SE_1',flow:{at:start,mw:-12.4,source:'fingrid'},capacity_kind:'nordic',capacity_at_flow:capacity},
+    {a:'DK_1',b:'SE3',flow:{at:start,mw:0},capacity_kind:null},
+    {a:'DE_LU',b:'SE4',flow:null,capacity_kind:'nordic',capacity_at_flow:null}
   ]};
-  const map=liveMap(anchors,snapshot,Date.parse(start));
+  const map=europeMap(anchors,europe,Date.parse(start));
   assert.equal(map.zones[0].price.value,0);
   assert.equal(map.zones[0].price.source,'elprisetjustnu');
   assert.equal(map.zones[1].price,undefined);
-  assert.equal(liveMap(anchors,snapshot,Date.parse(end)).zones[0].price,undefined);
+  assert.equal(map.borders.length,2,'a connection without a reading is left off');
+  assert.equal(direction(map.borders[0]),'SE1 → FI');
+  assert.deepEqual([map.borders[0].flow.value,map.borders[0].flow.source,map.borders[0].capacity.share],[-12,'fingrid',26]);
+  assert.deepEqual([map.borders[1].flow.value,map.borders[1].flow.source],[0,'entsoe']);
+  assert.equal(europeMap(anchors,null).zones.length,anchors.length);
   assert.equal(liveZone('DE_LU'),'DE');
-  assert.equal(map.borders.length,2);
-  assert.equal(direction(map.borders[0]),'FI → SE1');
-  assert.equal(map.borders[1].b,'DK_1');
-  assert.equal(map.borders[1].flow.value,0);
-  assert.equal(map.borders[1].flow.source,'energinet');
+  assert.equal(geometryZone('SE1'),'SE_1');
 });

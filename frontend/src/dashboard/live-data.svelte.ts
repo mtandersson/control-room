@@ -3,29 +3,30 @@ import { shortZone } from './price-scale';
 import { pastFrames } from './past-frames';
 import { netImport } from './balance';
 import type { Frequency, Production } from './live-power';
-import { expired, withEurope, zoneConnections } from './europe-model';
+import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
 import type { EuropeSnapshot } from './europe-model';
 import { QUARTER, getJson } from './model';
-import { liveMap, geometryZone } from './live-model';
+import { geometryZone } from './live-model';
 import type { LiveSnapshot, ZoneAnchor } from './live-model';
-import { readings } from './live-text';
 
 const POLL_MS = 60_000;
 const HOUR = 3_600_000;
 export const KEPT_HOURS = 7 * 24;
 type Timer = ReturnType<typeof setTimeout>;
 const priced = (frame: EuropeSnapshot|null, zone: string) => (frame && frame.series_zone === zone ? frame.series : [])
-  .map(p => ({ ...p, unit: 'EUR/MWh', source: frame?.series_source ?? 'entsoe', quality: 'reported' }));
+  .map(p => ({ ...p, unit: 'EUR/MWh', source: p.source ?? frame?.series_source ?? ENTSOE, quality: 'reported' }));
 
 /** Everything the live views read from the server, for one chosen zone and hour.
  * Create it while a component is set up, and call `start` when it is mounted. */
 export class LiveData {
   zone = $state('SE3');
   now = $state(Date.now());
+  // Sweden in more detail, for the views that show it.
   snapshot = $state<LiveSnapshot|null>(null);
   error = $state('');
   anchors = $state<ZoneAnchor[]>([]);
   mapError = $state(false);
+  // Everything on the map, and the chosen zone's prices and flows.
   europe = $state<EuropeSnapshot|null>(null);
   europeError = $state('');
   frequency = $state<Frequency|null>(null);
@@ -40,19 +41,21 @@ export class LiveData {
   #watching: () => boolean;
   #europeRequest = new AbortController();
   #europeTimer: Timer|undefined;
+  #started = Date.now();
 
   /** The zone as the map and the Europe overview name it. */
   zoneId = $derived(geometryZone(this.zone));
   zoneLabel = $derived(this.anchors.find(a => a.id === this.zoneId)?.label ?? this.zone);
-  selected = $derived(this.snapshot?.zones.find(z => z.id === this.zone));
-  mapData = $derived(withEurope(liveMap(this.anchors, this.snapshot, this.now), this.europe, this.now));
+  mapData = $derived(europeMap(this.anchors, this.europe, this.now));
 
-  // Zones outside Sweden are described by the Europe overview.
-  #abroadZone = $derived(this.snapshot && !this.snapshot.zones.some(z => z.id === this.zone) ? this.europe?.zones.find(z => z.id === this.zoneId) ?? null : null);
-  abroad = $derived(this.#abroadZone && expired(this.#abroadZone, this.now) ? { ...this.#abroadZone, price: null } : this.#abroadZone);
-  abroadBorders = $derived(this.abroad && this.europe ? zoneConnections(this.europe, this.mapData, this.abroad.id) : []);
+  // The chosen zone now, as the lists and charts show it.
+  #place = $derived(this.europe?.zones.find(z => z.id === this.zoneId) ?? null);
+  place = $derived(this.#place && expired(this.#place, this.now) ? { ...this.#place, price: null } : this.#place);
+  connections = $derived(orderedBorders(this.europe?.borders ?? [], this.zoneId));
   // Never chart the previous zone's prices while the next ones are on the way.
-  abroadSeries = $derived(priced(this.europe, this.zoneId));
+  series = $derived(priced(this.europe, this.zoneId));
+  /** Only for a Swedish zone. */
+  swedish = $derived(this.snapshot?.zones.find(z => z.id === this.zone));
 
   // Earlier hours are shown on the map only.
   when = $derived.by(() => this.#onMap() ? this.chosen : null);
@@ -62,22 +65,18 @@ export class LiveData {
   // While the next hour is on its way the last loaded one stays on the map, so
   // that dragging the slider does not blank it. `drawnAt` labels what is drawn.
   drawnAt = $derived(this.when === null ? this.now : this.past?.at ? Date.parse(this.past.at) : this.pastError ? this.when : this.now);
-  shown = $derived(this.when === null || !this.past && !this.pastError ? this.mapData : withEurope(liveMap(this.anchors, null, this.drawnAt), this.past));
+  shown = $derived(this.when === null || !this.past && !this.pastError ? this.mapData : europeMap(this.anchors, this.past));
   // The panel and link card say "then", so they show nothing until an earlier
   // hour is in, even while the map still draws the present.
-  read = $derived(this.when !== null && !this.past ? withEurope(liveMap(this.anchors, null, this.when), null) : this.shown);
+  read = $derived(this.when !== null && !this.past ? europeMap(this.anchors, null) : this.shown);
 
   zonePrice = $derived(this.read.zones.find(z => z.id === this.zoneId)?.price?.value ?? null);
   zoneFlows = $derived(this.read.borders.filter(b => b.flow.value !== null && (b.a === this.zoneId || b.b === this.zoneId))
     .sort((x, y) => Math.abs(y.flow.value!) - Math.abs(x.flow.value!)));
-  dayReadings = $derived(this.when !== null ? priced(this.past, this.zoneId)
-    : this.abroad ? this.abroadSeries : this.selected ? readings(this.selected.price, 'EUR/MWh') : []);
-  // The overview that the shown flows come from. Without it only the Swedish
-  // zones have all of their connections, and other zones get no sum.
-  #overview = $derived(this.when === null ? this.europe : this.past);
-  net = $derived(this.#overview || this.when === null && this.selected ? netImport(this.zoneId, this.zoneFlows) : null);
+  dayReadings = $derived(this.when !== null ? priced(this.past, this.zoneId) : this.series);
+  net = $derived(netImport(this.zoneId, this.zoneFlows));
   // Connections that the sum leaves out, since nothing recent is known.
-  unread = $derived((this.#overview?.borders ?? []).filter(b => b.a === this.zoneId || b.b === this.zoneId).map(b => b.a === this.zoneId ? b.b : b.a)
+  unread = $derived(((this.when === null ? this.europe : this.past)?.borders ?? []).filter(b => b.a === this.zoneId || b.b === this.zoneId).map(b => b.a === this.zoneId ? b.b : b.a)
     .filter(other => !this.zoneFlows.some(b => b.a === other || b.b === other)).map(shortZone));
   // Never the previous zone's flows, and not before all of its borders are read:
   // a half-read zone would show a false difference.
@@ -112,13 +111,7 @@ export class LiveData {
 
   goBack(hours: number) { this.chosen = hours > 0 ? this.#hourNow - Math.min(KEPT_HOURS, hours) * HOUR : null; }
 
-  /** The share of capacity used between two zones, in percent. */
-  shareOf(a: string, b: string) {
-    const pair = [geometryZone(a), geometryZone(b)].sort().join();
-    return this.mapData.borders.find(m => [m.a, m.b].sort().join() === pair)?.capacity?.share;
-  }
-
-  /** Reads the Europe overview again at once, as for a newly chosen zone. */
+  /** Reads the map again at once, as for a newly chosen zone. */
   readEurope = async () => {
     clearTimeout(this.#europeTimer); this.#europeRequest.abort();
     const active = this.#europeRequest = new AbortController();
@@ -130,8 +123,11 @@ export class LiveData {
       if (active.signal.aborted) return;
       this.europeError = failure instanceof Error ? failure.message : 'Data unavailable.';
     }
-    // Faster while the server is still filling its cache.
-    this.#europeTimer = setTimeout(this.readEurope, this.europe && this.europe.progress.read < this.europe.progress.total ? 5000 : POLL_MS);
+    // Faster while the server is still filling its cache, and most of all at
+    // first, while there is nothing to look at.
+    const waiting = !this.mapData.borders.length && Date.now() - this.#started < 30_000;
+    const filling = this.europe && this.europe.progress.read < this.europe.progress.total;
+    this.#europeTimer = setTimeout(this.readEurope, !filling ? POLL_MS : waiting ? 1000 : 5000);
   };
 
   /** Starts reading and returns what stops it. */

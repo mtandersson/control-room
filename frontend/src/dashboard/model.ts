@@ -1,7 +1,9 @@
+import { shortZone } from './price-scale.ts';
+
 export type Reading = { value: number | null; unit: string; start: string; end: string; source: string; quality: string };
 export type Zone = { id: string; label: string; longitude: number; latitude: number; price?: Reading };
 export type Capacity = { mw: number; kind: 'nordic'|'core'|'ntc'|'offered'; share: number };
-export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity; canonicalA?:string; canonicalB?:string };
+export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity };
 export type MapSnapshot = {zones:Zone[];borders:Border[]};
 export const QUARTER = 15 * 60 * 1000;
 const nordicZone = 'Europe/Stockholm';
@@ -22,7 +24,7 @@ export const formatClockRange = (start:string,end:string) =>
   `${formatTime(start)} – ${formatDay(start)===formatDay(end)?formatTime(end):formatInstant(end)}`;
 export const period = (r: Pick<Reading,'start'|'end'>) => `${formatDay(r.start)} · ${formatClockRange(r.start,r.end)}`;
 export const chartTick = (ms:number) => `${chartDays.format(ms)}\n${formatTime(iso(ms))}`;
-export const direction = (border: Border) => border.flow.value == null ? 'Unavailable' : border.flow.value === 0 ? 'No net flow' : border.flow.value >= 0 ? `${border.canonicalA??border.a} → ${border.canonicalB??border.b}` : `${border.canonicalB??border.b} → ${border.canonicalA??border.a}`;
+export const direction = ({ a, b, flow: { value } }: Border) => value == null ? 'Unavailable' : value === 0 ? 'No net flow' : value > 0 ? `${shortZone(a)} → ${shortZone(b)}` : `${shortZone(b)} → ${shortZone(a)}`;
 const dayFormatter = new Intl.DateTimeFormat('en-CA', {
   timeZone: nordicZone, year: 'numeric', month: '2-digit', day: '2-digit',
 });

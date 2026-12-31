@@ -1,6 +1,8 @@
 //! Private real values, kept in a local SQLite database: SE1–SE4 in detail,
 //! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
 mod catalog;
+mod choice;
+mod collect;
 mod entsoe;
 mod epias;
 mod europe;
@@ -12,12 +14,13 @@ mod net;
 mod parse;
 mod power;
 mod reach;
-mod service;
+mod series;
+mod sources;
+mod sweden;
 mod trend;
 
 pub use epias::Login;
 pub use net::{Fetch, Post};
-pub use service::Service;
 
 use crate::{
     rights::{Confidential, private_live::can_cache_live},
@@ -87,8 +90,12 @@ pub async fn router(
         error,
     })?;
     let store = if offline { store.only_read() } else { store };
-    let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
-    let entsoe = entsoe_key.is_some();
+    let keyed = grid_key.is_some();
+    let keys = series::Keys {
+        entsoe: entsoe_key.is_some(),
+        fingrid: fingrid_key.is_some(),
+        ..Default::default()
+    };
     // One shared client; each key still goes to its own origin only.
     let (fetch, post, epias) = if offline {
         (net::no_fetch(), net::no_post(), None)
@@ -98,28 +105,16 @@ pub async fn router(
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();
     let (fetch, post) = grid::paced(fetch, post, pace.clone());
-    let mut se = Service::new(fetch.clone(), store.clone());
-    if fingrid {
-        se = se.with_fingrid();
-    }
-    let mut europe = europe::Europe::new(collect, keyed, pace, store.clone());
-    if entsoe {
-        europe = europe.with_entsoe();
-    }
-    if let Some(post) = epias {
-        europe = europe.with_epias(post);
-    }
-    let europe = Arc::new(europe.restored().await);
+    let collector = collect::Collector::new(collect, epias, keys, keyed, pace, store.clone());
+    let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
     let power = power::Power::new(fetch, post, store);
-    let se = Arc::new(se);
     if !offline {
-        tokio::spawn(se.clone().collect());
-        tokio::spawn(europe.clone().collect());
+        tokio::spawn(collector.clone().collect());
     }
-    Ok(service::router(se)
-        .merge(europe::router(europe))
+    Ok(europe::router(collector.clone())
+        .merge(sweden::router(collector))
         .merge(power::router(power))
         .merge(mix::router(mix))
         .merge(trend::router(trend)))

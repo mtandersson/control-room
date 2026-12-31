@@ -5,7 +5,7 @@ use super::{AudiencePolicy, Credit, Permissions, Registry, ReviewedGrant, Rights
 const COHORT: &str = "local-owner";
 const REVIEWED_AT: i64 = 1_798_588_800; // 2026-12-30 UTC.
 const REVIEW_EXPIRES_AT: i64 = 1_830_124_800; // 2027-12-30 UTC, then review the terms again.
-/// The only scope these grants cover: the SE1–SE4 live view.
+/// Sources that only the SE1–SE4 zones and their connections have.
 pub const PRIVATE_LIVE_SCOPE: &str = "private-live|SE1-SE4";
 
 /// The Europe overview.

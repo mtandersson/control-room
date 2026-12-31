@@ -3,7 +3,7 @@ import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
-import { orderedBorders, shareOfMaximum, withEurope, zoneConnections } from '../src/dashboard/europe-model.ts';
+import { europeMap, orderedBorders, shareOfMaximum } from '../src/dashboard/europe-model.ts';
 
 const border = (a, b, mw) => ({ a, b, flow: mw === null ? null : { at: '2025-01-01T00:00:00Z', mw }, flow_status: 'ok', capacity_kind: 'ntc', capacity_now: null, capacity_at_flow: { a_to_b: 100, b_to_a: 200 } });
 
@@ -17,25 +17,6 @@ test('missing flows are listed last', () => {
   assert.deepEqual(orderedBorders(borders, null).map(b => b.a), ['C', 'B', 'A']);
   assert.deepEqual(orderedBorders(borders, 'A').map(b => b.b), ['B']);
 });
-test('the overview fills gaps without overwriting Swedish readings', () => {
-  const reading = value => ({ value, unit: '', start: '', end: '', source: 'se', quality: 'reported' });
-  const zone = (id, price) => ({ id, label: id, longitude: 0, latitude: 0, price });
-  const map = { zones: [zone('SE3', reading(1)), zone('FR')], borders: [
-    { id: 'S', a: 'SE3', b: 'FI', flow: reading(5) }, { id: 'N', a: 'SE4', b: 'DE_LU', flow: reading(null) }] };
-  const europe = { zones: [
-    { id: 'SE3', status: 'ok', price: { start: '', end: '', value: 2 } },
-    { id: 'FR', status: 'ok', price: { start: '', end: '', value: 3 } }],
-    borders: [border('FI', 'SE3', 7), border('DE_LU', 'SE4', 8), border('FR', 'GB', 9.4), border('A', 'B', null)] };
-  const merged = withEurope(map, europe);
-  assert.deepEqual(merged.zones.map(z => z.price.value), [1, 3]);
-  assert.deepEqual(merged.borders.map(b => [b.a, b.b, b.flow.value]), [['SE3', 'FI', 5], ['DE_LU', 'SE4', 8], ['FR', 'GB', 9]]);
-});
-test('a zone abroad keeps the fresher Swedish reading of a shared connection', () => {
-  const map = { zones: [], borders: [{ id: 'S', a: 'SE3', b: 'FI', flow: { value: 5, start: 'then', source: 'fingrid' } }] };
-  const rows = zoneConnections({ borders: [border('FI', 'SE3', 7), border('EE', 'FI', 2)] }, map, 'FI');
-  assert.deepEqual(rows.map(r => [r.a, r.b, r.mw, r.source]), [['SE3', 'FI', 5, 'fingrid'], ['EE', 'FI', 2, 'entsoe']]);
-});
-
 test('price colours follow the prices on screen and never guess', () => {
   const scale = priceScale([10, 20, 30, 40, 50, 60]);
   assert.equal(scale.bins.length, 6);
@@ -72,14 +53,14 @@ test('the production mix takes each type\'s newest value', () => {
   assert.equal(mix.from, '2025-01-01T00:45:00Z');
 });
 test('an expired overview price is not shown as the present one', () => {
-  const map = { zones: [{ id: 'FR', label: 'France', longitude: 2, latitude: 47 }], borders: [] };
+  const anchors = [{ id: 'FR', label: 'France', longitude: 2, latitude: 47 }];
   const europe = { borders: [], zones: [{ id: 'FR', status: 'stale', price: { start: '2026-01-01T00:00:00Z', end: '2026-01-01T01:00:00Z', value: 4 } }] };
-  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T00:30:00Z')).zones[0].price.value, 4);
-  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T01:00:00Z')).zones[0].price, undefined);
-  assert.equal(withEurope(map, europe).zones[0].price.value, 4);
+  assert.equal(europeMap(anchors, europe, Date.parse('2026-01-01T00:30:00Z')).zones[0].price.value, 4);
+  assert.equal(europeMap(anchors, europe, Date.parse('2026-01-01T01:00:00Z')).zones[0].price, undefined);
+  assert.equal(europeMap(anchors, europe).zones[0].price.value, 4);
   europe.zones[0].source = 'elexon';
-  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T03:59:00Z')).zones[0].price.value, 4);
-  assert.equal(withEurope(map, europe, Date.parse('2026-01-01T04:00:00Z')).zones[0].price, undefined);
+  assert.equal(europeMap(anchors, europe, Date.parse('2026-01-01T03:59:00Z')).zones[0].price.value, 4);
+  assert.equal(europeMap(anchors, europe, Date.parse('2026-01-01T04:00:00Z')).zones[0].price, undefined);
 });
 test('the theme follows the device until the button chooses one', () => {
   assert.equal(themeFor(null, LIGHT), LIGHT);
