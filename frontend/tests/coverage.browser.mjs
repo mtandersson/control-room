@@ -86,9 +86,11 @@ try {
 
   assert.ok(await evaluate('document.querySelector(".detail-body").textContent.includes("SE4 → SE3 capacity")'));
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await until('innerWidth===390');
+  await until('innerWidth===390 && document.querySelector(".nav-toggle")!==null');
   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'phone has no page-wide horizontal scroll');
-  await click('[...document.querySelectorAll("nav button")].find(b=>b.textContent==="Map")');
+  await click('document.querySelector(".nav-toggle")');
+  await until('document.querySelector(".nav-toggle").getAttribute("aria-expanded")==="true"');
+  await click('[...document.querySelectorAll(".view-options button")].find(b=>b.textContent==="Map")');
   await until('document.querySelector(".coverage-view")===null');
   await until('performance.getEntriesByType("resource").some(e=>e.name.includes("/api/v1/live/europe"))');
   await click(`document.querySelector('[aria-label="One hour earlier"]')`);

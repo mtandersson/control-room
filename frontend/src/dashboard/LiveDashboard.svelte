@@ -29,6 +29,14 @@
   type View = typeof VIEWS[number][0]|'sources'|'wall';
   const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' || asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
   let view = $state<View>(viewFrom());
+  // Phones in landscape can be wider than the portrait breakpoint. Do not
+  // replace desktop tabs just because a desktop window happens to be short.
+  const mobileQuery = window.matchMedia('(max-width: 680px), (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse)');
+  let mobileNav = $state(mobileQuery.matches);
+  let menuOpen = $state(false);
+  let navElement = $state<HTMLElement>();
+  let menuToggle = $state<HTMLButtonElement>();
+  let activeViewName = $derived(view === 'sources' ? 'Sources' : VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
   let allFlows = $state(recall('flows.all', false, flag));
@@ -61,7 +69,21 @@
     if (next === 'area' || next === 'history' || open) url.searchParams.set('zone', data.zone); else url.searchParams.delete('zone');
     history.pushState(null, '', url);
   }
+  async function focusMenuToggle() {
+    await tick();
+    if (mobileNav) menuToggle?.focus({ preventScroll: true });
+  }
+  function closeMenu(restoreFocus = false) {
+    if (!menuOpen) return;
+    menuOpen = false;
+    if (restoreFocus) void focusMenuToggle();
+  }
+  function chooseMobileView(next: View) {
+    show(next);
+    void focusMenuToggle();
+  }
   function show(next: View) {
+    closeMenu();
     address(next, false); view = next; panel = false; clearLink(next !== 'coverage'); window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
@@ -76,7 +98,11 @@
     show('wall'); void tick().then(() => document.querySelector<HTMLElement>('.wall-panel .exit')?.focus());
     document.documentElement.requestFullscreen?.().then(() => { if (view !== 'wall') void document.exitFullscreen(); }).catch(() => {});
   }
-  function closeWall() { show('map'); void tick().then(() => document.querySelector<HTMLElement>('.open-wall')?.focus()); }
+  function closeWall() {
+    show('map');
+    if (mobileNav) void focusMenuToggle();
+    else void tick().then(() => document.querySelector<HTMLElement>('.open-wall')?.focus());
+  }
   $effect(() => {
     if (view !== 'wall') return;
     let lock: WakeLockSentinel|undefined, over = false;
@@ -121,6 +147,7 @@
   }
   onMount(() => {
     const restore = () => {
+      closeMenu(!!navElement?.contains(document.activeElement));
       const before = data.seriesZone;
       view = viewFrom(); clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
@@ -130,15 +157,41 @@
     };
     const initial = new URLSearchParams(location.search).get('zone');
     if (initial) panel = view === 'map';
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } if (chosenLink !== null) void dismissLink(); else void dismissPanel(); } };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (menuOpen) { event.preventDefault(); closeMenu(true); return; }
+      if (view === 'wall') { closeWall(); return; }
+      if (chosenLink !== null) void dismissLink(); else void dismissPanel();
+    };
+    const outside = (event: Event) => {
+      if (menuOpen && event.target instanceof Node && !navElement?.contains(event.target)) closeMenu();
+    };
+    const resizeMenu = () => {
+      const next = mobileQuery.matches;
+      if (next === mobileNav) return;
+      const wasFocused = !!navElement?.contains(document.activeElement);
+      menuOpen = false; mobileNav = next;
+      if (wasFocused) {
+        if (next) void focusMenuToggle();
+        else void tick().then(() => (navElement?.querySelector<HTMLButtonElement>('[aria-current="page"]') ?? navElement?.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true }));
+      }
+    };
+    mobileQuery.addEventListener('change', resizeMenu);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => system = next);
-    return () => { removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme(); };
+    return () => {
+      mobileQuery.removeEventListener('change', resizeMenu);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme();
+    };
   });
 </script>
 
 <svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
-<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view']} style:--s={display} data-theme={theme.dark ? 'dark' : 'light'}>
+<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view', mobileNav && 'with-mobile-nav']} style:--s={display} data-theme={theme.dark ? 'dark' : 'light'}>
   {#if view === 'wall'}
     <h1 class="sr-only">Prices and physical flows</h1>
     <div class="wall-map">
@@ -148,7 +201,20 @@
   {:else}
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
-    <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
+    <nav aria-label="Views" bind:this={navElement} class={mobileNav ? 'mobile-nav' : undefined}>
+      {#if mobileNav}
+        <button type="button" class="nav-toggle" bind:this={menuToggle} aria-label={`Views menu, current view: ${activeViewName}`} aria-expanded={menuOpen} aria-controls="view-options" onclick={() => menuOpen = !menuOpen}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">{#if menuOpen}<path d="m6 6 12 12M18 6 6 18"/>{:else}<path d="M4 6h16M4 12h16M4 18h16"/>{/if}</svg>
+          <strong>{activeViewName}</strong><span>Views</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if menuOpen}<path d="m6 9 6 6 6-6"/>{:else}<path d="m6 15 6-6 6 6"/>{/if}</svg>
+        </button>
+        <div id="view-options" class="view-options" hidden={!menuOpen}>
+          {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => chooseMobileView(id)}>{name}</button>{/each}
+        </div>
+      {:else}
+        {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
+      {/if}
+    </nav>
     <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
   {#if view !== 'coverage' && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
@@ -177,16 +243,22 @@
   nav button[aria-current=page] { background: #d8e8f5; color: #0b1521; }
   .live.map-view { max-width: none; padding: 0 12px; height: 100vh; height: 100svh; min-height: 520px; display: flex; flex-direction: column; }
   .live .topbar { min-height: 60px; }
+  .live.with-mobile-nav:not(.wall-view) { padding-bottom: 68px; }
+  .live.map-view.with-mobile-nav { padding-bottom: 56px; }
+  .mobile-nav { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
+  .mobile-nav .nav-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 5px 12px; font-size: 15px; text-align: left; }
+  .nav-toggle span { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .nav-toggle svg { flex: none; }
+  .view-options { position: absolute; bottom: calc(100% + 6px); inset-inline: 8px; display: grid; gap: 4px; padding: 6px; max-height: calc(100svh - 72px); overflow: auto; overscroll-behavior: contain; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 -8px 28px #0004; }
+  .view-options[hidden] { display: none; }
+  .view-options button { min-height: 44px; padding: 8px 12px; font-size: 14px; text-align: left; }
+  @media (orientation: landscape) { .view-options { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 480px; margin-inline: auto; } }
   @media (max-width: 680px) {
-    .live { padding-bottom: 68px; }
-    .live.map-view { padding-bottom: 56px; }
     .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 6px 0; }
     .live .brand p, .live .brand-mark { display: none; }
     .live .brand h1 { font-size: 16px; letter-spacing: .08em; }
     .live .topbar, .live .top-meta { flex-wrap: nowrap; gap: 8px; }
     .live .top-meta :global(.hz svg) { display: none; }
-    nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
-    nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
   }
   /* On a short phone, the optional detailed-map choice and its mandatory
      privacy notice must not squeeze the actual map beneath its controls. */
@@ -196,7 +268,6 @@
   @media (max-width: 340px) {
     .live .brand h1 { font-size: 13px; letter-spacing: 0; }
     .live .topbar, .live .top-meta { gap: 5px; }
-    nav button { flex: 1 1 auto; min-width: 0; padding-inline: 2px; font-size: 12px; }
   }
   /* On a very large window the bars grow with the map's text. */
   .map-view .topbar, .wall-side { zoom: var(--s, 1); }
