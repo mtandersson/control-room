@@ -218,7 +218,18 @@ try {
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
   assert.equal(await query('zone'), 'SE2');
-  assert.match(await text('.inspector'), /SE2 → SE3\s*5,000\s*80 %/);
+  await until(`document.querySelector('.area-flows tbody tr')?.textContent.includes('SE2 – SE3')`);
+  assert.match(await text('.area-flows'), /5,000.*SE2 → SE3.*Svenska kraftnät.*80 %/s);
+  assert.match(await text('.inspector .net'), /Net export.*3,000 MW/s);
+  const fields = selector => evaluate(`[...document.querySelectorAll('${selector} tbody tr')].map(r=>[...r.cells].map(c=>c.textContent))`);
+  const titles = selector => evaluate(`[...document.querySelectorAll('${selector} thead button')].map(c=>c.textContent)`);
+  assert.equal((await titles('.area-flows')).length, 6);
+  await click('.area-flows th button', 'Connection');
+  await click('.area-flows th button', 'Connection');
+  assert.equal(await evaluate(`document.querySelector('.area-flows th[aria-sort]').ariaSort`), 'descending');
+  const areaTitles = await titles('.area-flows');
+  const areaRows = await fields('.area-flows');
+  assert.match(await text('.inspector .net'), /Net export.*3,000 MW/s);
   await click('nav button', 'Links');
   await until(`[...document.querySelectorAll('.live-table tr')].some(r=>/SE3 – SE4.*3,800.*Svenska kraftnät.*95 %/s.test(r.textContent))`);
   assert.ok(await evaluate(`[...document.querySelectorAll('.live-table tr')].some(r=>/SouthWest Link.*1,200/s.test(r.textContent))`));
@@ -241,6 +252,8 @@ try {
   assert.equal((await names())[0], 'SE3 – SE4');
   await click('.europe-flows input');
   assert.deepEqual(await names(), ['SE2 – SE3', 'SE1 – SE2']);
+  assert.deepEqual(await titles(table), areaTitles, 'Area and Links have identical sortable headings');
+  assert.deepEqual(await fields(table), areaRows, 'Area and the filtered Links table show identical measurements');
   await click('.europe-flows input');
   assert.deepEqual(await heading(), [[0, 'descending']]);
   assert.equal((await names()).length, 5);
@@ -350,6 +363,33 @@ try {
   await open(); await shows('SE4', 84);
   price = 85; tell(); await shows('SE4', 85);
 
+  // Loading, missing and stale readings in Area remain distinct, including the
+  // net summary: the sorting table must not turn a missing reading into zero.
+  let ready;
+  const readiness = new Promise(resolve => { ready = resolve; });
+  answers = { ...normal, '/api/v1/live/europe': async query => {
+    await readiness;
+    const data = europe(query.get('zone'));
+    data.borders.find(b => b.a === 'FI').flow_status = 'stale';
+    data.borders.push(
+      { ...flow('NO_1', 'SE3', 0, 100), price_spread: 0 },
+      { a:'NO_2', b:'SE3', flow:null, flow_status:'pending', capacity_now:null, capacity_at_flow:null, capacity_kind:'nordic', price_spread:null },
+      { a:'NO_3', b:'SE3', flow:null, flow_status:'none', capacity_now:null, capacity_at_flow:null, capacity_kind:null, price_spread:null }
+    );
+    return { body: data };
+  } };
+  await open('/?view=area&zone=SE3');
+  await until(`document.querySelector('.inspector')?.textContent.includes('Loading observations')`);
+  assert.equal(await text('.area-flows'), null);
+  ready();
+  await until(`document.querySelector('.area-flows tbody')?.textContent.includes('Not read yet')`);
+  assert.match(await text('.area-flows tbody'), /Last refresh failed; showing earlier values/);
+  assert.match(await text('.area-flows tbody'), /NO1 – SE3.*0.*NO1 ↔ SE3/s);
+  assert.match(await text('.area-flows tbody'), /NO3 – SE3.*Not reported.*No capacity series/s);
+  await click('.area-flows th button', 'Latest flow');
+  assert.equal(await text('.area-flows tbody tr:first-child th'), 'NO1 – SE3');
+  assert.match(await text('.inspector .net'), /Net import.*not included.*1,080 MW/s);
+
   // New readings reorder an already-sorted table without resetting the header.
   let update, forward = 20;
   const changed = new Promise(resolve => { update = resolve; });
@@ -394,6 +434,11 @@ try {
   await screen(390, 844, true);
   for (const path of ['/', '/?zone=SE4', '/?view=area', '/?view=links', '/?view=history']) {
     await open(path); await until(`document.querySelector('.zone-marker, .live-table')!==null`);
+    if (path === '/?view=area') {
+      await until(`document.querySelector('.area-flows tbody tr') !== null`);
+      assert.ok(await evaluate(`(()=>{const e=document.querySelector('.area-flows .table-scroll'); e.scrollLeft=e.scrollWidth; return e.scrollLeft>0;})()`),
+        'the Area table can scroll horizontally without widening the page');
+    }
     assert.equal(await evaluate('document.documentElement.scrollWidth>document.documentElement.clientWidth'), false, `${path} fits a phone`);
   }
   // The south of Sweden is not under the legend, which opens on request.
