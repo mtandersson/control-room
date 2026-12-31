@@ -6,6 +6,7 @@
   import { GridComponent, TooltipComponent } from 'echarts/components';
   import { SVGRenderer } from 'echarts/renderers';
   import type { EChartsType } from 'echarts/core';
+  import type { DefaultLabelFormatterCallbackParams } from 'echarts';
   import type { Theme } from './theme';
   import { FUELS, GROUPS, partial, present, share } from './mix-model';
   import type { Period } from './mix-model';
@@ -35,13 +36,17 @@
       grid: { top: 14, left: 48, right: 8, bottom: 28 },
       textStyle: { fontFamily: 'system-ui, sans-serif', color: theme.axis },
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, renderMode: 'richText', backgroundColor: '#14283a', textStyle: { color: '#eaf2f8', fontSize: 12 }, confine: true,
-        formatter: (items: any) => describe(periods[items[0].dataIndex]) },
+        formatter: (items: DefaultLabelFormatterCallbackParams | DefaultLabelFormatterCallbackParams[]) => {
+          const first = Array.isArray(items) ? items[0] : items;
+          const period = first && periods[first.dataIndex];
+          return period ? describe(period) : '';
+        } },
       xAxis: { type: 'category', data: periods.map(p => p.id + (partial(p) ? '*' : '')), axisTick: { show: false }, axisLine: { lineStyle: { color: theme.grid } }, axisLabel: { color: theme.axis, fontSize: 11, hideOverlap: true } },
       yAxis: { type: 'value', max: asShare ? (range: { max: number }) => Math.max(100, range.max) : undefined, axisLabel: { color: theme.axis, fontSize: 11, formatter: asShare ? '{value} %' : '{value}' }, splitLine: { lineStyle: { color: theme.grid } } },
       series: drawn.map(g => ({
         type: 'bar', stack: 'mix', barMaxWidth: 46, itemStyle: { color: theme.mix[g.id], borderColor: theme.dark ? '#101e2c' : '#ffffff', borderWidth: 1 },
         data: periods.map(p => asShare ? share(p.groups[g.id], p.total) : p.groups[g.id] === undefined ? null : p.groups[g.id]! / 1000),
-        label: { show: labels, fontSize: 11, color: g.id === 'hydro' || (theme.dark && g.id === 'nuclear') ? '#ffffff' : '#10181f', formatter: (p: any) => p.value >= 7 ? `${Math.round(p.value)} %` : '' },
+        label: { show: labels, fontSize: 11, color: g.id === 'hydro' || (theme.dark && g.id === 'nuclear') ? '#ffffff' : '#10181f', formatter: (p: DefaultLabelFormatterCallbackParams) => typeof p.value === 'number' && Number.isFinite(p.value) && p.value >= 7 ? `${Math.round(p.value)} %` : '' },
       })),
     }, { notMerge: true });
   });
