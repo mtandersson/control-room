@@ -14,6 +14,7 @@
   import SourcesView from './SourcesView.svelte';
   import WallPanel from './WallPanel.svelte';
   import { LiveData } from './live-data.svelte';
+  import { findLink, seriesZoneForLink } from './link-model';
   import { liveZone } from './live-model';
   import { formatInstant } from './model';
   import { priceScale } from './price-scale';
@@ -55,12 +56,13 @@
     history.pushState(null, '', url);
   }
   function show(next: View) {
-    address(next, false); view = next; panel = false; chosenLink = null; window.scrollTo(0, 0);
+    address(next, false); view = next; panel = false; clearLink(); window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
+    chosenLink = null; data.linkZone = null;
     data.zone = liveZone(id);
     data.readEurope();
-    if (view === 'map') { chosenLink = null; panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
+    if (view === 'map') { panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
   }
   // The wall view fills the screen when the browser allows it. Opened by its
   // address it stays in the window, as a kiosk browser is full screen already.
@@ -91,17 +93,38 @@
     closePanel(); await tick();
     (document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
   }
-  function selectLink(id: string) { closePanel(); chosenLink = id; }
+  function clearLink(refresh = true) {
+    const before = data.seriesZone;
+    chosenLink = null; data.linkZone = null;
+    if (refresh && data.seriesZone !== before) data.readEurope();
+  }
+  async function dismissLink() {
+    const id = chosenLink;
+    if (id === null) return;
+    clearLink(); await tick();
+    (document.querySelector<HTMLElement>(`[data-border="${CSS.escape(id)}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
+  }
+  function selectLink(id: string) {
+    const link = findLink(data.europe, id) ?? findLink(data.past, id);
+    if (!link) return;
+    const before = data.seriesZone;
+    closePanel(); chosenLink = id;
+    data.linkZone = seriesZoneForLink(link, data.zoneId);
+    if (data.seriesZone !== before) data.readEurope();
+    void tick().then(() => { if (chosenLink === id) document.querySelector<HTMLElement>('.link-panel h2')?.focus(); });
+  }
   onMount(() => {
     const restore = () => {
-      view = viewFrom(); chosenLink = null;
+      const before = data.seriesZone;
+      view = viewFrom(); clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
-      if (asked) { data.zone = asked; data.readEurope(); }
+      if (asked) data.zone = asked;
+      if (before !== data.seriesZone || asked) data.readEurope();
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
     if (initial) panel = view === 'map';
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } chosenLink = null; void dismissPanel(); } };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { if (view === 'wall') { closeWall(); return; } if (chosenLink !== null) void dismissLink(); else void dismissPanel(); } };
     addEventListener('popstate', restore); addEventListener('keydown', escape);
     const stopTheme = watchTheme(next => system = next);
     const stopData = data.start();
@@ -126,7 +149,7 @@
   {#if data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
-      onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onShow={show}/>
+      onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>
   {:else if view === 'area'}
     <AreaView {data} {scale} {theme} onSelect={selectZone}/>
   {:else if view === 'links'}

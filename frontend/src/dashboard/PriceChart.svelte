@@ -9,7 +9,7 @@
   import { chartTick, formatDay, formatValue, iso, stepPoints } from './model';
   const dayOf = (ms: number) => formatDay(iso(ms));
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
-  let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean } = $props();
+  let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false, zeroLine = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean; zeroLine?:boolean } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
   onMount(() => {
@@ -22,7 +22,8 @@
     const data = stepPoints(readings);
     const referenceInstant = Date.parse(reference);
     const fromInstant = Date.parse(from), toInstant = Date.parse(to);
-    const markLine = { silent: true, symbol: 'none', label: { color: ink ? ink.axis : '#f4d28e' }, data: referenceInstant >= fromInstant && referenceInstant <= toInstant ? [{ name: referenceLabel, xAxis: referenceInstant, lineStyle: { color: ink ? ink.axis : '#f4d28e' }, label: { formatter: referenceLabel } }] : [] };
+    const marks = [...(referenceInstant >= fromInstant && referenceInstant <= toInstant ? [{ name: referenceLabel, xAxis: referenceInstant, lineStyle: { color: ink ? ink.axis : '#f4d28e' }, label: { formatter: referenceLabel } }] : []), ...(zeroLine ? [{ name: 'Zero', yAxis: 0, lineStyle: { color: ink?.axis ?? '#a3bbc9' }, label: { formatter: '' } }] : [])];
+    const markLine = { silent: true, symbol: 'none', label: { color: ink ? ink.axis : '#f4d28e' }, data: marks };
     chart?.setOption({
       animation: false,
       grid: { top: 24, left: 44, right: 12, bottom: 42 },

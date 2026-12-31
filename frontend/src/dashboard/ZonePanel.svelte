@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MapDetailPanel from './MapDetailPanel.svelte';
   import DayPrices from './DayPrices.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
   import NetLine from './NetLine.svelte';
@@ -14,8 +15,7 @@
   const sendsFrom = (b: { a: string; b: string; flow: { value: number|null } }) => (b.flow.value ?? 0) >= 0 ? b.a : b.b;
 </script>
 
-<aside class="zone-panel" aria-label={`${data.zoneLabel} details`}>
-  <div class="panel-head"><h2 tabindex="-1">{data.zoneLabel}</h2><button type="button" aria-label="Close panel" onclick={onClose}>×</button></div>
+<MapDetailPanel variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
   <p class="now">{data.zonePrice === null ? '—' : formatValue(Math.round(data.zonePrice))} <span>€/MWh {data.when === null ? 'now' : 'then'}</span></p>
   <DayPrices readings={data.dayReadings} at={data.drawnAt} past={data.when !== null} loading={data.loading} colorFor={scale.color} ink={theme} {provider}/>
   <h3>{data.when === null ? 'Connections now' : 'Connections then'} <span>MW · share of capacity</span></h3>
@@ -30,18 +30,13 @@
     <ProductionBars production={data.production} usual={data.usual} error={data.productionError}/>
   {:else}<p class="notice">Energy balance, production and grid frequency are shown for the present only.</p>{/if}
   <div class="panel-foot">{#if data.when === null && gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
-</aside>
+</MapDetailPanel>
 
 <style>
-  /* On a very large window the panel grows with the map's text. */
-  .zone-panel { position: absolute; z-index: 6; right: 10px; top: 10px; bottom: 10px; width: 400px; max-width: calc(100% - 20px); overflow: auto; padding: 14px 18px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; zoom: var(--s, 1); }
-  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .panel-head h2 { font-size: 22px; margin: 0; outline: 0; }
-  .panel-head button { font-size: 20px; min-width: 40px; min-height: 40px; }
   .now { font-size: 34px; font-weight: 800; margin: 2px 0; }
   .now span { font-size: 14px; font-weight: 500; color: var(--muted); }
-  .zone-panel h3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin: 12px 0 4px; }
-  .zone-panel h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
+  h3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin: 12px 0 4px; }
+  h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
   .connections { list-style: none; margin: 0; padding: 0; }
   .connections li { margin: 0; display: grid; grid-template-columns: 84px 52px minmax(0,1fr) 48px; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
   .mw, .share { text-align: right; }
@@ -52,5 +47,4 @@
   .share.warn { color: var(--map-warn); font-weight: 700; }
   .share.full { color: var(--map-full); font-weight: 700; }
   .panel-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-  @media (max-width: 680px) { .zone-panel { left: 0; right: 0; bottom: 0; top: 40%; width: auto; max-width: none; border-radius: 18px 18px 0 0; } }
 </style>

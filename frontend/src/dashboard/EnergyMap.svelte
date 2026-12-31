@@ -442,14 +442,25 @@
   }
   $effect(() => { if (loaded && map) { void theme; void display; applyTheme(map); } });
   $effect(() => { void theme; void netHour; void fetchNet; void selectedNet; void allFlows; void display; void placedArrow; if (loaded) updateMap(snapshot, selected,selectedSeries); });
-  // A panel over the map must not hide the zone it describes.
+  // A panel over the map must not hide the zone or link it describes.
   $effect(() => {
-    const id=selected,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
+    const id=selected,series=selectedSeries,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
     if(!loaded||!map||!open||!ready)return;
     untrack(()=>{
-      const zone=snapshot?.zones.find(item=>item.id===id);if(!zone||!map)return;
-      const point=map.project([zone.longitude,zone.latitude]);
-      const width=container.clientWidth-right,height=container.clientHeight-bottom;
+      if(!map)return;
+      // The window bindings may update before MapLibre's ResizeObserver.
+      // Project onto the real, resized canvas before calculating a pan.
+      map.resize();
+      const zone=snapshot?.zones.find(item=>item.id===id);
+      let point:{x:number;y:number}|null=zone ? map.project([zone.longitude,zone.latitude]) : null;
+      if(series){
+        const border=snapshot?.borders.find(item=>item.id===series);
+        const a=snapshot?.zones.find(item=>item.id===border?.a),b=snapshot?.zones.find(item=>item.id===border?.b);
+        const link=border&&a&&b?projectedLink(map,a,b,border.flow.value):null;
+        if(link)point={x:link.pixel[0],y:link.pixel[1]};
+      }
+      if(!point)return;
+      const width=Math.max(1,container.clientWidth-right),height=Math.max(1,container.clientHeight-bottom);
       if(point.x<50||point.x>width-50||point.y<50||point.y>height-40) map.panBy([point.x-width/2,point.y-height/2],{duration:0});
     });
   });

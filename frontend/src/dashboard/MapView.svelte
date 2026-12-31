@@ -1,28 +1,32 @@
 <script lang="ts">
   import EnergyMap from './EnergyMap.svelte';
+  import LinkPanel from './LinkPanel.svelte';
   import ZonePanel from './ZonePanel.svelte';
   import ScaleChoice from './ScaleChoice.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
-  import { capacityName } from './europe-model';
-  import { direction, formatInstant } from './model';
-  import { rounded } from './live-text';
+  import { formatInstant } from './model';
+  import { findLink, linkFrame } from './link-model';
   import { KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
-  let { data, scale, theme, display, width, height, panel, chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onShow }: {
+  let { data, scale, theme, display, width, height, panel, chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow }: {
     data: LiveData; scale: PriceScale; theme: Theme; display: number; width: number; height: number; panel: boolean;
     chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
-    onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onShow: (view: 'area'|'sources') => void;
+    onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void;
   } = $props();
-  let link = $derived(data.read.borders.find(b => b.id === chosenLink) ?? null);
+  let frame = $derived(linkFrame(data.europe, data.past, data.when));
+  // The catalogue includes missing flows as well. Keep the chosen connection's
+  // identity during a gap or while a different historical hour loads.
+  let link = $derived(findLink(frame, chosenLink) ?? findLink(data.europe, chosenLink) ?? findLink(data.past, chosenLink));
+  let detailsOpen = $derived(panel || link !== null);
 </script>
 
 <section class="map-page" aria-label="Prices and physical flows">
   <h2 class="sr-only">Day-ahead prices and physical flows</h2>
-  <div class={['map-stage', panel && 'with-panel', data.when !== null && 'with-past']}>
+  <div class={['map-stage', detailsOpen && 'with-panel', data.when !== null && 'with-past']}>
     <EnergyMap fetchNet={data.europe?.progress.keyed === true} netHour={data.when === null ? null : data.drawnAt}
-      production={data.when === null ? data.production : null} {theme} {display} {allFlows} snapshot={data.shown} selected={data.zoneId} onSelect={onSelectZone}
-      onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={panel}
+      production={data.when === null ? data.production : null} {theme} {display} {allFlows} snapshot={data.shown} selected={link ? '' : data.zoneId} onSelect={onSelectZone}
+      onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
       {#snippet overlay()}
         {#if data.when !== null}
@@ -48,23 +52,9 @@
           {#if data.mapError}<p class="error">Zone markers unavailable.</p>{/if}
         </div>
         {#if link}
-          <div class="link-card" role="status">
-            <button type="button" class="close" aria-label="Close" onclick={() => chosenLink = null}>×</button>
-            <strong>{direction(link)}</strong>
-            <span class="amount">{link.flow.value === null ? 'No reading' : `${rounded(Math.abs(link.flow.value))} MW`}</span>
-            {#if link.capacity}
-              {#if link.capacity.share === undefined}
-                <span>Trading limit {rounded(link.capacity.mw)} MW</span>
-                <small>{capacityName[link.capacity.kind]}. Power passing through can take the flow above it.</small>
-              {:else}
-                <span>{link.capacity.share} % of {rounded(link.capacity.mw)} MW</span>
-                <small>{capacityName[link.capacity.kind]}</small>
-              {/if}
-            {:else}<small>No capacity for this time</small>{/if}
-            {#if link.flow.start}<small>{formatInstant(link.flow.start)}</small>{/if}
-          </div>
+          <LinkPanel {link} {frame} when={data.when} now={data.now} loading={data.loading} error={data.when === null ? data.europeError : data.pastError} {theme} onClose={onCloseLink}/>
         {/if}
-        {#if panel}
+        {#if panel && !link}
           <ZonePanel {data} {scale} {theme} onClose={onClosePanel} onArea={() => onShow('area')}/>
         {/if}
       {/snippet}
@@ -85,7 +75,7 @@
   /* Beside the map the panel would leave a corner of the zoom buttons. */
   @media (min-width: 681px) { .with-panel :global(.maplibregl-ctrl-top-right) { display: none; } }
   /* On a very large window the bars and cards grow with the map's text. */
-  .time-bar, .flow-choice, .past-note, .legend, .link-card { zoom: var(--s, 1); }
+  .time-bar, .flow-choice, .past-note, .legend { zoom: var(--s, 1); }
   .map-page { flex: 1; min-height: 0; margin: 8px 0 0; display: flex; flex-direction: column; }
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
@@ -93,18 +83,16 @@
   .past-note { position: absolute; z-index: 5; top: 56px; left: 10px; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; white-space: nowrap; font-size: 14px; background: var(--card); border: 2px solid var(--map-warn); border-radius: 999px; box-shadow: 0 6px 24px #0004; }
   .past-note strong { color: var(--map-warn); }
   .past-note button { border-radius: 999px; min-height: 34px; }
-  .with-past .link-card { top: 108px; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
   @media (max-width: 680px) {
     .past-note { top: 108px; left: 8px; right: 8px; justify-content: space-between; font-size: 12px; }
-    .with-past .link-card { top: 158px; }
     .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
   }
-  .flow-choice, .legend, .link-card { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
+  .flow-choice, .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
   .flow-choice { left: 210px; top: 8px; display: flex; gap: 3px; padding: 3px; border-radius: 10px; }
   .flow-choice button { border: 0; background: transparent; font-size: 13px; }
   .flow-choice button[aria-pressed=true] { background: #d8e8f5; color: #0b1521; }
@@ -119,13 +107,8 @@
   .legend .keys button { margin-left: auto; font-size: 11px; }
   .legend p { margin: 4px 0 0; color: var(--muted); }
   .legend p.error { color: var(--map-full); }
-  .link-card { left: 10px; top: 60px; display: grid; gap: 2px; min-width: 200px; max-width: min(260px, calc(100% - 20px)); padding: 12px 40px 12px 14px; border-radius: 10px; font-size: 12px; }
-  .link-card .amount { font-size: 22px; font-weight: 700; }
-  .link-card small { color: var(--muted); }
-  .link-card .close { position: absolute; top: 6px; right: 6px; padding: 2px 9px; }
   @media (max-width: 680px) {
     .flow-choice { left: 8px; top: 56px; }
-    .link-card { top: 108px; }
     .legend { padding: 8px 10px; bottom: 44px; }
     .legend .more { display: block; }
     .legend .scale { flex-wrap: nowrap; }

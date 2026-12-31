@@ -21,6 +21,8 @@ const priced = (frame: EuropeSnapshot|null, zone: string) => (frame && frame.ser
  * Create it while a component is set up, and call `start` when it is mounted. */
 export class LiveData {
   zone = $state('SE3');
+  /** When a link is open, fetch its endpoint's series without changing the remembered area. */
+  linkZone = $state<string|null>(null);
   now = $state(Date.now());
   // Sweden in more detail, for the views that show it.
   snapshot = $state<LiveSnapshot|null>(null);
@@ -45,6 +47,7 @@ export class LiveData {
 
   /** The zone as the map and the Europe overview name it. */
   zoneId = $derived(geometryZone(this.zone));
+  seriesZone = $derived(this.linkZone ?? this.zoneId);
   zoneLabel = $derived(this.anchors.find(a => a.id === this.zoneId)?.label ?? this.zone);
   mapData = $derived(europeMap(this.anchors, this.europe, this.now));
 
@@ -61,7 +64,7 @@ export class LiveData {
   when = $derived.by(() => this.#onMap() ? this.chosen : null);
   #hourNow = $derived(Math.floor(this.now / HOUR) * HOUR);
   hoursBack = $derived(this.chosen === null ? 0 : Math.min(KEPT_HOURS, Math.round((this.#hourNow - this.chosen) / HOUR)));
-  loading = $derived(this.when !== null && !this.pastError && (!this.past?.at || Date.parse(this.past.at) !== this.when || this.past.series_zone !== this.zoneId));
+  loading = $derived(this.when !== null && !this.pastError && (!this.past?.at || Date.parse(this.past.at) !== this.when || this.past.series_zone !== this.seriesZone));
   // While the next hour is on its way the last loaded one stays on the map, so
   // that dragging the slider does not blank it. `drawnAt` labels what is drawn.
   drawnAt = $derived(this.when === null ? this.now : this.past?.at ? Date.parse(this.past.at) : this.pastError ? this.when : this.now);
@@ -94,7 +97,7 @@ export class LiveData {
       (frame, failure) => { this.past = frame; this.pastError = frame ? '' : reasonOf(failure); },
       () => this.#hourNow);
     $effect(() => {
-      const at = this.when, zone = this.zoneId;
+      const at = this.when, zone = this.seriesZone;
       this.pastError = '';
       if (at === null) { frames.stop(); this.past = null; return; }
       untrack(() => frames.want({ at, zone }));
@@ -140,7 +143,7 @@ export class LiveData {
       if (!answers || answers.includes('sweden')) sweden.changed();
     }, () => { europe.lost(); sweden.lost(); });
     const europe = this.#europe = repeat(async signal => {
-      const result = await dashboardData(signal, signal => getEurope({ query: { zone: this.zoneId }, signal }));
+      const result = await dashboardData(signal, signal => getEurope({ query: { zone: this.seriesZone }, signal }));
       if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
       this.now = Date.now(); this.europe = result; this.europeError = '';
       return result.next_change_ms;
