@@ -43,7 +43,7 @@ const europe = zone => ({
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
   borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), flow('SE3', 'SE4', 3800, 4000), flow('FI', 'SE3', -120, 1200),
     flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
-  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(0) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
+  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
   rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
 // What the server sends when some sources have not answered yet.
@@ -52,7 +52,7 @@ const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_st
   settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })) };
 const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
-const production = zone => ({ next_change_ms: 900_000, zone, generation_name: 'Invented source', generation_note: null, sources: [], generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], generation: [{ type: 'wind_offshore', partial: { from: iso(quarter), missing: ['TenneT'] }, points: [{ start: iso(quarter), value: 512 }] }, { type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
+const production = zone => ({ next_change_ms: 900_000, zone, generation_name: 'Invented source', generation_note: null, sources: [], generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(90) }, { type: 'battery', points: measured(10) }], generation: [{ type: 'solar', points: measured(108) }] } : { consumption: [], generation: [{ type: 'wind_offshore', partial: { from: iso(quarter), missing: ['TenneT'] }, points: [{ start: iso(quarter), value: 512 }] }, { type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
   { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
   { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
@@ -204,11 +204,40 @@ try {
   const dailyWarning = `document.querySelector('[aria-label="Energy balance"]')?.textContent.includes('Reported production may be too low')`;
   await until(dailyWarning);
   assert.match(await text('[aria-label="Energy balance"]'), /24\/24 complete hours compared.*In minus out: -10%/s);
+  // The aligned hour exported 20 MW, although the newest border reading
+  // was an import. Storage belongs to the outflow, not the exchange.
+  const balance = '[aria-label="Energy balance"]';
+  assert.match(await text(balance + ' .exchange'), /Net exchange\s*\+20\s*MW\s*Net exporter/);
+  assert.match(await text(balance + ' .totals'), /Into storage\s*10/);
 
   // The other views, reached by button and by address.
   await click('nav button', 'Areas'); await until(`document.querySelector('.inspector')!==null`);
   assert.equal(await query('view'), 'area');
   await until(dailyWarning);
+  const panelLayout = () => evaluate(`(() => {
+    const panel = document.querySelector('[aria-label="Energy balance"]');
+    const tracks = [...panel.querySelectorAll('.track')].map(e => e.getBoundingClientRect());
+    const totals = panel.querySelector('.totals').getBoundingClientRect();
+    const exchange = panel.querySelector('.exchange').getBoundingClientRect();
+    return { tracks: tracks.map(r => [r.x, r.width]), right: exchange.left >= totals.right - 1,
+      stacked: exchange.top >= totals.bottom - 1, overflow: panel.scrollWidth > panel.clientWidth + 1,
+      fill: getComputedStyle(panel.querySelector('.track .production')).backgroundColor };
+  })()`);
+  const wideBalance = await panelLayout();
+  assert.equal(wideBalance.right, true);
+  assert.equal(wideBalance.overflow, false);
+  assert.ok(Math.abs(wideBalance.tracks[0][0] - wideBalance.tracks[1][0]) < 1);
+  assert.ok(Math.abs(wideBalance.tracks[0][1] - wideBalance.tracks[1][1]) < 1);
+  await screen(390, 844, true); await theme('light');
+  await until(`document.querySelector('main.live')?.dataset.theme==='light'`);
+  await until(`document.querySelector('[aria-label="Energy balance"]')?.clientWidth < 480`);
+  const phoneBalance = await panelLayout();
+  assert.equal(phoneBalance.stacked, true);
+  assert.equal(phoneBalance.overflow, false);
+  assert.notEqual(phoneBalance.fill, wideBalance.fill);
+  assert.match(await text(balance), /24\/24 complete hours compared/);
+  await screen(1440, 900); await theme('dark');
+  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelector('.inspector h2')?.textContent==='SE2' && document.querySelector('.inspector .chart-head')?.textContent.includes('12')`);
   assert.equal(await query('zone'), 'SE2');
