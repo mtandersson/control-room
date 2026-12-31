@@ -37,99 +37,216 @@ export type ApiError = {
  */
 export type ApiErrorCode = 'access_denied' | 'invalid_request' | 'unknown_zone' | 'unknown_level' | 'not_found' | 'method_not_allowed' | 'internal' | 'database_unavailable';
 
+/**
+ * Which background maps the page can offer. Without any it draws the zones
+ * only.
+ */
 export type BasemapAvailability = {
+    /**
+     * The server has a local map archive that can be read.
+     */
     available: boolean;
+    /**
+     * The owner has allowed the page to offer an online map. Omitted when not.
+     */
     online_available?: boolean;
+    /**
+     * Where the archive is. Null when `available` is false.
+     */
     url: string | null;
 };
 
 /**
  * Which capacity measure a border has. They are not comparable.
+ *
+ * - `nordic`: JAO flow-based maximum bilateral exchange, Nordic region.
+ * - `core`: the same for the Core region.
+ * - `ntc`: day-ahead net transfer capacity, from ENTSO-E or, on Lithuania's
+ * borders with Latvia and Poland, from Litgrid.
+ * - `offered`: capacity offered to the day-ahead auction, published on ENTSO-E
+ * only.
  */
 export type CapacityKind = 'nordic' | 'core' | 'ntc' | 'offered';
 
 /**
  * An answer that is worth asking for again.
+ *
+ * - `europe`: `/api/v1/live/europe`
+ * - `sweden`: `/api/v1/live/se`
  */
 export type Changed = 'europe' | 'sweden';
 
 /**
- * Information reviewed as safe for publication, never derived from provider
- * responses. Supply the published licence/terms and any required attribution.
+ * A source that values are to be credited to, as its published terms require.
+ * Reviewed as safe to publish, and never taken from what a source answers.
  */
 export type Credit = {
+    /**
+     * The text to show where the values are shown.
+     */
     attribution: string;
+    /**
+     * Web address of the source.
+     */
     source: string;
+    /**
+     * The licence or the terms the values are used under.
+     */
     terms: string;
 };
 
+/**
+ * The last row of a page, which the next one continues after.
+ */
 export type Cursor = {
+    /**
+     * What the last row was ordered by: a text, or a number for a value or a time. Null when it had no such value.
+     */
     key: number | string | null;
+    /**
+     * Series of the last row.
+     */
     series_id: number;
+    /**
+     * Beginning of the last row, in Unix seconds.
+     */
     start_s: number;
 };
 
+/**
+ * Flow and transfer capacity between two zones. `a` and `b` give the direction
+ * and nothing else.
+ */
 export type EuropeBorder = {
+    /**
+     * The zone that positive flow leaves.
+     */
     a: string;
+    /**
+     * The zone that positive flow enters.
+     */
     b: string;
     capacity_at_flow: Maximum | null;
     capacity_kind: CapacityKind | null;
     capacity_now: Maximum | null;
     flow: FlowReading | null;
+    /**
+     * How the reads of the flow are doing. It can be `ok` while `flow` is
+     * null. For a time more than five days back it tells whether there are
+     * stored values around it.
+     */
     flow_status: Status;
     /**
-     * Receiving minus sending price in EUR/MWh at the flow timestamp.
+     * Price where the power goes minus price where it comes from, in EUR/MWh,
+     * at the time of the flow. Negative when it goes towards the lower price.
+     * Null when a price is not known or nothing flows.
      */
     price_spread: number | null;
 };
 
+/**
+ * Everything on the map at one time, and more about one zone if asked for.
+ */
 export type EuropeSnapshot = {
     /**
-     * The earlier time that was asked for.
+     * The time that was asked for, or now if that was still to come. Null when
+     * none was asked for.
      */
     at: string | null;
+    /**
+     * Every border on the map, also those without a flow.
+     */
     borders: Array<EuropeBorder>;
     /**
-     * Flows on every border of that zone, also those without values.
+     * Flows on every border of `series_zone`, also those without values. Empty
+     * when no zone was named.
      */
     flow_series: Array<FlowSeries>;
+    /**
+     * When the answer was put together.
+     */
     generated_at: string;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-europe';
     /**
-     * When to ask again, in milliseconds from now.
+     * When to ask again, in milliseconds from now. A change can come sooner;
+     * `/api/v1/live/changes` tells of it.
      */
     next_change_ms: number;
+    /**
+     * How far the collection behind the map has come.
+     */
     progress: Progress;
+    /**
+     * Exchange rates in use, whether or not a shown price needs them.
+     */
     rates: Array<ExchangeRate>;
+    /**
+     * Prices in EUR/MWh of `series_zone` within 48 hours of the shown time,
+     * oldest first. Empty when none are known or no zone was named.
+     */
     series: Array<LivePoint>;
     /**
-     * Set where the series is not the day-ahead price from ENTSO-E. It can
-     * differ from the zone's `source`, which is that of the shown price.
-     * Values that only fill in name their own source.
+     * Provider of `series`. Omitted when it is the day-ahead price from
+     * ENTSO-E. It can differ from the zone's `source`, which is that of the
+     * shown price. Values that only fill in name their own source.
      */
     series_source?: string;
     /**
-     * Day-ahead prices of the zone named in the request.
+     * The zone named in the request, which `series`, `series_source` and
+     * `flow_series` are for. Null when none was named.
      */
     series_zone: string | null;
+    /**
+     * Who is to be credited for the values in the answer, each once. Those of
+     * the exchange rates are in `rates`.
+     */
     sources: Array<Credit>;
+    /**
+     * Every zone on the map, also those without a price.
+     */
     zones: Array<EuropeZone>;
 };
 
+/**
+ * A zone on the map and its price.
+ */
 export type EuropeZone = {
+    /**
+     * Zone name as in `/api/v1/zones`.
+     */
     id: string;
+    /**
+     * The zone's name for people, in English.
+     */
     label: string;
+    /**
+     * Degrees north, WGS 84, for the label on the map.
+     */
     latitude: number;
+    /**
+     * Degrees east, WGS 84, for the label on the map.
+     */
     longitude: number;
     /**
-     * Which measure it is and how it was converted to EUR.
+     * Which measure the price is and how it was converted to EUR. Omitted for
+     * an ordinary price that was set in EUR.
      */
     note?: string;
     price: Interval | null;
     /**
-     * Set where the price is not the day-ahead price from ENTSO-E.
+     * Provider of `price`. Omitted when it is the day-ahead price from
+     * ENTSO-E.
      */
     source?: string;
+    /**
+     * What there is to show of the price. It can be `ok` while `price` is
+     * null. `none` when no source that is read has one for the zone; some take
+     * a key. For a time more than five days back it tells whether there are
+     * stored prices around it.
+     */
     status: Status;
 };
 
@@ -137,60 +254,144 @@ export type EuropeZone = {
  * The latest exchange rate of a currency that prices are converted from.
  */
 export type ExchangeRate = {
+    /**
+     * ISO 4217 code of the currency.
+     */
     currency: string;
+    /**
+     * The day the rate was set for, where the bank is.
+     */
     date: string;
+    /**
+     * Units of the currency for one euro.
+     */
     per_euro: number;
+    /**
+     * Who is to be credited for the rate.
+     */
     source: Credit;
+    /**
+     * How the reads of the rate are doing.
+     */
     status: Status;
 };
 
+/**
+ * A measured physical flow over a border.
+ */
 export type FlowReading = {
+    /**
+     * The beginning of the interval that was measured.
+     */
     at: string;
+    /**
+     * Average power in MW. Positive goes from `a` to `b`, negative from `b` to
+     * `a`, and zero is no flow.
+     */
     mw: number;
     /**
-     * Set for a grid operator's own reading; the others are from ENTSO-E.
+     * Provider, set for a grid operator's own reading. Omitted when it is from
+     * ENTSO-E.
      */
     source?: string;
 };
 
 /**
- * Positive is `a` → `b`.
+ * Physical flow over one border in time. Positive is `a` → `b`.
  */
 export type FlowSeries = {
+    /**
+     * The zone that positive flow leaves.
+     */
     a: string;
+    /**
+     * The zone that positive flow enters.
+     */
     b: string;
+    /**
+     * Average power in MW, oldest first, for the 30 hours up to the shown
+     * time, or 60 in zones that report late. Empty when there are none.
+     */
     points: Array<Interval>;
 };
 
+/**
+ * Grid frequency of the synchronous areas.
+ */
 export type Frequency = {
+    /**
+     * Always the same four areas, also those without samples.
+     */
     areas: Array<FrequencyArea>;
+    /**
+     * When the answer was put together.
+     */
     generated_at: string;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-frequency';
     /**
      * When to ask again, in milliseconds from now.
      */
     next_change_ms: number;
+    /**
+     * Who is to be credited for the values in the answer, each once.
+     */
     sources: Array<Credit>;
 };
 
+/**
+ * Grid frequency of one synchronous area.
+ */
 export type FrequencyArea = {
     /**
-     * Synchronous area code.
+     * Synchronous area: `NSA` the Nordic one, `CESA` Continental Europe,
+     * `GBSA` Great Britain, `ISA` the island of Ireland.
      */
     id: string;
     latest: FrequencySample | null;
+    /**
+     * At most one sample per 10 seconds from the last 45 minutes, oldest
+     * first.
+     */
     samples: Array<FrequencySample>;
+    /**
+     * What there is to show. `unavailable` when no sample is recent enough.
+     */
     status: Status;
 };
 
+/**
+ * Grid frequency at a moment.
+ */
 export type FrequencySample = {
+    /**
+     * When it was measured.
+     */
     at: string;
+    /**
+     * Frequency in Hz; 50 is nominal.
+     */
     hz: number;
 };
 
+/**
+ * A value and the time it applies to, `[start, end)`.
+ */
 export type Interval = {
+    /**
+     * The first moment after `start` that it does not apply to.
+     */
     end: string;
+    /**
+     * The first moment that the value applies to.
+     */
     start: string;
+    /**
+     * In the unit that the field holding the interval states. Zero is a real
+     * value; an interval that lacks a value is left out.
+     */
     value: number;
 };
 
@@ -199,25 +400,50 @@ export type Interval = {
  * between them.
  */
 export type LiveLink = {
+    /**
+     * The zone at one end.
+     */
     a: string;
+    /**
+     * The zone at the other end.
+     */
     b: string;
     capacity_now: Maximum | null;
+    /**
+     * The connection's name.
+     */
     name: string;
 };
 
 /**
- * A value in a series.
+ * A value in a series, in the unit of the series.
  */
 export type LivePoint = Interval & {
     /**
-     * Set where it is not from the source of the series.
+     * Provider of this value, set only where it is not from the source of the
+     * series.
      */
     source?: string;
 };
 
+/**
+ * A price or consumption series of a Swedish zone.
+ */
 export type LiveSeries = {
+    /**
+     * From the beginning of yesterday, oldest first. Empty when there are
+     * none.
+     */
     points: Array<LivePoint>;
+    /**
+     * Provider of the values, unless a value names its own. Null when there
+     * are none.
+     */
     source: string | null;
+    /**
+     * What there is to show. For a price it is `unavailable` when none applies
+     * now, even if `points` has others.
+     */
     status: Status;
 };
 
@@ -225,81 +451,169 @@ export type LiveSeries = {
  * Sweden in more detail than the map has.
  */
 export type LiveSnapshot = {
+    /**
+     * How the reads of capacity from JAO are doing.
+     */
     capacity_status: Status;
+    /**
+     * How the reads from Energinet are doing.
+     */
     energinet_status: Status;
     fingrid_status: Status | null;
+    /**
+     * How the reads of flows from Svenska kraftnät are doing.
+     */
     flow_status: Status;
+    /**
+     * When the answer was put together.
+     */
     generated_at: string;
+    /**
+     * Connections inside a border that have a capacity of their own.
+     */
     links: Array<LiveLink>;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live';
+    /**
+     * How the reads of `monthly_use` are doing.
+     */
     monthly_status: Status;
     monthly_use: MonthlyUse | null;
     /**
-     * When to ask again, in milliseconds from now.
+     * When to ask again, in milliseconds from now. A change can come sooner;
+     * `/api/v1/live/changes` tells of it.
      */
     next_change_ms: number;
     /**
-     * Something has not been read for the first time yet.
+     * Something has not been read for the first time yet, so an empty part may
+     * still be filled in.
      */
     refreshing: boolean;
     /**
-     * Settled daily consumption per zone, in SE1–SE4 order.
+     * Settled daily consumption per zone, from eSett, in SE1–SE4 order.
      */
     settlement: Array<Settlement>;
+    /**
+     * Who is to be credited for the values in the answer, each once.
+     */
     sources: Array<Credit>;
+    /**
+     * SE1–SE4, in that order.
+     */
     zones: Array<LiveZone>;
 };
 
+/**
+ * Price and consumption of a Swedish zone.
+ */
 export type LiveZone = {
+    /**
+     * `SE1`, `SE2`, `SE3` or `SE4`: the market's name, not the map's `SE_1`
+     * and `SE_2`.
+     */
     id: string;
+    /**
+     * Consumption as average power in MW, whole hours only. It trails by an
+     * hour or more.
+     */
     load: LiveSeries;
+    /**
+     * Day-ahead price in EUR/MWh, without tax and fees. Includes tomorrow once
+     * it is published.
+     */
     price: LiveSeries;
 };
 
 /**
- * Maximum exchange. Not simultaneously achievable across borders and not
- * additive.
+ * Maximum exchange in MW per direction. The values of several borders cannot
+ * all be reached at once and must not be added together.
  */
 export type Maximum = {
+    /**
+     * MW from `a` to `b`. Null is not known, zero is closed.
+     */
     a_to_b: number | null;
     /**
      * The time the values apply to.
      */
     at: string;
+    /**
+     * MW from `b` to `a`, also a positive number. Null is not known, zero is
+     * closed.
+     */
     b_to_a: number | null;
 };
 
+/**
+ * A zone's or a country's production per month and type.
+ */
 export type Mix = {
     /**
-     * Eurostat country code.
+     * Eurostat's code for the zone's country, also when `level` is `zone`.
+     * Greece is `EL` and the United Kingdom `UK`.
      */
     country: string;
+    /**
+     * When the source last answered. Null when it never has.
+     */
     fetched_at: string | null;
+    /**
+     * When the answer was put together.
+     */
     generated_at: string;
+    /**
+     * What `months` is about: the one asked for, or the most detailed there
+     * is.
+     */
     level: MixLevel;
     /**
      * What can be asked for with this zone.
      */
     levels: Array<MixLevel>;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-mix';
     /**
-     * Whole months only, oldest first.
+     * Whole months only, oldest first. Empty when none has been read.
      */
     months: Array<MixMonth>;
     source: MixSource | null;
+    /**
+     * How the reads are doing.
+     */
     status: Status;
+    /**
+     * The zone as named in the request.
+     */
     zone: string;
 };
 
+/**
+ * What the statistics are about.
+ *
+ * - `zone`: the bidding zone itself.
+ * - `country`: the country it belongs to. For `DE_LU` that is Germany without
+ * Luxembourg, and for `IE_SEM` Ireland without Northern Ireland.
+ */
 export type MixLevel = 'zone' | 'country';
 
+/**
+ * Production of one calendar month.
+ */
 export type MixMonth = {
     /**
      * The source marks at least one value as estimated or provisional.
      */
     estimated: boolean;
     /**
-     * Per type. A type the source does not report is left out, never zero.
+     * Net production in GWh per type, such as `hydro` or `wind`. A type that
+     * is not reported, or that is zero throughout, is left out. `thermal` is
+     * what was burned that no fuel accounts for, or all of it where fuels are
+     * not told apart, and `unspecified` the part of the total that no type
+     * accounts for.
      */
     gwh: {
         [key: string]: number;
@@ -310,7 +624,13 @@ export type MixMonth = {
     month: string;
 };
 
+/**
+ * Where the months are from.
+ */
 export type MixSource = Credit & {
+    /**
+     * `esett` for a zone, `eurostat` for a country.
+     */
     provider: string;
 };
 
@@ -319,7 +639,8 @@ export type MixSource = Credit & {
  */
 export type MonthlyUse = {
     /**
-     * GWh per zone SE1–SE4, aligned with `months`; `None` is unpublished.
+     * GWh for SE1, SE2, SE3 and SE4 in that order, each with one value per
+     * month in `months`. Null is not published.
      */
     gwh: [
         Array<number | null>,
@@ -328,13 +649,13 @@ export type MonthlyUse = {
         Array<number | null>
     ];
     /**
-     * `YYYYMmm`, oldest first.
+     * Months as `YYYYMmm`, such as `2025M11`, oldest first.
      */
     months: Array<string>;
 };
 
 /**
- * Series ID, start epoch seconds, end epoch seconds, value, estimated (integer), stored epoch seconds. Last three null for gaps.
+ * A stored value, as six items: the series' `id`, start and end in Unix seconds, the value in the unit of the series, 1 if it is estimated and otherwise 0, and when it was stored in Unix seconds. The last three are null for a time without a value; zero is a value.
  */
 export type Observation = [
     number,
@@ -345,55 +666,104 @@ export type Observation = [
     number | null
 ];
 
+/**
+ * From when a series is from a second source or lacks someone.
+ */
 export type PartialFrom = {
     /**
-     * The first of those values.
+     * The first of the values it is about. All that follow are the same.
      */
     from: string;
     /**
-     * Who they leave out. Empty when they are all there is.
+     * Whose production or consumption the values leave out. Empty when nobody
+     * is known to be missing.
      */
     missing: Array<string>;
 };
 
+/**
+ * Production and consumption of a zone.
+ */
 export type Production = {
     /**
      * `load`, and what storage took in per type, which `load` leaves out.
+     * Positive numbers.
      */
     consumption: Array<TypeSeries>;
+    /**
+     * How the reads of consumption are doing.
+     */
     consumption_status: Status;
+    /**
+     * When the answer was put together.
+     */
     generated_at: string;
     /**
-     * Actual generation per type; types may end at different times.
+     * Actual production per type. Types can end at different times. A type
+     * that the zone does not report is left out.
      */
     generation: Array<TypeSeries>;
+    /**
+     * When the source last answered. Null when it never has.
+     */
     generation_fetched_at: string | null;
+    /**
+     * Where the production is from, for people.
+     */
     generation_name: string;
     /**
-     * What to know of the figures.
+     * What to know of the figures, for people. Null when there is nothing.
      */
     generation_note: string | null;
+    /**
+     * How the reads of production are doing.
+     */
     generation_status: Status;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-production';
     /**
      * When to ask again, in milliseconds from now.
      */
     next_change_ms: number;
     /**
-     * Settled net production per type and complete day; trails by days.
+     * Settled net production per type and complete day, at most 10 days back.
+     * It trails by days. Empty where there is no settlement.
      */
     settled: Array<ProductionDay>;
+    /**
+     * How the reads of settled production are doing. In a zone without
+     * settlement it can be `ok` or `unavailable`, and `settled` is empty.
+     */
     settled_status: Status;
+    /**
+     * Who is to be credited for the values in the answer. The same can occur
+     * more than once.
+     */
     sources: Array<Credit>;
+    /**
+     * The zone as named in the request.
+     */
     zone: string;
 };
 
 /**
- * Energy of one complete market day.
+ * Net production of one type over one complete day.
  */
 export type ProductionDay = {
+    /**
+     * The market day, in Swedish time.
+     */
     date: string;
+    /**
+     * Net production over the day in GWh.
+     */
     gwh: number;
+    /**
+     * Type of production, such as `hydro` or `wind`, in the source's own
+     * division.
+     */
     type: string;
 };
 
@@ -401,117 +771,295 @@ export type ProductionDay = {
  * How far the collection has come, counted in reads.
  */
 export type Progress = {
+    /**
+     * Those of `read` whose latest attempt failed.
+     */
     failed: number;
+    /**
+     * A key to the Rebase Grid API is set. Without one the first collection is
+     * much slower.
+     */
     keyed: boolean;
+    /**
+     * Reads that have been tried, whether or not they succeeded. One that is
+     * tried again for a missing flow does not count meanwhile.
+     */
     read: number;
+    /**
+     * All reads that the collection consists of. While `read` is lower, values
+     * can still be on their way.
+     */
     total: number;
 };
 
+/**
+ * Settled consumption of one complete day.
+ */
 export type SettledDay = {
+    /**
+     * The market day, in Swedish time.
+     */
     date: string;
+    /**
+     * Consumption over the day in GWh, a positive number.
+     */
     gwh: number;
 };
 
+/**
+ * Settled daily consumption of a Swedish zone.
+ */
 export type Settlement = {
+    /**
+     * The latest 90 days, oldest first. A day that is not completely settled
+     * is left out.
+     */
     days: Array<SettledDay>;
+    /**
+     * `SE1`, `SE2`, `SE3` or `SE4`.
+     */
     id: string;
+    /**
+     * How the reads of the settlement are doing.
+     */
     status: Status;
 };
 
 /**
- * What there is to show of something.
+ * What there is to show of something. Values can be missing for a time also
+ * when it is `ok`.
+ *
+ * - `ok`: the last read succeeded.
+ * - `stale`: the last read failed, wholly or in part, so some of what is shown
+ * can be from an earlier one.
+ * - `pending`: not read yet, or being read again for a missing value, so it is
+ * worth waiting for.
+ * - `unavailable`: no values, as the reads have failed or gave none, or none
+ * that applies now.
+ * - `none`: no source that is read has it.
  */
 export type Status = 'ok' | 'stale' | 'pending' | 'unavailable' | 'none';
 
+/**
+ * Some of the stored values in a window of time.
+ */
 export type StoredPage = {
     next: Cursor | null;
+    /**
+     * At most 100, or 50,000 with `export`. A span without a value is a row
+     * too.
+     */
     rows: Array<Observation>;
 };
 
+/**
+ * A window, and how to filter and order what is in it.
+ */
 export type StoredRequest = StoredWindow & {
     after?: Cursor | null;
+    /**
+     * Largest or latest first.
+     */
     desc: boolean;
+    /**
+     * Up to 50,000 rows in one page instead of 100.
+     */
     export?: boolean;
+    /**
+     * Only values of at most this, in the unit of the series. Leaves out
+     * missing ones. Null or omitted is no limit.
+     */
     max?: number | null;
+    /**
+     * Only values of at least this, in the unit of the series. Leaves out
+     * missing ones. Null or omitted is no limit.
+     */
     min?: number | null;
+    /**
+     * Only rows with this text in the area, source, variant or value, in any
+     * case. At most 512 bytes. Null or omitted gives all.
+     */
     search?: string | null;
+    /**
+     * What to order the rows by. Rows that have no such value come last.
+     */
     sort: StoredSort;
+    /**
+     * Only rows that are `Recorded`, `Estimated` or `Missing`. Null or omitted
+     * gives all.
+     */
     status?: string | null;
 };
 
+/**
+ * A stored series: a measure in an area, from one source and in one unit.
+ */
 export type StoredSeries = {
+    /**
+     * The area. For a border the zone that positive flow leaves.
+     */
     area: string;
+    /**
+     * `zone`, `border`, `country` or `currency`.
+     */
     area_kind: string;
+    /**
+     * Names the series in the other requests. It can differ in another
+     * database.
+     */
     id: number;
+    /**
+     * What is measured, such as `physical_flow`, `load`, `generation` or
+     * `day_ahead_price`.
+     */
     measure: string;
+    /**
+     * Provider that the values are from.
+     */
     source: string;
     /**
-     * Empty unless it is between two areas.
+     * For a border the zone that positive flow enters, otherwise an empty
+     * text.
      */
     to_area: string;
+    /**
+     * Unit of the values, such as `MW`, `GWh`, `EUR/MWh` or `EUR/GBP`.
+     */
     unit: string;
+    /**
+     * Type of production or measure of capacity, otherwise an empty text.
+     */
     variant: string;
 };
 
+/**
+ * What the rows are ordered by. Ties are in series and time order.
+ *
+ * - `start`: when the value begins to apply.
+ * - `area`: the area, or both zones of a border.
+ * - `source`: the provider.
+ * - `variant`: type of production or measure of capacity.
+ * - `value`: the value.
+ * - `status`: `Estimated`, `Missing` or `Recorded`.
+ * - `written`: when the value was stored.
+ */
 export type StoredSort = 'start' | 'area' | 'source' | 'variant' | 'value' | 'status' | 'written';
 
 /**
  * What is stored of the chosen series in a window of time.
  */
 export type StoredSummary = {
+    /**
+     * Stored values that touch the window.
+     */
     count: number;
     /**
-     * Seconds with a value, summed over the series.
+     * Seconds with a value inside the window, summed over the series.
      */
     covered: number;
     /**
-     * Empty where there are too many to draw.
+     * The values, by series and then time. Empty when more than 8 series were
+     * asked for or `count` is over 5,000, as there are too many to draw.
      */
     points: Array<Observation>;
 };
 
+/**
+ * Which series, and what time. A value that only partly falls in the window
+ * counts.
+ */
 export type StoredWindow = {
+    /**
+     * The beginning of the window, in Unix seconds.
+     */
     from: number;
+    /**
+     * 1 to 4096 series, by the `id` in `GET /api/v1/live/data`. One that does
+     * not exist is ignored.
+     */
     ids: Array<number>;
+    /**
+     * The end of the window, in Unix seconds, not included. At most 24 hours
+     * after `from`.
+     */
     to: number;
 };
 
+/**
+ * A zone's daily prices and consumption for a year and a month.
+ */
 export type Trend = {
+    /**
+     * Consumption as average power in MW.
+     */
     load: TrendSeries;
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-trend';
+    /**
+     * Day-ahead price in EUR/MWh.
+     */
     price: TrendSeries;
+    /**
+     * The zone as named in the request.
+     */
     zone: string;
 };
 
+/**
+ * One day of prices or consumption, in the unit of the series.
+ */
 export type TrendDay = {
+    /**
+     * The day, in Swedish time.
+     */
     date: string;
+    /**
+     * The highest value.
+     */
     max: number;
     /**
-     * Of the values there are, weighted by their length.
+     * Mean of the values there are, weighted by their length.
      */
     mean: number;
+    /**
+     * The lowest value.
+     */
     min: number;
     /**
-     * Who the day's figures leave out.
+     * Whose consumption the day's figures leave out. Omitted when nobody is
+     * known to be missing.
      */
     missing?: string;
     /**
-     * Some of the day has no value.
+     * Some of the day has no value, such as today's consumption.
      */
     partial: boolean;
 };
 
+/**
+ * Daily figures, and where they are from.
+ */
 export type TrendSeries = {
     /**
-     * Oldest first; a day without any value is left out.
+     * Today and at most 400 days before it, oldest first; a day without any
+     * value is left out.
      */
     days: Array<TrendDay>;
     /**
-     * What to know of the figures.
+     * What to know of the figures, for people. Null when there is nothing.
      */
     note: string | null;
     rate_source: Credit | null;
+    /**
+     * Who is to be credited for the days. Empty when there are none.
+     */
     sources: Array<Credit>;
+    /**
+     * How the reads are doing. `unavailable` also when no source has the
+     * measure for the zone.
+     */
     status: Status;
 };
 
@@ -520,17 +1068,29 @@ export type TrendSeries = {
  */
 export type TypeSeries = {
     /**
-     * Set where some of them are from a second source or lack someone.
+     * Set where some of the values are from a second source or lack someone.
+     * Omitted when all are the zone's own and complete.
      */
     partial?: PartialFrom;
     /**
-     * Average power in MW.
+     * Average power in MW, oldest first. An interval that is not reported is
+     * left out, never zero.
      */
     points: Array<Interval>;
+    /**
+     * Type of production, such as `nuclear` or `wind_onshore`. For consumption
+     * `load`, or the storage that took power in.
+     */
     type: string;
 };
 
+/**
+ * What is usual for a zone's production.
+ */
 export type Usual = {
+    /**
+     * Names the kind of answer. Always the same.
+     */
     mode: 'private-live-usual';
     /**
      * When to ask again, in milliseconds from now.
@@ -541,23 +1101,50 @@ export type Usual = {
      */
     reading: boolean;
     source: Credit | null;
+    /**
+     * Types with something to tell. Empty where nothing is known, and always
+     * in `GB`, `DK_1`, `DK2` and `TR`, whose types are divided in another way.
+     */
     types: Array<UsualType>;
+    /**
+     * The zone as named in the request.
+     */
     zone: string;
 };
 
 /**
- * MW. Nine days in ten were between `low` and `high`.
+ * What is usual for one hour: average power in MW, from the same hour in the
+ * weeks around the same date in up to three earlier years, at least two. Nine
+ * days in ten were between `low` and `high`.
  */
 export type UsualHour = UsualRange & {
+    /**
+     * The beginning of the hour that it is about.
+     */
     start: string;
 };
 
+/**
+ * What a type usually produces at this time of day and year.
+ */
 export type UsualRange = {
+    /**
+     * MW. One day in twenty was higher.
+     */
     high: number;
+    /**
+     * MW. One day in twenty was lower.
+     */
     low: number;
+    /**
+     * MW. The median: half of the days were lower.
+     */
     normal: number;
 };
 
+/**
+ * What is usual for one type of production.
+ */
 export type UsualType = {
     /**
      * Those that `/api/v1/live/production` can have values for. Empty if there
@@ -566,16 +1153,35 @@ export type UsualType = {
     hours: Array<UsualHour>;
     /**
      * The end of the last value, for a type that the source has stopped
-     * reporting.
+     * reporting. Null when it still reports, or when that cannot be told.
      */
     silent_since: string | null;
+    /**
+     * Type of production, as in `/api/v1/live/production`.
+     */
     type: string;
 };
 
+/**
+ * A bidding zone, and where its label stands on the map.
+ */
 export type ZoneAnchor = {
+    /**
+     * The zone's name in the API, such as `SE3`, `SE_1` or `DE_LU`.
+     */
     id: string;
+    /**
+     * The zone's name for people, in English.
+     */
     label: string;
+    /**
+     * Degrees north of the equator, WGS 84.
+     */
     latitude: number;
+    /**
+     * Degrees east of Greenwich, WGS 84. Where the label stands on the map,
+     * not a measured point.
+     */
     longitude: number;
 };
 
@@ -650,6 +1256,9 @@ export type GetStoredSeriesResponses = {
 export type GetStoredSeriesResponse = GetStoredSeriesResponses[keyof GetStoredSeriesResponses];
 
 export type GetStoredPageData = {
+    /**
+     * Which values, and in what order.
+     */
     body: StoredRequest;
     path?: never;
     query?: never;
@@ -695,6 +1304,9 @@ export type GetStoredPageResponses = {
 export type GetStoredPageResponse = GetStoredPageResponses[keyof GetStoredPageResponses];
 
 export type GetStoredSummaryData = {
+    /**
+     * Which series, and what time.
+     */
     body: StoredWindow;
     path?: never;
     query?: never;
@@ -743,7 +1355,15 @@ export type GetEuropeData = {
     body?: never;
     path?: never;
     query?: {
+        /**
+         * Adds the series of this zone, named as in `/api/v1/zones`. Without it,
+         * or with a name that is not on the map, they are empty.
+         */
         zone?: string;
+        /**
+         * Shows an earlier time instead of the present, in RFC 3339. A time to
+         * come counts as now.
+         */
         at?: string;
     };
     url: '/api/v1/live/europe';
@@ -808,7 +1428,14 @@ export type GetMixData = {
     body?: never;
     path?: never;
     query: {
+        /**
+         * Zone name as in `/api/v1/zones`.
+         */
         zone: string;
+        /**
+         * Zone or whole country. Without it the zone if it has statistics of its
+         * own, otherwise the country.
+         */
         level?: MixLevel;
     };
     url: '/api/v1/live/mix';
@@ -852,7 +1479,14 @@ export type GetProductionData = {
     body?: never;
     path?: never;
     query: {
+        /**
+         * Zone name as in `/api/v1/zones`.
+         */
         zone: string;
+        /**
+         * Gives what is stored of the last seven days, for the time slider,
+         * instead of the last 30 hours, or 60 in zones that report late.
+         */
         timeline?: boolean;
     };
     url: '/api/v1/live/production';
@@ -921,6 +1555,9 @@ export type GetTrendData = {
     body?: never;
     path?: never;
     query: {
+        /**
+         * Zone name as in `/api/v1/zones`.
+         */
         zone: string;
     };
     url: '/api/v1/live/trend';
@@ -964,6 +1601,9 @@ export type GetUsualData = {
     body?: never;
     path?: never;
     query: {
+        /**
+         * Zone name as in `/api/v1/zones`.
+         */
         zone: string;
     };
     url: '/api/v1/live/usual';

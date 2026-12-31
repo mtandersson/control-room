@@ -14,6 +14,7 @@ macro_rules! mode_schema {
             ObjectBuilder::new()
                 .schema_type(Type::String)
                 .enum_values(Some([$value]))
+                .description(Some("Names the kind of answer. Always the same."))
                 .into()
         }
     };
@@ -31,6 +32,7 @@ pub(super) fn cursor_key() -> RefOr<Schema> {
         .item(ObjectBuilder::new().schema_type(Type::Number))
         .item(ObjectBuilder::new().schema_type(Type::String))
         .item(ObjectBuilder::new().schema_type(Type::Null))
+        .description(Some("What the last row was ordered by: a text, or a number for a value or a time. Null when it had no such value."))
         .into()
 }
 
@@ -76,6 +78,51 @@ fn generated_openapi() -> String {
         "{}\n",
         serde_json::to_string_pretty(&specification()).unwrap()
     )
+}
+
+/// Adds to `missing` the fields below the schema that nothing is said of.
+fn undescribed(at: &str, schema: &serde_json::Value, missing: &mut Vec<String>) {
+    for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+        let at = format!("{at}.{name}");
+        // Of a nullable type, the description is with the type.
+        let mut said =
+            std::iter::once(field).chain(field["oneOf"].as_array().into_iter().flatten());
+        if !said.any(|s| s["description"].is_string()) {
+            missing.push(at.clone());
+        }
+        undescribed(&at, field, missing);
+    }
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        undescribed(at, part, missing);
+    }
+}
+
+#[test]
+fn everything_is_described() {
+    let spec = serde_json::to_value(specification()).unwrap();
+    let mut missing = Vec::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let at = format!("{method} {path}");
+            for text in ["summary", "description"] {
+                if !operation[text].is_string() {
+                    missing.push(format!("{at}: {text}"));
+                }
+            }
+            for parameter in operation["parameters"].as_array().into_iter().flatten() {
+                if !parameter["description"].is_string() {
+                    missing.push(format!("{at}: {}", parameter["name"]));
+                }
+            }
+        }
+    }
+    for (name, schema) in spec["components"]["schemas"].as_object().unwrap() {
+        if !schema["description"].is_string() {
+            missing.push(name.clone());
+        }
+        undescribed(name, schema, &mut missing);
+    }
+    assert!(missing.is_empty(), "add doc comments for {missing:#?}");
 }
 
 #[test]

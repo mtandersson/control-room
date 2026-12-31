@@ -119,9 +119,16 @@ pub(super) fn in_sweden(spec: &Spec) -> bool {
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Progress {
+    /// A key to the Rebase Grid API is set. Without one the first collection is
+    /// much slower.
     pub keyed: bool,
+    /// Reads that have been tried, whether or not they succeeded. One that is
+    /// tried again for a missing flow does not count meanwhile.
     pub read: usize,
+    /// Those of `read` whose latest attempt failed.
     pub failed: usize,
+    /// All reads that the collection consists of. While `read` is lower, values
+    /// can still be on their way.
     pub total: usize,
 }
 

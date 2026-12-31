@@ -1,13 +1,19 @@
 //! The zones on the map: their names and where their labels stand.
 use serde::Serialize;
 
+/// A bidding zone, and where its label stands on the map.
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = ZoneAnchor))]
 pub(crate) struct Zone {
+    /// The zone's name in the API, such as `SE3`, `SE_1` or `DE_LU`.
     pub id: &'static str,
+    /// The zone's name for people, in English.
     pub label: &'static str,
+    /// Degrees east of Greenwich, WGS 84. Where the label stands on the map,
+    /// not a measured point.
     pub longitude: f64,
+    /// Degrees north of the equator, WGS 84.
     pub latitude: f64,
 }
 

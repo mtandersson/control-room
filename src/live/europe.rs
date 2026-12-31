@@ -241,85 +241,134 @@ fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Vec<RateVi
     specs.filter_map(view).collect()
 }
 
+/// A zone on the map and its price.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = EuropeZone))]
 struct ZoneView {
+    /// Zone name as in `/api/v1/zones`.
     id: &'static str,
+    /// The zone's name for people, in English.
     label: &'static str,
+    /// Degrees east, WGS 84, for the label on the map.
     longitude: f64,
+    /// Degrees north, WGS 84, for the label on the map.
     latitude: f64,
+    /// What there is to show of the price. It can be `ok` while `price` is
+    /// null. `none` when no source that is read has one for the zone; some take
+    /// a key. For a time more than five days back it tells whether there are
+    /// stored prices around it.
     status: Status,
-    /// The delivery interval that is running now.
+    /// Price in EUR/MWh in the delivery interval that applies at the shown
+    /// time. Null when not known; a negative price and zero are real.
     #[cfg_attr(test, schema(required = true))]
     price: Option<Interval>,
-    /// Set where the price is not the day-ahead price from ENTSO-E.
+    /// Provider of `price`. Omitted when it is the day-ahead price from
+    /// ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     source: Option<&'static str>,
-    /// Which measure it is and how it was converted to EUR.
+    /// Which measure the price is and how it was converted to EUR. Omitted for
+    /// an ordinary price that was set in EUR.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     note: Option<String>,
 }
+/// A measured physical flow over a border.
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = FlowReading))]
 struct Reading {
+    /// The beginning of the interval that was measured.
     at: DateTime<Utc>,
+    /// Average power in MW. Positive goes from `a` to `b`, negative from `b` to
+    /// `a`, and zero is no flow.
     mw: f64,
-    /// Set for a grid operator's own reading; the others are from ENTSO-E.
+    /// Provider, set for a grid operator's own reading. Omitted when it is from
+    /// ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     source: Option<&'static str>,
 }
+/// Flow and transfer capacity between two zones. `a` and `b` give the direction
+/// and nothing else.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = EuropeBorder))]
 struct BorderView {
-    /// Receiving minus sending price in EUR/MWh at the flow timestamp.
+    /// Price where the power goes minus price where it comes from, in EUR/MWh,
+    /// at the time of the flow. Negative when it goes towards the lower price.
+    /// Null when a price is not known or nothing flows.
     #[cfg_attr(test, schema(required = true))]
     price_spread: Option<f64>,
+    /// The zone that positive flow leaves.
     a: &'static str,
+    /// The zone that positive flow enters.
     b: &'static str,
+    /// The latest physical flow, or the one at the asked time. Null when there
+    /// is none that is recent enough.
     #[cfg_attr(test, schema(required = true))]
     flow: Option<Reading>,
+    /// How the reads of the flow are doing. It can be `ok` while `flow` is
+    /// null. For a time more than five days back it tells whether there are
+    /// stored values around it.
     flow_status: Status,
+    /// Which measure the capacities are. Null when there is none that can be
+    /// read; some take an ENTSO-E key.
     #[cfg_attr(test, schema(required = true))]
     capacity_kind: Option<Kind>,
+    /// What applies now or, as some sources are late, did at most 12 hours ago;
+    /// see its `at`. For an earlier time only what applied then. Null when not
+    /// known.
     #[cfg_attr(test, schema(required = true))]
     capacity_now: Option<Maximum>,
+    /// What applied at the time of `flow`, to compare the two. Null without a
+    /// flow or a measure of capacity.
     #[cfg_attr(test, schema(required = true))]
     capacity_at_flow: Option<Maximum>,
 }
+/// Everything on the map at one time, and more about one zone if asked for.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = EuropeSnapshot))]
 pub(super) struct Snapshot {
     #[cfg_attr(test, schema(schema_with = super::api::private_live_europe))]
     mode: &'static str,
+    /// When the answer was put together.
     generated_at: DateTime<Utc>,
-    /// When to ask again, in milliseconds from now.
+    /// When to ask again, in milliseconds from now. A change can come sooner;
+    /// `/api/v1/live/changes` tells of it.
     next_change_ms: i64,
-    /// The earlier time that was asked for.
+    /// The time that was asked for, or now if that was still to come. Null when
+    /// none was asked for.
     #[cfg_attr(test, schema(required = true))]
     at: Option<DateTime<Utc>>,
+    /// How far the collection behind the map has come.
     progress: Progress,
+    /// Every zone on the map, also those without a price.
     zones: Vec<ZoneView>,
+    /// Every border on the map, also those without a flow.
     borders: Vec<BorderView>,
-    /// Day-ahead prices of the zone named in the request.
+    /// The zone named in the request, which `series`, `series_source` and
+    /// `flow_series` are for. Null when none was named.
     #[cfg_attr(test, schema(required = true))]
     series_zone: Option<String>,
-    /// Set where the series is not the day-ahead price from ENTSO-E. It can
-    /// differ from the zone's `source`, which is that of the shown price.
-    /// Values that only fill in name their own source.
+    /// Provider of `series`. Omitted when it is the day-ahead price from
+    /// ENTSO-E. It can differ from the zone's `source`, which is that of the
+    /// shown price. Values that only fill in name their own source.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     series_source: Option<&'static str>,
+    /// Prices in EUR/MWh of `series_zone` within 48 hours of the shown time,
+    /// oldest first. Empty when none are known or no zone was named.
     series: Vec<Point>,
-    /// Flows on every border of that zone, also those without values.
+    /// Flows on every border of `series_zone`, also those without values. Empty
+    /// when no zone was named.
     flow_series: Vec<FlowSeries>,
+    /// Who is to be credited for the values in the answer, each once. Those of
+    /// the exchange rates are in `rates`.
     sources: Vec<Credit>,
+    /// Exchange rates in use, whether or not a shown price needs them.
     rates: Vec<RateView>,
 }
 /// The latest exchange rate of a currency that prices are converted from.
@@ -327,18 +376,27 @@ pub(super) struct Snapshot {
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = ExchangeRate))]
 struct RateView {
+    /// ISO 4217 code of the currency.
     currency: String,
+    /// Units of the currency for one euro.
     per_euro: f64,
+    /// The day the rate was set for, where the bank is.
     date: NaiveDate,
+    /// How the reads of the rate are doing.
     status: Status,
+    /// Who is to be credited for the rate.
     source: Credit,
 }
-/// Positive is `a` → `b`.
+/// Physical flow over one border in time. Positive is `a` → `b`.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct FlowSeries {
+    /// The zone that positive flow leaves.
     a: &'static str,
+    /// The zone that positive flow enters.
     b: &'static str,
+    /// Average power in MW, oldest first, for the 30 hours up to the shown
+    /// time, or 60 in zones that report late. Empty when there are none.
     points: Vec<Interval>,
 }
 
@@ -346,10 +404,20 @@ struct FlowSeries {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    /// Adds the series of this zone, named as in `/api/v1/zones`. Without it,
+    /// or with a name that is not on the map, they are empty.
     zone: Option<String>,
+    /// Shows an earlier time instead of the present, in RFC 3339. A time to
+    /// come counts as now.
     at: Option<DateTime<Utc>>,
 }
 
+/// Get the map of Europe
+///
+/// Price of every zone, and flow and transfer capacity of every border, now or
+/// at an earlier time. An earlier time shows only values that cover it: a gap
+/// stays a gap. The answer is what has already been collected, so it is quick
+/// and an empty part has a status that says why.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/europe",

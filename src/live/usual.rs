@@ -41,12 +41,16 @@ const AT_ONCE: usize = 4;
 const READING_WAIT: Duration = Duration::seconds(5);
 const WAIT: Duration = Duration::minutes(15);
 
+/// What a type usually produces at this time of day and year.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = UsualRange))]
 struct Usual {
+    /// MW. One day in twenty was lower.
     low: f64,
+    /// MW. The median: half of the days were lower.
     normal: f64,
+    /// MW. One day in twenty was higher.
     high: f64,
 }
 /// Per type, for each hour of the Swedish day.
@@ -406,29 +410,35 @@ impl Drop for Done<'_> {
     }
 }
 
-/// MW. Nine days in ten were between `low` and `high`.
+/// What is usual for one hour: average power in MW, from the same hour in the
+/// weeks around the same date in up to three earlier years, at least two. Nine
+/// days in ten were between `low` and `high`.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = UsualHour))]
 struct Hour {
+    /// The beginning of the hour that it is about.
     start: DateTime<Utc>,
     #[serde(flatten)]
     usual: Usual,
 }
+/// What is usual for one type of production.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = UsualType))]
 struct Type {
+    /// Type of production, as in `/api/v1/live/production`.
     #[serde(rename = "type")]
     kind: String,
     /// Those that `/api/v1/live/production` can have values for. Empty if there
     /// is too little to tell what is usual.
     hours: Vec<Hour>,
     /// The end of the last value, for a type that the source has stopped
-    /// reporting.
+    /// reporting. Null when it still reports, or when that cannot be told.
     #[cfg_attr(test, schema(required = true))]
     silent_since: Option<DateTime<Utc>>,
 }
+/// What is usual for a zone's production.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = Usual))]
@@ -437,10 +447,14 @@ pub(super) struct Body {
     mode: &'static str,
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
+    /// The zone as named in the request.
     zone: String,
     /// Earlier years are being read, so there may soon be more.
     reading: bool,
+    /// Types with something to tell. Empty where nothing is known, and always
+    /// in `GB`, `DK_1`, `DK2` and `TR`, whose types are divided in another way.
     types: Vec<Type>,
+    /// Who is to be credited for the values. Null when `types` is empty.
     #[cfg_attr(test, schema(required = true))]
     source: Option<Credit>,
 }
@@ -449,9 +463,15 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    /// Zone name as in `/api/v1/zones`.
     zone: String,
 }
 
+/// Get what production is usual
+///
+/// Per type and hour, for the same hours as `/api/v1/live/production` has, to
+/// compare with. Earlier years are read in the background the first time, so
+/// `reading` can be true and more come later.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/usual",

@@ -39,13 +39,18 @@ struct Archive {
     identity: (u64, u64),
 }
 
+/// Which background maps the page can offer. Without any it draws the zones
+/// only.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = BasemapAvailability))]
 struct Availability {
+    /// The server has a local map archive that can be read.
     available: bool,
+    /// Where the archive is. Null when `available` is false.
     #[cfg_attr(test, schema(required = true))]
     url: Option<&'static str>,
+    /// The owner has allowed the page to offer an online map. Omitted when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     online_available: bool,
 }
@@ -229,6 +234,10 @@ pub fn router(archive: Basemap) -> Router {
         .with_state(archive)
 }
 
+/// Tell which background maps there are
+///
+/// The map works without any. This contacts nobody: an online map is only
+/// fetched by the page, once the user has chosen it.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/basemap",

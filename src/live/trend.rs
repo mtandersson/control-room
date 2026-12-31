@@ -46,18 +46,23 @@ enum Wanted<'a> {
 }
 const PRICE_UNIT: &str = "EUR/MWh";
 
+/// One day of prices or consumption, in the unit of the series.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = TrendDay))]
 struct Day {
+    /// The day, in Swedish time.
     date: NaiveDate,
-    /// Of the values there are, weighted by their length.
+    /// Mean of the values there are, weighted by their length.
     mean: f64,
+    /// The lowest value.
     min: f64,
+    /// The highest value.
     max: f64,
-    /// Some of the day has no value.
+    /// Some of the day has no value, such as today's consumption.
     partial: bool,
-    /// Who the day's figures leave out.
+    /// Whose consumption the day's figures leave out. Omitted when nobody is
+    /// known to be missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     missing: Option<&'static str>,
@@ -411,18 +416,24 @@ impl Trend {
     }
 }
 
+/// Daily figures, and where they are from.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = TrendSeries))]
 struct SeriesView {
+    /// How the reads are doing. `unavailable` also when no source has the
+    /// measure for the zone.
     status: Status,
-    /// Oldest first; a day without any value is left out.
+    /// Today and at most 400 days before it, oldest first; a day without any
+    /// value is left out.
     days: Vec<Day>,
+    /// Who is to be credited for the days. Empty when there are none.
     sources: Vec<Credit>,
-    /// What to know of the figures.
+    /// What to know of the figures, for people. Null when there is nothing.
     #[cfg_attr(test, schema(required = true))]
     note: Option<&'static str>,
-    /// Set where the prices are converted to EUR.
+    /// Who is to be credited for the exchange rates. Null for consumption, for
+    /// prices that were set in EUR, and when there are no days.
     #[cfg_attr(test, schema(required = true))]
     rate_source: Option<Credit>,
 }
@@ -437,14 +448,18 @@ impl SeriesView {
         }
     }
 }
+/// A zone's daily prices and consumption for a year and a month.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = Trend))]
 pub(super) struct Body {
     #[cfg_attr(test, schema(schema_with = super::api::private_live_trend))]
     mode: &'static str,
+    /// The zone as named in the request.
     zone: String,
+    /// Day-ahead price in EUR/MWh.
     price: SeriesView,
+    /// Consumption as average power in MW.
     load: SeriesView,
 }
 
@@ -452,9 +467,17 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    /// Zone name as in `/api/v1/zones`.
     zone: String,
 }
 
+/// Get a year of prices and consumption per day
+///
+/// The first answer for a zone can take a minute or two, as the year is read
+/// from the sources. After that the latest days are read again on a new day and
+/// at most every six hours, or five minutes after a failure. Prices that were
+/// not set in EUR, and those only ENTSO-E itself has, are what the server has
+/// collected so far, which can be less than a year.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/trend",

@@ -17,28 +17,47 @@ use chrono_tz::Europe::Stockholm;
 use serde::Serialize;
 use std::{collections::BTreeMap, sync::Arc};
 
+/// A price or consumption series of a Swedish zone.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = LiveSeries))]
 struct SeriesView {
+    /// What there is to show. For a price it is `unavailable` when none applies
+    /// now, even if `points` has others.
     status: Status,
+    /// Provider of the values, unless a value names its own. Null when there
+    /// are none.
     #[cfg_attr(test, schema(required = true))]
     source: Option<&'static str>,
+    /// From the beginning of yesterday, oldest first. Empty when there are
+    /// none.
     points: Vec<Point>,
 }
+/// Price and consumption of a Swedish zone.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = LiveZone))]
 struct ZoneView {
+    /// `SE1`, `SE2`, `SE3` or `SE4`: the market's name, not the map's `SE_1`
+    /// and `SE_2`.
     id: &'static str,
+    /// Day-ahead price in EUR/MWh, without tax and fees. Includes tomorrow once
+    /// it is published.
     price: SeriesView,
+    /// Consumption as average power in MW, whole hours only. It trails by an
+    /// hour or more.
     load: SeriesView,
 }
+/// Settled daily consumption of a Swedish zone.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Settlement {
+    /// `SE1`, `SE2`, `SE3` or `SE4`.
     id: &'static str,
+    /// How the reads of the settlement are doing.
     status: Status,
+    /// The latest 90 days, oldest first. A day that is not completely settled
+    /// is left out.
     days: Vec<Day>,
 }
 /// A connection that is published apart from its zones, and is part of the flow
@@ -47,9 +66,14 @@ struct Settlement {
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = LiveLink))]
 struct Link {
+    /// The connection's name.
     name: &'static str,
+    /// The zone at one end.
     a: &'static str,
+    /// The zone at the other end.
     b: &'static str,
+    /// What applies now, already part of the capacity between the zones. Null
+    /// when not known.
     #[cfg_attr(test, schema(required = true))]
     capacity_now: Option<Maximum>,
 }
@@ -60,24 +84,36 @@ struct Link {
 pub(super) struct Snapshot {
     #[cfg_attr(test, schema(schema_with = super::api::private_live))]
     mode: &'static str,
+    /// When the answer was put together.
     generated_at: DateTime<Utc>,
-    /// When to ask again, in milliseconds from now.
+    /// When to ask again, in milliseconds from now. A change can come sooner;
+    /// `/api/v1/live/changes` tells of it.
     next_change_ms: i64,
-    /// Something has not been read for the first time yet.
+    /// Something has not been read for the first time yet, so an empty part may
+    /// still be filled in.
     refreshing: bool,
+    /// SE1–SE4, in that order.
     zones: Vec<ZoneView>,
+    /// How the reads of flows from Svenska kraftnät are doing.
     flow_status: Status,
-    /// Absent when no Fingrid key is configured.
+    /// How the reads from Fingrid are doing. Null when no Fingrid key is
+    /// configured.
     #[cfg_attr(test, schema(required = true))]
     fingrid_status: Option<Status>,
+    /// How the reads from Energinet are doing.
     energinet_status: Status,
+    /// How the reads of capacity from JAO are doing.
     capacity_status: Status,
+    /// Connections inside a border that have a capacity of their own.
     links: Vec<Link>,
-    /// Settled daily consumption per zone, in SE1–SE4 order.
+    /// Settled daily consumption per zone, from eSett, in SE1–SE4 order.
     settlement: Vec<Settlement>,
+    /// How the reads of `monthly_use` are doing.
     monthly_status: Status,
+    /// The latest 13 months. Null when none has been read.
     #[cfg_attr(test, schema(required = true))]
     monthly_use: Option<Monthly>,
+    /// Who is to be credited for the values in the answer, each once.
     sources: Vec<Credit>,
 }
 
@@ -213,6 +249,12 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
+/// Get Sweden in more detail
+///
+/// Price and consumption of SE1–SE4 today and yesterday, and tomorrow's prices
+/// once published, settled and monthly consumption, and how each Swedish source
+/// is doing. The answer is what has already been collected, so it is quick and
+/// an empty part has a status that says why.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/se",
