@@ -327,6 +327,19 @@ and does not try again until it is restarted.
 No terms of use for the data were found on EPİAŞ' sites, so it is for private
 use only.
 
+### Comparing zones in History
+
+The comparison panel uses the existing price and consumption trend figures.
+Add up to three more zones to the selected one (four total); only explicit
+comparison selection requests more series, two at a time. The 30/90-day or
+13-completed-month views align every zone to the same Stockholm calendar
+periods. Incomplete or scope-limited days are gaps, and a month is plotted
+only when every day is complete; its mean is weighted by actual day duration,
+including clock changes. The 400-day source limit can leave the oldest
+month unavailable. The table exposes the same values and units, and
+source credits identify each zone. Older complete readings may remain when a
+refresh fails, explicitly labelled as retained rather than fresh.
+
 ## Production and frequency
 
 With live collection enabled, the server also refreshes power datasets without
