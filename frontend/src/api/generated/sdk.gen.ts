@@ -107,9 +107,10 @@ export const getMix = <ThrowOnError extends boolean = false>(options: Options<Ge
  * Get a zone's production and consumption
  *
  * Average power per type for the last 30 hours, or 60 in zones that report
- * late, and settled production per day. Asking is what makes the server read
- * the sources, at most every 15 minutes, or five minutes after a failure, so
- * an answer can take a while.
+ * late, and settled production per day. Returns stored values immediately;
+ * due reads refresh independently, including while no page is open if
+ * background collection is enabled. A cold eligible source is pending;
+ * failed reads keep earlier values. `next_change_ms` is a bounded polling delay.
  */
 export const getProduction = <ThrowOnError extends boolean = false>(options: Options<GetProductionData, ThrowOnError>): RequestResult<GetProductionResponses, GetProductionErrors, ThrowOnError> => (options.client ?? client).get<GetProductionResponses, GetProductionErrors, ThrowOnError>({ url: '/api/v1/live/production', ...options });
 

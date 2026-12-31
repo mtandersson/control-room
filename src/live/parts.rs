@@ -12,15 +12,13 @@ use chrono::{DateTime, Duration, Utc};
 use futures_util::{StreamExt, stream};
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Mutex,
 };
 
 pub(super) const ZONE: &str = "DE_LU";
 const SOURCE: &str = "entsoe";
 const TTL: Duration = Duration::minutes(15);
 const RETRY: Duration = Duration::minutes(5);
-/// How long a page waits before it asks again while the operators are read.
-const WAIT: Duration = Duration::seconds(5);
 /// ENTSO-E often takes tens of seconds.
 const AT_ONCE: usize = 4;
 /// An operator this far behind the first is taken as not reporting, or it would
@@ -101,6 +99,19 @@ fn sum(all: Vec<(&'static str, Vec<Value>)>) -> Option<(Vec<Value>, Vec<&'static
     (!points.is_empty()).then_some((points, missing))
 }
 
+/// Types absent from the national figure, or behind its allowed lag.
+fn lacking<'a>(
+    national: &'a [(&str, DateTime<Utc>)],
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static [Operator])> + 'a {
+    TYPES.iter().filter(move |(kind, ..)| {
+        national
+            .iter()
+            .find(|n| n.0 == *kind)
+            .is_none_or(|n| now - n.1 > LATE)
+    })
+}
+
 impl Parts {
     pub(super) fn new(fetch: Fetch, store: Store, keyed: bool) -> Self {
         Self {
@@ -111,11 +122,50 @@ impl Parts {
         }
     }
 
-    /// The sums for the types that `national` does not have, or whose newest
-    /// interval there, which it gives the end of, is long past. They are read in
-    /// the background, since ENTSO-E is slow.
+    /// Collect the missing or late national types independently of HTTP reads.
+    /// A single batch is in flight, with at most AT_ONCE operator requests.
+    pub(super) async fn refresh(
+        &self,
+        national: &[(&str, DateTime<Utc>)],
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        if !self.keyed || self.store.is_read_only() || credit().is_none() {
+            return Ok(());
+        }
+        {
+            let mut reading = self.reading.lock().expect("never held across a panic");
+            if *reading {
+                return Ok(());
+            }
+            *reading = true;
+        }
+        let _done = Done(self);
+        let mut due = Vec::new();
+        for &(kind, code, operators) in lacking(national, now) {
+            for &(_, area, eic) in operators {
+                let read = self.store.fetched(&job(kind, area)).await?;
+                if crate::store::Fetched::due(read, now, TTL, RETRY) {
+                    due.push((kind, code, area, eic));
+                }
+            }
+        }
+        let reads: Vec<_> = due
+            .into_iter()
+            .map(|(kind, code, area, eic)| self.read(kind, code, area, eic, now))
+            .collect();
+        let reads: Vec<_> = stream::iter(reads).buffered(AT_ONCE).collect().await;
+        // Together, or an operator that has only not been read yet would be
+        // told to be missing. Cancellation before this point writes nothing.
+        for (kind, area, points) in reads {
+            self.keep(kind, area, points, now).await;
+        }
+        Ok(())
+    }
+
+    /// Assemble only saved operator data. Never take the network lock or read
+    /// an upstream source on the HTTP response path.
     pub(super) async fn instead_of(
-        self: &Arc<Self>,
+        &self,
         national: &[(&str, DateTime<Utc>)],
         now: DateTime<Utc>,
     ) -> Result<Sums, sqlx::Error> {
@@ -123,62 +173,32 @@ impl Parts {
             return Ok(Sums::default());
         };
         let newest = |kind: &str| national.iter().find(|n| n.0 == kind).map(|n| n.1);
-        let lacking = || {
-            let late = |kind| newest(kind).is_none_or(|end| now - end > LATE);
-            TYPES.iter().filter(move |(kind, ..)| late(kind))
-        };
-        type Due = (&'static str, &'static str, &'static str, &'static str);
-        let mut due: Vec<Due> = Vec::new();
         let mut asked = HashSet::new();
         let mut left: Option<Duration> = None;
-        for &(kind, code, operators) in lacking() {
-            for &(name, area, eic) in operators {
+        for &(kind, _, operators) in lacking(national, now) {
+            for &(name, area, _) in operators {
                 let read = self.store.fetched(&job(kind, area)).await?;
                 if read.is_some_and(|r| now - r.attempted <= ASKED) {
                     asked.insert((kind, name));
                 }
-                if !self.keyed {
-                    continue;
-                }
-                let wait = read.map_or(Duration::zero(), |r| r.left(now, TTL, RETRY));
-                left = Some(left.map_or(wait, |l| l.min(wait)));
-                if wait.is_zero() {
-                    due.push((kind, code, area, eic));
+                if self.keyed && !self.store.is_read_only() {
+                    let wait = read.map_or(Duration::zero(), |r| r.left(now, TTL, RETRY));
+                    left = Some(left.map_or(wait, |l| l.min(wait)));
                 }
             }
         }
-        // Told as it was before looking, so that what arrives meanwhile is asked
-        // for again.
-        let (begin, reading) = {
-            let mut reading = self.reading.lock().expect("never held across a panic");
-            let begin = !due.is_empty() && !*reading;
-            *reading |= begin;
-            (begin, *reading)
-        };
-        if begin {
-            let parts = self.clone();
-            tokio::spawn(async move {
-                let _done = Done(&parts);
-                let reads: Vec<_> = due
-                    .iter()
-                    .map(|&(kind, code, area, eic)| parts.read(kind, code, area, eic, now))
-                    .collect();
-                let reads: Vec<_> = stream::iter(reads).buffered(AT_ONCE).collect().await;
-                // Together, or an operator that has only not been read yet
-                // would be told to be missing.
-                for (kind, area, points) in reads {
-                    parts.keep(kind, area, points, now).await;
-                }
-            });
-        }
+        let reading = *self.reading.lock().expect("never held across a panic");
         let from = now - Duration::hours(GENERATION_HOURS);
         let mut partial = Vec::new();
-        for &(kind, _, operators) in lacking() {
+        for &(kind, _, operators) in lacking(national, now) {
             let mut all = Vec::new();
             for &(name, area, _) in operators {
                 let area = Area::Zone(area.to_owned());
                 let found = self.store.read(Measure::Generation, &area, from, now);
-                let own = found.await?.into_iter().find(|s| s.variant == kind);
+                let own = found
+                    .await?
+                    .into_iter()
+                    .find(|s| s.variant == kind && s.source == SOURCE);
                 let mut values = own.map_or(Vec::new(), |s| s.values);
                 values.retain(|v| v.start >= from);
                 all.push((name, values));
@@ -210,7 +230,11 @@ impl Parts {
         Ok(Sums {
             credit: (!partial.is_empty()).then_some(credit),
             partial,
-            left: if reading { Some(WAIT) } else { left },
+            left: if reading {
+                Some(Duration::zero())
+            } else {
+                left
+            },
         })
     }
 
@@ -270,7 +294,10 @@ impl Drop for Done<'_> {
 mod tests {
     use super::*;
     use crate::live::entsoe::tests::{MW, period, point};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     fn at(quarter: i64) -> DateTime<Utc> {
         DateTime::UNIX_EPOCH + Duration::minutes(15) * quarter as i32
@@ -338,13 +365,9 @@ mod tests {
     }
 
     async fn settled(parts: &Arc<Parts>, national: &[(&str, DateTime<Utc>)]) -> Vec<Partial> {
-        loop {
-            let found = parts.instead_of(national, Utc::now()).await.unwrap();
-            if found.left != Some(WAIT) {
-                return found.partial;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        let now = Utc::now();
+        parts.refresh(national, now).await.unwrap();
+        parts.instead_of(national, now).await.unwrap().partial
     }
     fn told(found: &[Partial]) -> Vec<(&str, f64, Vec<&str>)> {
         let told = found.iter();
@@ -374,6 +397,56 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 6);
         settled(&parts, &[("solar", now)]).await;
         assert_eq!(calls.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn operator_response_does_not_wait_on_a_refresh() {
+        use tokio::sync::Notify;
+        let store = Store::in_memory().await.unwrap();
+        let started = Arc::new(Notify::new());
+        let observer = started.clone();
+        let hanging: Fetch = Arc::new(move |_| {
+            let observer = observer.clone();
+            Box::pin(async move {
+                observer.notify_one();
+                std::future::pending().await
+            })
+        });
+        let parts = Arc::new(Parts::new(hanging, store.clone(), true));
+        let now = Utc::now();
+        let start = DateTime::from_timestamp(now.timestamp() / 3600 * 3600, 0).unwrap()
+            - Duration::hours(1);
+        parts
+            .keep(
+                "wind_offshore",
+                HERTZ.1,
+                Some(Points::from([(start, (start, 10.))])),
+                now - Duration::minutes(20),
+            )
+            .await;
+        parts
+            .keep(
+                "wind_offshore",
+                TENNET.1,
+                Some(Points::from([(start, (start, 20.))])),
+                now - Duration::minutes(20),
+            )
+            .await;
+        let service = parts.clone();
+        let worker = tokio::spawn(async move { service.refresh(&[], now).await });
+        started.notified().await;
+        let found = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            parts.instead_of(&[], now),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(told(&found.partial), [("wind_offshore", 30., vec![])]);
+        assert_eq!(found.left, Some(Duration::zero()));
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(!*parts.reading.lock().unwrap());
     }
 
     #[tokio::test]

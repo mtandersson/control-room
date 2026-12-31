@@ -1,8 +1,8 @@
 //! Low-priority collection of recent generation and load. A single worker
-//! prioritises initial map collection and yields to interactive Power requests.
+//! prioritises initial map collection and yields to selected-zone refreshes.
 use super::catalog::CATALOG;
 use super::collect::Collector;
-use super::origins::{Kind, Origin, origins};
+use super::origins::{Origin, origins};
 use super::power::Power;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
@@ -24,7 +24,7 @@ fn tasks() -> Vec<Task<'static>> {
         .flat_map(|zone| {
             origins(&zone.id)
                 .iter()
-                .filter(|origin| origin.kind != Kind::Settled)
+                .filter(|origin| super::power::unattended(&zone.id, origin.kind))
                 .map(move |origin| Task {
                     zone: &zone.id,
                     entity: &zone.entity,
@@ -113,6 +113,7 @@ async fn run_power(
 
 #[cfg(test)]
 mod tests {
+    use super::super::origins::Kind;
     use super::*;
     use std::collections::BTreeSet;
 
@@ -131,6 +132,12 @@ mod tests {
                 );
             }
         }
+        let settled: BTreeSet<_> = jobs
+            .iter()
+            .filter(|job| job.origin.kind == Kind::Settled)
+            .map(|job| job.zone)
+            .collect();
+        assert_eq!(settled, BTreeSet::from(["SE_1", "SE_2", "SE3", "SE4"]));
         assert_eq!(
             jobs.len(),
             jobs.iter()
