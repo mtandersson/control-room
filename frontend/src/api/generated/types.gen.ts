@@ -650,6 +650,79 @@ export type HistoricalFrequencySample = {
 };
 
 /**
+ * Seasonal baseline for the last completed hour of the historical frame.
+ * Only still-retained observations written by the selected cutoff can be used.
+ * A later revision replaces the prior observation in SQLite; it is excluded,
+ * never reconstructed. The actual history frame may itself show later revisions.
+ */
+export type HistoricalUsual = {
+    /**
+     * Local start and UTC offset of the selected completed hour, or null without a calendar.
+     */
+    local_start: string | null;
+    /**
+     * Bidding zone's civil time zone, or null if no verified calendar is known.
+     */
+    timezone: string | null;
+    /**
+     * One entry for each known selected-hour generation type.
+     */
+    types: Array<HistoricalUsualType>;
+    /**
+     * Why the whole baseline is unavailable, e.g. a clock-change hour.
+     */
+    unavailable: string | null;
+};
+
+/**
+ * Counts for one prior-year season. A season is used only if at least
+ * 15 comparable day-hours survive the time, scope and availability checks.
+ */
+export type HistoricalUsualSeason = {
+    /**
+     * Complete retained day-hours not flagged as estimated, written by the cutoff.
+     * A source may label its measured readings preliminary; see its credit.
+     */
+    comparable_days: number;
+    /**
+     * Unambiguous local day-hours available to compare, at most 31.
+     */
+    eligible_days: number;
+    /**
+     * Whether this season contributes to the quantiles.
+     */
+    used: boolean;
+    /**
+     * Year of the anniversary (a window may cross New Year).
+     */
+    year: number;
+};
+
+/**
+ * Same-source baseline for one production type, never a sum of other fuels.
+ */
+export type HistoricalUsualType = {
+    /**
+     * Days actually used across all included seasons (one full hour each).
+     */
+    days: number;
+    range: UsualRange | null;
+    /**
+     * Coverage of each of the three prior-year seasons, including unused ones.
+     */
+    seasons: Array<HistoricalUsualSeason>;
+    source: Credit | null;
+    /**
+     * Production type as named by the historical frame.
+     */
+    type: string;
+    /**
+     * Why the selected type has no comparable baseline; null when available.
+     */
+    unavailable: string | null;
+};
+
+/**
  * One incident physical border in a single completed hour.
  */
 export type HistoryFlow = {
@@ -1613,6 +1686,10 @@ export type ZoneHistory = {
      * Names the kind of answer. Always the same.
      */
     mode: 'private-live-zone-history';
+    /**
+     * Historically aligned seasonal usual production for the last completed hour.
+     */
+    usual: HistoricalUsual;
     /**
      * Canonical catalog ID of the selected zone.
      */

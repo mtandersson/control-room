@@ -17,6 +17,7 @@ mod explorer;
 mod frequency_history;
 mod gb;
 mod grid;
+mod historical_usual;
 mod history;
 mod mix;
 mod national;
@@ -250,6 +251,7 @@ mod tests {
             "/api/v1/live/mix?zone=SE4",
             "/api/v1/live/trend?zone=SE4",
             "/api/v1/live/usual?zone=SE4",
+            "/api/v1/live/zone-history?zone=SE4&at=2025-01-15T13%3A00%3A00Z",
             "/api/v1/live/coverage",
         ] {
             let request = axum::http::Request::get(uri)

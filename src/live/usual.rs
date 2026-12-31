@@ -45,13 +45,13 @@ const WAIT: Duration = Duration::minutes(15);
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = UsualRange))]
-struct Usual {
+pub(super) struct Usual {
     /// MW. One day in twenty was lower.
-    low: f64,
+    pub(super) low: f64,
     /// MW. The median: half of the days were lower.
-    normal: f64,
+    pub(super) normal: f64,
     /// MW. One day in twenty was higher.
-    high: f64,
+    pub(super) high: f64,
 }
 /// Per type, for each hour of the Swedish day.
 type Hours = [Option<Usual>; 24];
@@ -66,7 +66,7 @@ fn local_hour(at: DateTime<Utc>) -> usize {
 }
 
 /// The value that so large a share of the sorted ones is below.
-fn quantile(sorted: &[f64], share: f64) -> f64 {
+pub(super) fn quantile(sorted: &[f64], share: f64) -> f64 {
     let place = share * (sorted.len() - 1) as f64;
     let (below, part) = (place.floor() as usize, place.fract());
     let above = (below + 1).min(sorted.len() - 1);

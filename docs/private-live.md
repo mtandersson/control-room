@@ -65,7 +65,9 @@ The header remains Nordic; the zone drawer uses its own area. It is not a
 completed-hour average, and never substituted from another time/area. The
 continuous rolling frequency collection and live reads retain one actual sample
 per minute, independent of visitors. Older unavailable history and missing
-measurements remain gaps. The live usual baseline and statistics for other reporting periods are not substituted.
+measurements remain gaps. The historical usual production section compares the
+completed hour with stored comparable hours from previous years; the live
+baseline and statistics for other reporting periods are not substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
 flow history first. It shows the 24 hours ending at the displayed map time
@@ -669,9 +671,34 @@ total consumption and every catalog border, including known storage loads;
 it is not proof every physical generation type was observed, or that a zone
 with no reported storage series has zero charging. No difference should be
 computed from an incomplete hour, and a 24-hour comparison cannot extrapolate
-missing hours. No network request is made by this endpoint. Frequency is not
-stored, and historical usual-generation comparison needs a date-relative
-baseline; neither is substituted with today's data.
+missing hours. No network request is made by this endpoint.
+
+The `usual` object compares each selected-hour production type with the same
+source, type, whole-zone scope and **local start hour** in a 31-day window
+(±15 calendar days) around each of the three preceding yearly anniversaries.
+The zone's civil/market clock is explicit. February 29 anniversaries clamp to
+February 28 when necessary. Repeated, nonexistent and clock-jumping hours are
+excluded; each candidate represents one complete elapsed hour. The actual
+selected reading must also have complete, non-estimated known scope. Storage
+consumption, modeled NED generation and partial operator sums are not
+substituted; reported zero and negative generation retain their sign.
+Measurements from a source explicitly described as preliminary (such as
+Energinet) are allowed with that source credit, but any interval flagged as
+estimated or provisional is excluded. At least 15 comparable days in each
+of at least two seasons are needed for
+the median and 5th/95th percentiles. Sparse seasons are not used; the returned
+coverage counts show eligible, comparable and used days.
+
+This is a retained **as-of-cutoff** comparison: only delivery intervals
+ending at or before the selected cutoff with a stored write timestamp at or
+before it count. Later backfills or changed revisions are excluded; the store
+does not reconstruct overwritten earlier observation versions. The actual
+historical frame itself may contain later revisions, as described above.
+Recently populated history can therefore have no valid prior-year baseline.
+Older Grid observations may have inferred durations from before gap-safe
+parsing; the counts describe retained interval coverage, not independently
+verified source completeness. No provider reads are scheduled by the
+historical endpoint, including this comparison.
 
 ## Price and consumption history
 

@@ -628,6 +628,11 @@ try {
   const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:storedCredit,estimated:false});
   const storedFrame = (zone,at,off) => ({
     mode:'private-live-zone-history',zone,at,
+    usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15 13:00 +01:00',unavailable:null,
+      types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:30,
+        seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:14,used:false}],unavailable:null},
+        {type:'wind',range:null,source:null,days:0,seasons:[],unavailable:'No complete selected-hour production reading.'}]:
+        [{type:'solar',range:null,source:null,days:0,seasons:[],unavailable:'Selected-hour production is flagged as estimated or provisional.'}]},
     hours:Array.from({length:24},(_,i)=>{
       const complete = off!==3 || i<17;
       const start = Date.parse(at)-(24-i)*HOUR;
@@ -663,6 +668,7 @@ try {
   await open('/?zone=SE4');
   await until(`document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
   const earlier = () => evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
+  const usualBeforeHistory=requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length;
   await earlier(); await until(`document.querySelector('.history-details')?.textContent.includes('Reading stored history')`);
   for(let tries=0; tries<100&&!historyCalls.length;tries++)await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(historyCalls.length,1);
@@ -682,6 +688,9 @@ try {
   await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
   assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
+  const historicUsual='[aria-label="Historically aligned usual production"]';
+  assert.match(await text(historicUsual), /same local hour in prior years.*Unavailable.*flagged as estimated.*later imports or revisions are excluded/s);
+  assert.doesNotMatch(await text(historicUsual),/0 MW median/);
   await until("document.querySelector('.zone-panel .historical-frequency')?.textContent.includes('50.06 Hz')");
   assert.match(await text('.zone-panel .historical-frequency'),/Nordic grid.*50.06 Hz.*Measured.*Invented stored source/s);
   assert.match(await text('.topbar .historical-frequency'),/50.06 Hz.*then/s);
@@ -746,6 +755,10 @@ try {
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/51.99 Hz|49.91 Hz|50.02 Hz/);
   await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
   assert.match(await text('.history-details'), /Solar.*0 MW.*Wind.*No stored wind interval/s);
+  assert.match(await text(historicUsual), /Solar.*0 MW.*median.*-10 to 20 MW.*30 days from 2 seasons.*Invented stored source.*Wind.*Unavailable/s);
+  await click(historicUsual+' summary','Comparable days by year');
+  assert.match(await text(historicUsual+' details[open]'), /2024: 15\/31 comparable days · used.*2022: 14\/31 comparable days · not used/s);
+  assert.equal(requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length,usualBeforeHistory,'no live baseline reads while inspecting history');
   assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
   assert.match(await text(extraConnections), /With FI.*—.*No measured flow.*With SE3 · no net flow.*0 MW/s);
   assert.match(await text('.history-details'), /Incomplete flow readings.*Not accounted for.*Unavailable/s);
@@ -754,6 +767,7 @@ try {
   await earlier();
   await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
   assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('120 MW')`));
+  assert.doesNotMatch(await text(historicUsual), /30 days from 2 seasons/);
   assert.match(await text(extraConnections), /Invented stored-history error/);
   await toggleExtraByKeyboard();
   await until(`document.querySelector(${JSON.stringify(extraHistory)})?.open===false && document.querySelector(${JSON.stringify(extraConnections)})===null`);

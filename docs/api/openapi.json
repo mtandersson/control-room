@@ -907,7 +907,7 @@
       "get": {
         "tags": [],
         "summary": "Get a zone's stored historical detail frame",
-        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. No network\nrequest is made; unavailable readings remain missing, never zero.",
+        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. The selected\nhour also has a stored-only prior-year usual-production baseline with as-of\navailability and comparable-sample coverage. No network\nrequest is made; unavailable readings remain missing, never zero.",
         "operationId": "getZoneHistory",
         "parameters": [
           {
@@ -1994,6 +1994,136 @@
           "source": {
             "$ref": "#/components/schemas/Credit",
             "description": "Credit of the source of this measurement."
+          }
+        }
+      },
+      "HistoricalUsual": {
+        "type": "object",
+        "description": "Seasonal baseline for the last completed hour of the historical frame.\nOnly still-retained observations written by the selected cutoff can be used.\nA later revision replaces the prior observation in SQLite; it is excluded,\nnever reconstructed. The actual history frame may itself show later revisions.",
+        "required": [
+          "timezone",
+          "local_start",
+          "unavailable",
+          "types"
+        ],
+        "properties": {
+          "local_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local start and UTC offset of the selected completed hour, or null without a calendar."
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bidding zone's civil time zone, or null if no verified calendar is known."
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalUsualType"
+            },
+            "description": "One entry for each known selected-hour generation type."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the whole baseline is unavailable, e.g. a clock-change hour."
+          }
+        }
+      },
+      "HistoricalUsualSeason": {
+        "type": "object",
+        "description": "Counts for one prior-year season. A season is used only if at least\n15 comparable day-hours survive the time, scope and availability checks.",
+        "required": [
+          "year",
+          "eligible_days",
+          "comparable_days",
+          "used"
+        ],
+        "properties": {
+          "comparable_days": {
+            "type": "integer",
+            "description": "Complete retained day-hours not flagged as estimated, written by the cutoff.\nA source may label its measured readings preliminary; see its credit.",
+            "minimum": 0
+          },
+          "eligible_days": {
+            "type": "integer",
+            "description": "Unambiguous local day-hours available to compare, at most 31.",
+            "minimum": 0
+          },
+          "used": {
+            "type": "boolean",
+            "description": "Whether this season contributes to the quantiles."
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Year of the anniversary (a window may cross New Year)."
+          }
+        }
+      },
+      "HistoricalUsualType": {
+        "type": "object",
+        "description": "Same-source baseline for one production type, never a sum of other fuels.",
+        "required": [
+          "type",
+          "range",
+          "source",
+          "days",
+          "seasons",
+          "unavailable"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "Days actually used across all included seasons (one full hour each).",
+            "minimum": 0
+          },
+          "range": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsualRange",
+                "description": "Median and 5th/95th percentiles in MW; null without sufficient comparable history."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalUsualSeason"
+            },
+            "description": "Coverage of each of the three prior-year seasons, including unused ones."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credit",
+                "description": "Source of the comparable stored baseline, null if unavailable."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "type": "string",
+            "description": "Production type as named by the historical frame."
+          },
+          "unavailable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the selected type has no comparable baseline; null when available."
           }
         }
       },
@@ -3465,7 +3595,8 @@
           "mode",
           "zone",
           "at",
-          "hours"
+          "hours",
+          "usual"
         ],
         "properties": {
           "at": {
@@ -3488,6 +3619,10 @@
             "enum": [
               "private-live-zone-history"
             ]
+          },
+          "usual": {
+            "$ref": "#/components/schemas/HistoricalUsual",
+            "description": "Historically aligned seasonal usual production for the last completed hour."
           },
           "zone": {
             "type": "string",
