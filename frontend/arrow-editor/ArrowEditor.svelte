@@ -11,14 +11,15 @@
   import type { ZoneAnchor } from '../src/dashboard/live-model';
   import type { MapSnapshot } from '../src/dashboard/model';
   import { priceScale, shortZone } from '../src/dashboard/price-scale';
-  import { DARK, nextMode, themeFor, watchTheme } from '../src/dashboard/theme';
+  import { DARK, themeFor, watchTheme } from '../src/dashboard/theme';
   import type { ThemeMode } from '../src/dashboard/theme';
+  import ThemeButton from '../src/dashboard/ThemeButton.svelte';
   import { addPoint, borderId, centreLabel, formatLayout, moveArrow, moveLabel, movePoint, moveZone, removePoint } from './arrows';
   import '../src/dashboard/dashboard.css';
   import '../src/dashboard/live.css';
 
   type Border = { id: string; a: string; b: string };
-  let system = $state.raw(DARK), mode = $state<ThemeMode>('auto');
+  let system = $state.raw(DARK), mode = $state<ThemeMode>(null);
   let theme = $derived(themeFor(mode, system));
   let zones = $state.raw<ZoneAnchor[]>([]);
   let borders = $state.raw<Border[]>([]);
@@ -252,7 +253,7 @@
       <optgroup label="Zone names">{#each zones as z (z.id)}<option value={`zone:${z.id}`}>{shortZone(z.id)}</option>{/each}</optgroup>
       <optgroup label="Arrows">{#each borders as b (b.id)}<option value={`border:${b.id}`}>{name(b)}</option>{/each}</optgroup>
     </select></label>
-    <button type="button" onclick={() => mode = nextMode(mode, system)}>Theme: {mode}</button>
+    <ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>
     <button type="button" aria-pressed={reversed} onclick={() => reversed = !reversed}>Reverse flows</button>
     <button type="button" disabled={!saved?.label} onclick={() => change(centreLabel(saved!))}>Centre the figure</button>
     <button type="button" disabled={!placed} onclick={useAutomatic}>Use automatic place</button>

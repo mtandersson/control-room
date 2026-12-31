@@ -10,7 +10,7 @@ CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
 
 ## Views
 
-The first page is the map alone, in the system's light or dark theme (the header button overrides it until the page is reloaded): day-ahead
+The first page is the map alone, in the system's light or dark theme (the sun or moon button in the header switches it until the page is reloaded): day-ahead
 price as colour, and measured flows as arrows with the figure in MW. An arrow
 turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
 the time of the flow. Borders under 700 MW and under 70 % are hidden until the

@@ -6,6 +6,7 @@
   import AreaView from './AreaView.svelte';
   import EnergyMap from './EnergyMap.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
+  import ThemeButton from './ThemeButton.svelte';
   import HistoryView from './HistoryView.svelte';
   import LinksView from './LinksView.svelte';
   import MapView from './MapView.svelte';
@@ -15,7 +16,7 @@
   import { liveZone } from './live-model';
   import { formatInstant } from './model';
   import { priceScale } from './price-scale';
-  import { DARK, nextMode, themeFor, watchTheme } from './theme';
+  import { DARK, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
   let { openDemo }: { openDemo: () => void } = $props();
@@ -28,7 +29,7 @@
   let allFlows = $state(false);
   // On a phone the legend shows only the price scale until it is opened.
   let legendOpen = $state(false);
-  let system = $state.raw(DARK), mode = $state<ThemeMode>('auto');
+  let system = $state.raw(DARK), mode = $state<ThemeMode>(null);
   let theme = $derived(themeFor(mode, system));
   let width = $state(1440);
   let height = $state(900);
@@ -108,7 +109,7 @@
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
     <nav aria-label="Views">{#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}</nav>
-    <div class="top-meta"><button type="button" class="theme-choice" title="Colour theme. Auto follows your device." onclick={() => mode = nextMode(mode, system)}>Theme: {mode[0].toUpperCase() + mode.slice(1)}</button>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{/if}</div>
   </header>
   {#if data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
@@ -139,12 +140,11 @@
     .live .brand p, .live .brand-mark { display: none; }
     .live .brand h1 { font-size: 16px; letter-spacing: .08em; }
     .live .topbar, .live .top-meta { flex-wrap: nowrap; gap: 8px; }
-    .live .top-meta :global(svg) { display: none; }
-    .theme-choice { font-size: 13px; padding: 4px 8px; white-space: nowrap; }
+    .live .top-meta :global(.hz svg) { display: none; }
     nav { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; justify-content: space-around; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
     nav button { flex: 1; min-height: 44px; padding: 4px; font-size: 13px; }
   }
-  @media (max-width: 340px) { .live .brand h1 { font-size: 13px; letter-spacing: 0; } .live .topbar, .live .top-meta { gap: 5px; } .theme-choice { font-size: 12px; padding: 4px 6px; } }
+  @media (max-width: 340px) { .live .brand h1 { font-size: 13px; letter-spacing: 0; } .live .topbar, .live .top-meta { gap: 5px; } }
   /* On a very large window the bars grow with the map's text. */
   .map-view .topbar, .wall-side { zoom: var(--s, 1); }
   .live.wall-view { max-width: none; height: 100vh; height: 100svh; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; }
