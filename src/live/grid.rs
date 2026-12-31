@@ -3,7 +3,7 @@
 use super::net::{Fetch, Post, iso, url};
 use crate::store::Value;
 use chrono::{DateTime, Duration, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::{sync::Mutex, time::Instant};
 
@@ -29,7 +29,8 @@ pub(super) struct Series {
     resolution: Option<String>,
     points: Option<Vec<Row>>,
     /// Set instead of values when the API could not read this one series.
-    error: Option<serde_json::Value>,
+    /// Only presence of a non-null error matters; do not retain its payload.
+    error: Option<IgnoredAny>,
 }
 #[derive(Deserialize)]
 struct Row {
@@ -411,6 +412,18 @@ mod tests {
         let read = |field: &str, value| page(&body(field, value), WANTED)?.values();
         let values = read("unit", json!("MW")).unwrap();
         assert_eq!((values.len(), values[0].value), (1, 1.5));
+        assert_eq!(read("error", json!(null)).unwrap(), values);
+        // Any non-null error, irrespective of its shape or truthiness, means
+        // this series failed, not merely a missing interval in a good series.
+        for error in [
+            json!(false),
+            json!(0),
+            json!(""),
+            json!([]),
+            json!({"message":"unavailable"}),
+        ] {
+            assert!(read("error", error).is_none());
+        }
         for (field, wrong) in [
             ("unit", json!("GW")),
             ("entity", json!("SE-SE2")),

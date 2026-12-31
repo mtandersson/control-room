@@ -204,7 +204,15 @@ pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
         #[serde(rename = "Delivery Period")]
         period: String,
         #[serde(rename = "Price")]
-        price: Option<serde_json::Value>,
+        price: Option<Price>,
+    }
+    // The portal has served numeric columns both as numbers and as text.
+    // Null/missing is handled by Option; other JSON shapes are invalid.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Price {
+        Number(f64),
+        Text(String),
     }
     let body = fetch(url(
         NESO,
@@ -224,10 +232,14 @@ pub(super) async fn day_ahead(fetch: &Fetch) -> Option<Vec<Point>> {
     for record in reply.result.records {
         // No price set for the hour.
         let Some(price) = record.price else { continue };
-        // The portal has served numeric columns both as numbers and as text.
-        let price = price
-            .as_f64()
-            .or_else(|| price.as_str().and_then(|p| p.parse().ok()))?;
+        let price = match price {
+            Price::Number(value) => value,
+            Price::Text(value) => value.parse().ok()?,
+        };
+        // Text parsing also accepts NaN and infinity; neither is a price.
+        if !price.is_finite() {
+            return None;
+        }
         let time = NaiveTime::parse_from_str(record.period.get(..5)?, "%H:%M").ok()?;
         let start = record.date.and_time(time).and_utc();
         points.insert(start, (start + Duration::hours(1), price));
@@ -397,5 +409,50 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(iso(points[0].0), "2030-07-01T23:00:00Z");
         assert_eq!(iso(points[0].1), "2030-07-02T00:00:00Z");
+    }
+
+    #[tokio::test]
+    async fn day_ahead_accepts_finite_numbers_and_text_but_not_missing_prices_as_zero() {
+        let fetch = serve(json!({"success": true, "result": {"records": [
+            {"Date": "2030-07-01", "Delivery Period": "03:00 - 04:00", "Price": "-12.5", "extra": {"anything": true}},
+            {"Date": "2030-07-01", "Delivery Period": "02:00 - 03:00", "Price": 0},
+            {"Date": "2030-07-01", "Delivery Period": "01:00 - 02:00", "Price": "0.00"},
+            {"Date": "2030-07-01", "Delivery Period": "04:00 - 05:00", "Price": 12.5},
+            {"Date": "2030-07-01", "Delivery Period": "05:00 - 06:00", "Price": null},
+            {"Date": "2030-07-01", "Delivery Period": "06:00 - 07:00"},
+        ]}}));
+        let points = day_ahead(&fetch).await.unwrap();
+        assert_eq!(
+            points
+                .iter()
+                .map(|(start, _, value)| (iso(*start), *value))
+                .collect::<Vec<_>>(),
+            [
+                ("2030-07-01T01:00:00Z".to_owned(), 0.0),
+                ("2030-07-01T02:00:00Z".to_owned(), 0.0),
+                ("2030-07-01T03:00:00Z".to_owned(), -12.5),
+                ("2030-07-01T04:00:00Z".to_owned(), 12.5),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_day_ahead_price_invalidates_the_source_not_only_its_hour() {
+        for bad in [
+            json!(true),
+            json!([]),
+            json!({"number": 1}),
+            json!("missing"),
+            json!(""),
+            json!("NaN"),
+            json!("inf"),
+            json!("1e999"),
+        ] {
+            let fetch = serve(json!({"success": true, "result": {"records": [
+                {"Date": "2030-07-01", "Delivery Period": "01:00 - 02:00", "Price": 0},
+                {"Date": "2030-07-01", "Delivery Period": "02:00 - 03:00", "Price": bad},
+            ]}}));
+            assert!(day_ahead(&fetch).await.is_none(), "{bad}");
+        }
     }
 }
