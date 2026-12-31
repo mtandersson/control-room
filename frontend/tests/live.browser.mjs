@@ -217,7 +217,7 @@ try {
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('SE4 → SE3')`);
   assert.match(await text('.link-panel .reading'), /-500\s*MW.*SE4 → SE3/);
-  assert.match(await text('.link-panel'), /Last refresh failed; showing earlier values/);
+  assert.match(await text('.link-panel'), /Last source refresh failed\./);
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('Physical flow unavailable for this time')`);
   assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
@@ -1187,6 +1187,102 @@ try {
   await earlier();
   await until("document.querySelector('.zone-panel .frequency-unavailable')?.textContent.includes('unavailable for this synchronous area') && document.querySelector('.history-details .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz/);
+
+
+  // Contextual quality cues only for explicit provider status or the flow
+  // source documented as preliminary. The same fresh readings, including zero,
+  // don't get decoration; no daily data or numeric readings change.
+  const qualityCases = mode => ({...normal,
+    '/api/v1/live/europe': q => {
+      const body = europe(q.get('zone')), at = q.get('at');
+      const issue = mode === 'issues';
+      const zones = body.zones.map(z => z.id !== 'SE4' ? z : {
+        ...z, status: issue && !at ? 'stale' : 'ok',
+        price: mode === 'missing' ? null : { start: at ?? iso(quarter), end: at ? iso(Date.parse(at)+HOUR) : iso(quarter+HOUR), value: 0 },
+      });
+      const borders = [
+        {...flow('SE3','SE4',0,4000), flow_status:issue?'stale':'ok'},
+        flow('DK2','SE4',1100,1500,'nordic',issue?'energinet':'svk'),
+        flow('DK_1','SE3',1700,2500,'nordic',issue?'energinet':'svk'),
+      ].map(b => at ? {...b,flow:{...b.flow,at}} : b);
+      return {body:{...body,at,zones,borders,series:points(0),
+        ...(at && {historical_frequency:{at,areas:[{id:'NSA',sample:null}]}})}};
+    },
+    '/api/v1/live/frequency': () => ({body:{...frequency,areas:frequency.areas.map(a=>a.id!=='NSA'?a:
+      mode==='missing'?{...a,status:'unavailable',latest:null,samples:[]}:
+      {...a,status:mode==='issues'?'stale':'ok'})}}),
+    '/api/v1/live/zone-history':q=>({body:storedFrame(q.get('zone'),q.get('at'),3)}),
+  });
+  const qualityRows = () => evaluate(`Array.from(document.querySelectorAll('.zone-panel .connections li'), li=>({
+    label:li.firstElementChild.textContent.trim(), mw:li.querySelector('.mw').textContent.trim(),
+    cue:li.querySelector('.reading-cue')?.textContent ?? null
+  }))`);
+  const captureQuality = async name => {
+    if(process.argv[4]) {
+      await until("document.querySelector('.zone-marker')!==null");
+      await new Promise(resolve=>setTimeout(resolve,300));
+      await writeFile(process.argv[4].replace(/\.png$/,'')+'-quality-'+name+'.png', Buffer.from((await call('Page.captureScreenshot')).data,'base64'));
+    }
+  };
+  await screen(1440,900); await theme('dark');
+  answers=qualityCases('fresh'); await open('/?zone=SE4');
+  await until("document.querySelector('.zone-panel .now')?.textContent.startsWith('0 ') && document.querySelectorAll('.zone-panel .connections .mw').length===2 && document.querySelector('.topbar .hz strong')?.textContent==='50.02 Hz'");
+  assert.equal(await text('.zone-panel .now'),'0 €/MWh now');
+  const normalRows = await qualityRows();
+  assert.ok(normalRows.every(row=>row.cue===null));
+  assert.ok(normalRows.some(row=>row.mw==='0'));
+  await captureQuality('fresh-desktop');
+  answers=qualityCases('issues'); await open('/?zone=SE4');
+  await until("document.querySelector('.zone-panel .now')?.textContent.includes('Refresh failed') && document.querySelectorAll('.zone-panel .reading-cue').length===2 && document.querySelector('.topbar .hz small')?.textContent==='Refresh failed'");
+  assert.equal(await text('.zone-panel .now'),'0 €/MWh now · Refresh failed');
+  const markedRows = await qualityRows();
+  assert.deepEqual(markedRows.map(row=>row.mw),normalRows.map(row=>row.mw));
+  assert.equal(markedRows.find(row=>row.mw==='0').cue,'Refresh failed');
+  assert.equal(markedRows.find(row=>row.mw==='1,100').cue,'Preliminary');
+  await captureQuality('issues-desktop');
+  // The added cues must remain subtle and fit the narrowest supported drawer.
+  for(const width of [320,375,390,430]){
+    await screen(width,812,true); await theme('light');
+    await until(`document.querySelector('main.live')?.dataset.theme==='light' && document.querySelector('.zone-panel').clientWidth<=${width}`);
+    assert.ok(await evaluate(`['.topbar','.zone-panel'].every(s=>{const e=document.querySelector(s);return e.scrollWidth<=e.clientWidth+1})`),'quality cues must fit '+width+'px');
+    if(width===375) {
+      await captureQuality('issues-mobile');
+      if(process.argv[4]) {
+        await evaluate("document.querySelector('.zone-panel .connections').scrollIntoView({block:'center'})");
+        await captureQuality('issues-mobile-connections');
+        await evaluate("document.querySelector('.zone-panel').scrollTop=0");
+      }
+    }
+  }
+  await screen(1440,900); await theme('dark');
+  // The selected historical hour remains a historical value, not stale just
+  // because the live flow's last read failed. The true preliminary source is
+  // still preliminary even when selecting a past hour.
+  await earlier();
+  await until("document.querySelector('.zone-panel .now')?.textContent.includes('then') && document.querySelector('.zone-panel .connections .reading-cue')?.textContent==='Preliminary' && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  assert.equal(await text('.zone-panel .now'),'0 €/MWh then');
+  assert.deepEqual((await qualityRows()).map(row=>row.cue),['Preliminary',null]);
+  await captureQuality('historical-desktop');
+  await click('.time-bar button','Now');
+  await until("document.querySelector('.zone-panel .now')?.textContent.includes('Refresh failed')");
+  await click('.zone-panel button','×');
+  await click('.map-buttons button','Nordics');
+  await click('.flow-choice button','All flows');
+  await until("document.querySelector('.flow-marker[data-border=DK_1-SE3]')!==null");
+  await click('.flow-marker[data-border=DK_1-SE3]');
+  await until("document.querySelector('.link-panel .reading')?.textContent.includes('Energinet · Preliminary')");
+  assert.match(await text('.link-panel .reading'),/1,700/);
+  await captureQuality('preliminary-link');
+  await open('/?view=area&zone=SE4');
+  await until("document.querySelector('.area-flows tbody tr')?.textContent.includes('Energinet · Preliminary')");
+  assert.match(await text('.area-flows tbody tr'),/1,100.*Energinet · Preliminary/);
+  assert.match(await text('.area-flows'),/0.*Svenska kraftnät\s*Last refresh failed/);
+  // Missing (even if other daily prices exist) is not rendered as zero.
+  answers=qualityCases('missing'); await open('/?zone=SE4');
+  await until("document.querySelector('.zone-panel .now')?.textContent.includes('No current price') && document.querySelector('.topbar .hz small')?.textContent==='Unavailable'");
+  assert.equal(await text('.zone-panel .now'),'— €/MWh now · No current price');
+  assert.match(await text('.topbar .hz'),/— HzUnavailable/);
+  await captureQuality('missing-desktop');
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');
