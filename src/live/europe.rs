@@ -89,6 +89,7 @@ fn view(
     let mut series = Vec::new();
     let mut series_source = None;
     let mut zones = Vec::new();
+    let mut prices = std::collections::HashMap::new();
     for zone in &catalog.zones {
         let Some(place) = PLACES.iter().find(|p| p.id == zone.id) else {
             continue;
@@ -99,9 +100,10 @@ fn view(
             // The part of it around the shown time.
             let near = Duration::hours(48);
             let around = |p: &Point| now - near < p.value.start && p.value.start < now + near;
-            series = price.series.into_iter().filter(around).collect();
+            series = price.series.iter().copied().filter(around).collect();
             series_source = price.series_source;
         }
+        prices.insert(zone.id.as_str(), price.series);
         zones.push(ZoneView {
             id: &zone.id,
             label: place.label,
@@ -139,7 +141,19 @@ fn view(
             used.extend(credits(chosen.entry, Group::Flow));
         }
         let capacity = Capacity::of(border, cache, keys);
+        let price_spread = flow.filter(|f| f.mw != 0.0).and_then(|f| {
+            let at_flow = |id: &str| {
+                prices
+                    .get(id)?
+                    .iter()
+                    .map(|p| p.value)
+                    .find(|v| v.start <= f.at && f.at < v.end)
+                    .map(|v| v.value)
+            };
+            Some((at_flow(&border.b)? - at_flow(&border.a)?) * f.mw.signum())
+        });
         borders.push(BorderView {
+            price_spread,
             a: &border.a,
             b: &border.b,
             flow,
@@ -194,6 +208,8 @@ struct Reading {
 }
 #[derive(Serialize)]
 struct BorderView {
+    /// Receiving minus sending price in EUR/MWh at the flow timestamp.
+    price_spread: Option<f64>,
     a: &'static str,
     b: &'static str,
     flow: Option<Reading>,
