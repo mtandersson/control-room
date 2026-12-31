@@ -2,8 +2,7 @@
 //! not evidence of delivery coverage, and zero observations are still data.
 use super::{
     catalog::CATALOG,
-    collect,
-    net::{Local, allowed_in, uncached},
+    net::{Local, uncached},
     origins::{self, Kind},
     parts,
     series::{self, Keys, Spec},
@@ -11,8 +10,9 @@ use super::{
 use crate::{
     error::ApiError,
     rights::{
-        Credit,
+        Credit, Operation, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, RightsKey, Viewer,
         private_live::{PRIVATE_LIVE_POWER_SCOPE, can_cache_live},
+        private_live_registry,
     },
     store::{Area, Measure, Store},
 };
@@ -226,6 +226,27 @@ fn exact(variant: &str) -> Option<BTreeSet<String>> {
     Some(BTreeSet::from([variant.to_owned()]))
 }
 
+// Even though the response exposes no measurement values, coverage is a
+// derivative of stored observations. Require the registry's derivative API
+// permission, not merely permission to read the original series.
+fn derivative(scope: &str, provider: &str, series: &str) -> Option<Credit> {
+    private_live_registry()
+        .authorize(
+            RightsKey {
+                provider,
+                series,
+                scope,
+            },
+            &Viewer::local_owner(),
+            Operation::DerivativeApi,
+            |credit| credit,
+        )
+        .ok()
+}
+fn map_derivative(provider: &str, series: &str) -> Option<Credit> {
+    derivative(PRIVATE_LIVE_EUROPE_SCOPE, provider, series)
+        .or_else(|| derivative(PRIVATE_LIVE_SCOPE, provider, series))
+}
 fn map_plans(keys: Keys) -> Vec<Plan> {
     let configured = series::specs(&CATALOG, keys);
     let all = series::specs(
@@ -252,7 +273,7 @@ fn map_plans(keys: Keys) -> Vec<Plan> {
                 continue;
             }
             let source = spec.source(direct);
-            let Some(credit) = collect::allowed(source, spec.group.rights()) else {
+            let Some(credit) = map_derivative(source, spec.group.rights()) else {
                 continue;
             };
             plans.push(Plan {
@@ -280,7 +301,7 @@ fn zone_plans(zone: &str, off_grid: bool, keys: Keys, maps: &[Plan]) -> Vec<Plan
         return plans;
     }
     for origin in origins::origins(zone) {
-        let Some(credit) = allowed_in(PRIVATE_LIVE_POWER_SCOPE, origin.source, origin.rights)
+        let Some(credit) = derivative(PRIVATE_LIVE_POWER_SCOPE, origin.source, origin.rights)
         else {
             continue;
         };
@@ -670,6 +691,13 @@ mod tests {
     }
     fn source<'a>(profile: &'a CoverageProfile, id: &str) -> &'a CoverageSource {
         profile.sources.iter().find(|s| s.source == id).unwrap()
+    }
+    #[test]
+    fn coverage_grants_are_derivative_api_scoped() {
+        assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "rebase-entsoe", "generation").is_some());
+        assert!(map_derivative("rebase-entsoe", "physical-flow").is_some());
+        assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "unreviewed", "generation").is_none());
+        assert!(derivative(PRIVATE_LIVE_POWER_SCOPE, "rebase-entsoe", "physical-flow").is_none());
     }
     #[tokio::test]
     async fn stored_coverage_is_duration_not_count_or_successful_fetch() {

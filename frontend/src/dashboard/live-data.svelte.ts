@@ -147,10 +147,12 @@ export class LiveData {
     }, () => {
       if (this.frequency) this.frequency = { ...this.frequency, areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
     });
+    let active = true;
     const changes = push(answers => {
+      if (!active) return;
       if (!answers || answers.includes('europe')) europe.changed();
       if (!answers || answers.includes('sweden')) sweden.changed();
-    }, () => { europe.lost(); sweden.lost(); });
+    }, () => { if (active) { europe.lost(); sweden.lost(); } });
     const europe = this.#europe = repeat(async signal => {
       const result = await dashboardData(signal, signal => getEurope({ query: { zone: this.seriesZone }, signal }));
       if (result.mode !== 'private-live-europe') throw new Error('Unexpected mode.');
@@ -166,6 +168,7 @@ export class LiveData {
     // A price that has ended must go even when the server does not answer.
     const quarter = setInterval(() => { if (Math.floor(Date.now() / QUARTER) !== Math.floor(this.now / QUARTER)) this.now = Date.now(); }, 5000);
     return () => {
+      active = false;
       request.abort(); clearTimeout(zonesTimer); clearInterval(quarter);
       changes.stop(); frequency.stop(); sweden.stop(); europe.stop();
       if (this.#europe === europe) this.#europe = undefined;
