@@ -9,6 +9,7 @@ COPY LICENSE /app/LICENSE
 COPY third-party/ /app/third-party/
 COPY scripts/third-party-notices.sh /app/scripts/
 # svelte, esm-env and Vite's helpers are dev dependencies that end up in the bundle.
+# @hey-api/openapi-ts contributes checked-in generated client runtime code.
 RUN notices=dist/third-party-licenses.txt \
     && deps=$(npm ls --omit=dev --all --parseable) \
     && { echo 'Control Room'; echo; cat ../LICENSE; \
@@ -16,7 +17,7 @@ RUN notices=dist/third-party-licenses.txt \
          sed '/^# Licenses of bundled dependencies/,$d' node_modules/vite/LICENSE.md; \
        } >"$notices" \
     && sh ../scripts/third-party-notices.sh "$notices" src/dashboard/assets \
-       node_modules/svelte node_modules/esm-env \
+       node_modules/svelte node_modules/esm-env node_modules/@hey-api/openapi-ts \
        $(echo "$deps" | tail -n +2)
 
 FROM rust:1.100-bookworm AS backend

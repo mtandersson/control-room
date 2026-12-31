@@ -45,10 +45,41 @@ lists what each source would allow.
 
 ## The answers' types
 
-The page's types in `frontend/src/dashboard/api.ts` are generated from the Rust
-structs that are serialized. After a change to one, run `just types` and commit
-the file; `cargo test` fails when it is out of date. A field that is left out
-rather than null needs `#[ts(optional)]` beside `skip_serializing_if`.
+The Rust HTTP API is the source of truth. Its generated [OpenAPI document](api/openapi.json)
+describes routes, parameters and response types, including the notification stream.
+The frontend uses the generated TypeScript client and declarations in
+`frontend/src/api/generated/`.
+The existing response DTO types in `frontend/src/dashboard/api.ts` are still generated
+from Rust via `ts-rs`; a field that is omitted instead of null needs `#[ts(optional)]`
+beside `skip_serializing_if`. Keep both representations consistent with the real
+serialized response.
+
+After changing a route or an answer type, regenerate the contracts with `just types`.
+Run `just check-types` to verify them. On a fresh checkout, first install the locked
+frontend dependencies and build the bundled assets:
+
+```sh
+npm ci --prefix frontend
+npm run build --prefix frontend
+just types
+just check-types
+```
+
+Commit the generated files together with the Rust changes. `cargo test --locked`
+checks the Rust-to-contract generation, and CI separately checks that the committed
+TypeScript client matches the OpenAPI document. The generator runs from the locked frontend development dependencies. It is invoked
+locally rather than downloaded at runtime. The generated fetch client contains
+MIT-licensed Hey API runtime code; the source distribution and container notices
+retain its licence.
+The checked-in contracts break the bootstrap dependency: the normal frontend build
+uses them before Rust compiles and embeds the assets. The Docker build does not
+need a schema service, the schema documentation, or regeneration of the API types.
+The generated schema contains the API's shapes, not live data or API keys. No Swagger
+UI or additional server endpoint is needed to use it; it lives in the repository.
+
+Live notifications remain Server-Sent Events: the `changed` message indicates which
+answers to fetch again. OpenAPI describes the stream, and the frontend's existing
+`EventSource` implementation handles reconnecting and delivery.
 
 ## Tests
 

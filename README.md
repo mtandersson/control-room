@@ -24,8 +24,9 @@ The development command overrides `CONTROL_ROOM_BIND` for the Vite proxy.
 Restart with Ctrl+C and `just dev` after editing `.env`.
 
 `just arrows` opens a separate editor for [moving the map's arrows and zone
-names](docs/flow-arrows.md) by dragging them. `just types` writes the page's
-types again after a change to [the server's answers](docs/architecture.md#the-answers-types).
+names](docs/flow-arrows.md) by dragging them. `just types` regenerates the OpenAPI
+and TypeScript contracts after changing [the server's answers](docs/architecture.md#the-answers-types).
+`just check-types` verifies the generated files without rewriting them.
 
 ## Run
 
@@ -59,6 +60,7 @@ The checks below contact no source:
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+bash scripts/api-contract.sh check
 npm run check --prefix frontend
 cargo build --locked
 bash scripts/smoke.sh target/debug/control-room
@@ -96,6 +98,7 @@ The default map uses bundled approximate bidding-zone geometry, not an external 
 ## Project documents
 
 - [Architecture](docs/architecture.md)
+- [Generated OpenAPI contract](docs/api/openapi.json)
 - [Database](docs/database.md)
 - [Data sources and rights](docs/data-sources.md)
 - [Frontend and visual design](docs/frontend.md)
