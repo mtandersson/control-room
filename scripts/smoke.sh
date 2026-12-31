@@ -6,7 +6,7 @@ binary=$(realpath "$binary")
 log=$(mktemp)
 # An empty working directory, so a developer's .env does not affect the test.
 work=$(mktemp -d)
-(cd "$work" && CONTROL_ROOM_BIND=127.0.0.1:0 exec "$binary") >"$log" 2>&1 &
+(cd "$work" && CONTROL_ROOM_BIND=127.0.0.1:0 CONTROL_ROOM_OFFLINE=1 exec "$binary") >"$log" 2>&1 &
 pid=$!
 cleanup() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$log" "$work"; }
 trap cleanup EXIT

@@ -13,9 +13,9 @@ const file = process.env.ARROWS_FILE ?? path('../src/dashboard/assets/flow-arrow
 
 /** The zones and borders the app knows, from the files the server compiles in. */
 async function catalog() {
-  const [demo, europe, sweden] = await Promise.all(['demo/catalog.rs', 'live/europe_catalog.json', 'live/parse.rs']
+  const [places, europe, sweden] = await Promise.all(['places.rs', 'live/europe_catalog.json', 'live/parse.rs']
     .map(name => readFile(path(`../../src/${name}`), 'utf8')));
-  const zones = [...demo.matchAll(/zone!\(\s*"(\w+)",\s*"([^"]+)",\s*(-?[\d.]+),\s*(-?[\d.]+),/g)]
+  const zones = [...places.matchAll(/zone!\(\s*"(\w+)",\s*"([^"]+)",\s*(-?[\d.]+),\s*(-?[\d.]+),?\s*\)/g)]
     .map(([, id, label, longitude, latitude]) => ({ id, label, longitude: Number(longitude), latitude: Number(latitude) }));
   const swedish = [...sweden.split('BORDERS: [')[1].split('];')[0].matchAll(/\("(\w+)", "(\w+)"\)/g)].map(([, a, b]) => ({ a, b }));
   const borders = [...swedish, ...(JSON.parse(europe).borders as { a: string; b: string }[]).map(({ a, b }) => ({ a, b }))];

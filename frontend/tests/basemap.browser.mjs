@@ -1,5 +1,5 @@
 // Optional real-browser smoke test of local-only PMTiles and fallback.
-// Open a fresh isolated Chromium on the first of three local demo instances:
+// Open a fresh isolated Chromium on the first of three local offline instances:
 // configured with synthetic-context.pmtiles, unconfigured, and with invalid metadata.
 // Usage: node frontend/tests/basemap.browser.mjs http://127.0.0.1:9222 http://127.0.0.1:8081 http://127.0.0.1:8082 http://127.0.0.1:8083 [--real-places]
 // The optional flag expects a local reviewed Protomaps archive with a populated places layer.
@@ -39,7 +39,7 @@ async function until(expression) {
 async function navigate(url, status) {
   requests.length=0; responses.length=0;
   await call('Page.navigate',{url:url.href});
-  await until(`document.querySelector('.context-label')?.textContent.includes(${JSON.stringify(status)}) && document.querySelector('[data-zone=SE4]')!==null`);
+  await until(`document.querySelector('.map-wrap')?.dataset.context===${JSON.stringify(status)} && document.querySelector('[data-zone=SE3]')!==null`);
   await new Promise(resolve=>setTimeout(resolve,1200));
   assert.ok(requests.every(value => !/^https?:/.test(value) || new URL(value).origin===url.origin),'No external HTTP assets');
   return responses.filter(response=>new URL(response.url).pathname==='/assets/basemap.pmtiles');
@@ -48,19 +48,18 @@ try {
   await call('Page.enable'); await call('Network.enable'); await call('Runtime.enable');
   await call('Network.setCacheDisabled',{cacheDisabled:true});
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  let ranges=await navigate(good,'LOCAL OSM CONTEXT');
+  let ranges=await navigate(good,'context');
   assert.ok(ranges.length>=2,'Protocol and metadata issue local range reads');
   assert.ok(ranges.every(response=>response.status===206));
   assert.ok(await evaluate(`document.querySelector('.maplibregl-ctrl-attrib').textContent.includes('OpenStreetMap')`));
   assert.ok(await evaluate(`document.querySelector('.context-credit').textContent.includes('OpenStreetMap')`));
-  assert.equal(await evaluate(`document.querySelector('.context-label').textContent`),'LOCAL OSM CONTEXT');
   assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`),0,'Whole-Europe overview remains uncluttered');
   await evaluate(`[...document.querySelectorAll('.map-buttons button')].find(button=>button.textContent==='Nordics').click()`);
   await new Promise(resolve=>setTimeout(resolve,300));
   await evaluate(`document.querySelector('.maplibregl-ctrl-zoom-in').click()`);
   await new Promise(resolve=>setTimeout(resolve,1000));
   const assertPlaces=async(requirePositive=true)=>{
-    assert.ok(await evaluate(`(()=>{const labels=[...document.querySelectorAll('.place-marker')],energy=[...document.querySelectorAll('.zone-marker,.flow-marker,.map-buttons,.context-label,.map-reference,.maplibregl-ctrl-top-right,.maplibregl-ctrl-attrib')];const overlap=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;return labels.every((el,i)=>el.getAttribute('aria-hidden')==='true'&&el.getAttribute('role')==='presentation'&&el.tabIndex!==0&&getComputedStyle(el).pointerEvents==='none'&&[...energy,...labels.slice(i+1)].every(other=>!overlap(el.getBoundingClientRect(),other.getBoundingClientRect())));})()`),'place names never cover energy labels or each other and never intercept keyboard/pointer input');
+    assert.ok(await evaluate(`(()=>{const labels=[...document.querySelectorAll('.place-marker')],energy=[...document.querySelectorAll('.zone-marker,.flow-marker,.map-buttons,.map-reference,.maplibregl-ctrl-top-right,.maplibregl-ctrl-attrib')];const overlap=(a,b)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;return labels.every((el,i)=>el.getAttribute('aria-hidden')==='true'&&el.getAttribute('role')==='presentation'&&el.tabIndex!==0&&getComputedStyle(el).pointerEvents==='none'&&[...energy,...labels.slice(i+1)].every(other=>!overlap(el.getBoundingClientRect(),other.getBoundingClientRect())));})()`),'place names never cover energy labels or each other and never intercept keyboard/pointer input');
     const count=await evaluate(`document.querySelectorAll('.place-marker').length`);
     assert.ok(count<=14,'Place labels are bounded');
     if(realPlaces&&requirePositive)assert.ok(count>0,'Local major places rendered at closer zoom');
@@ -83,16 +82,16 @@ try {
   await new Promise(resolve=>setTimeout(resolve,300));
   assert.equal(await evaluate(`document.documentElement.scrollWidth>innerWidth`),false);
   await new Promise(resolve=>setTimeout(resolve,800));await assertPlaces(false);
-  ranges=await navigate(absent,'APPROXIMATE ZONES');
+  ranges=await navigate(absent,'zones');
   assert.equal(ranges.length,0);
   assert.ok(!await evaluate(`document.querySelector('.maplibregl-ctrl-attrib').textContent.includes('OpenStreetMap')`));
   assert.ok(!await evaluate(`document.querySelector('.context-credit')`));
   assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`),0);
-  ranges=await navigate(bad,'CONTEXT UNAVAILABLE');
+  ranges=await navigate(bad,'unavailable');
   assert.ok(ranges.length>=1);
   assert.ok(!await evaluate(`document.querySelector('.maplibregl-ctrl-attrib').textContent.includes('OpenStreetMap')`));
   assert.ok(!await evaluate(`document.querySelector('.context-credit')`));
   assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`),0);
   assert.equal(exceptions.length,0);
-  console.log('PASS: local-only 206 context, visible attribution, 390/1440 layout, absent/corrupt fallback, existing zone and flow markers.');
+  console.log('PASS: local-only 206 context, visible attribution, 390/1440 layout, absent/corrupt fallback, existing zone markers.');
 } finally { ws.close(); }

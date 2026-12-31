@@ -12,15 +12,7 @@ The aim is the clarity of a grid control room, with a modern, responsive interfa
 - Run a single Rust executable in a single Docker container, with embedded SQLite and bundled web assets. No separate database server, worker or cron service.
 - Use accessible HTML controls and charts alongside an interactive geographic map.
 
-**Status:** by default the app is a clearly labelled synthetic demonstration, with 53 approximate zones, 50 generated price series and 102 illustrative flows. It needs no database, keys or network. The [private live view](docs/private-live.md) shows real prices, flows, transfer capacity, consumption and production for the person running it. The app is not published with real values; see [what each source allows](docs/public-release-review.md).
-
-## Preview
-
-![Default European bidding-zone map and SE4 price chart, clearly labelled synthetic demo](docs/images/demo-europe.webp)
-
-*Default dashboard at the linked preview revision, with generated example flows and prices, not actual market data. Optional local geographic context is configured separately as described below. Approximate zone geometry: [Electricity Spot](https://electricity-spot.com/data#the-boundaries-and-why-they-exist) and [Natural Earth](https://www.naturalearthdata.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); styled, coloured and annotated for this application.*
-
-[Reproduce this preview](docs/preview.md).
+**Status:** the app shows real prices, flows, transfer capacity, consumption and production for the person running it, and only for them; see [private live view](docs/private-live.md). Most values need no key. The app is not published with real values; see [what each source allows](docs/public-release-review.md).
 
 ## Local development
 
@@ -34,7 +26,7 @@ Restart with Ctrl+C and `just dev` after editing `.env`.
 `just arrows` opens a separate editor for [moving the map's arrows and zone
 names](docs/flow-arrows.md) by dragging them.
 
-## Run the synthetic demo
+## Run
 
 Requirements: Rust 1.100, Node.js 24 and npm. On Nix, enter the pinned
 flake development environment with `nix develop`. Alternatively, if `direnv`
@@ -58,6 +50,10 @@ cargo run --locked
 
 Open <http://127.0.0.1:8080/>. Assets are embedded at build time: the executable needs neither Node nor frontend files at runtime. Run `npm run build --prefix frontend` before compiling Rust, including when frontend code changes. Set `CONTROL_ROOM_BIND` to an explicit socket address to change the listener.
 
+The server reads its sources from the start and keeps what it reads in `data/control-room.sqlite`; see [database](docs/database.md). Settings and optional keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). Set `CONTROL_ROOM_OFFLINE=1` to contact no source, for tests and for work on the page.
+
+The checks below contact no source:
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -70,18 +66,19 @@ CHROMIUM_BIN=chromium node frontend/tests/run-browser.mjs
 ```
 
 The last command starts its own loopback servers and a disposable Chromium
-profile. Pass test names, such as `europe-demo`, to run only those.
+profile. Pass test names, such as `live`, to run only those.
 
-Container (local demo):
+Container:
 
 ```sh
-docker build -t control-room:demo .
-docker run --rm -p 127.0.0.1:8080:8080 control-room:demo
+docker build -t control-room:local .
+docker run --rm -v control-room-live:/data -p 127.0.0.1:8080:8080 \
+  -e CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 control-room:local
 ```
 
-Build from a clean source checkout. The build context includes only compile-time inputs; local databases, archives, credentials and nested environment files are excluded. Keep those files outside the checkout anyway. The final image has one non-root executable and a writable `/data` directory for optional local storage. No database or credentials are necessary for the demo. See [demo API](docs/demo-api.md) for the routes actually served by default.
+Publish the port on loopback only: there is no authentication. The server listens on every address inside the container, and refuses to start there without the flag that says you restrict access yourself. See [settings](docs/private-live.md#settings-in-env).
 
-To keep the private live view's values, follow [container persistence and non-root ownership](docs/container-persistence.md). The demo does not need a volume.
+Build from a clean source checkout. The build context includes only compile-time inputs; local databases, archives, credentials and nested environment files are excluded. Keep those files outside the checkout anyway. The final image has one non-root executable and a writable `/data` directory for the database; see [container persistence and non-root ownership](docs/container-persistence.md).
 
 Published GHCR images use two independent paths. The rolling
 `ghcr.io/mtandersson/control-room:latest` follows successful main CI;
@@ -90,10 +87,6 @@ cannot overwrite a newer publication. Stable release tags (`vX.Y.Z`) and their
 `sha-<commit>` aliases are published only by version-tag CI, which never
 modifies `latest`. Both paths publish the tested, revision-labelled image only
 after the required checks pass, never from a pull request.
-
-### Private live view for SE1–SE4 (operator only)
-
-`CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1` shows real price, consumption, physical flow and transfer capacity for your own use. What it reads is kept in `data/control-room.sqlite`; see [database](docs/database.md). Settings and keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). See [private live view](docs/private-live.md).
 
 ### Optional local geographic context
 
@@ -118,6 +111,6 @@ The default map uses bundled approximate bidding-zone geometry, not an external 
 
 The source code is released under the [MIT licence](LICENSE).
 
-The licence covers this project's code only. It grants no rights to data from any provider (prices, consumption, flows or capacity), to the bundled bidding-zone geometry ([CC BY 4.0](frontend/src/dashboard/assets/NOTICE.md)), to the preview image that shows it, or to basemap data. Those keep their own terms; see [data sources and rights](docs/data-sources.md).
+The licence covers this project's code only. It grants no rights to data from any provider (prices, consumption, flows or capacity), to the bundled bidding-zone geometry ([CC BY 4.0](frontend/src/dashboard/assets/NOTICE.md)) or to basemap data. Those keep their own terms; see [data sources and rights](docs/data-sources.md).
 
 The container image carries the licences of the bundled third-party code in `/usr/share/doc/control-room/`, and its web server serves them at `/third-party-licenses.txt`. A locally built executable does not include that file.

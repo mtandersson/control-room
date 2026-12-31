@@ -2,17 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { direction, dayStart, rangeFor, parseSelection, priceColor, stepPoints, QUARTER, DEMO_ANCHOR, formatValue, formatDay, formatInstant, formatClockRange, period, chartTick, withGaps } from '../src/dashboard/model.ts';
+import { direction, dayStart, stepPoints, QUARTER, formatValue, formatDay, formatInstant, formatClockRange, period, chartTick, withGaps } from '../src/dashboard/model.ts';
 
 const reading = (value, start='2026-01-15T12:00:00Z', end='2026-01-15T12:15:00Z') => ({value,start,end,unit:'EUR/MWh',quality:value===null?'missing':'synthetic',source:'synthetic'});
-test('canonical directions, zero vs missing and price palette', () => {
+test('canonical directions, zero vs missing', () => {
   const border = value => ({id:'SE3-SE4',a:'SE3',b:'SE4',flow:reading(value)});
   assert.equal(direction(border(100)), 'SE3 → SE4');
   assert.equal(direction(border(-100)), 'SE4 → SE3');
   assert.equal(direction(border(0)), 'No net flow');
   assert.equal(direction(border(null)), 'Unavailable');
-  assert.notEqual(priceColor(0), priceColor(null));
-  assert.notEqual(priceColor(-1), priceColor(0));
   assert.equal(formatValue(0),'0');
   assert.equal(formatValue(null),'Unavailable');
 });
@@ -42,14 +40,7 @@ test('the price table states missing intervals and tells the repeated hour apart
 test('Swedish local midnight handles both DST transitions and 96-slot days', () => {
   for(const [date,slots] of [['2026-03-29T12:00Z',92],['2026-10-25T12:00Z',100],['2026-01-15T12:00Z',96]]) {
     const ms=Date.parse(date);assert.equal((dayStart(ms,1)-dayStart(ms))/QUARTER,slots);
-    const [from,to]=rangeFor(date,'week');assert.ok(Date.parse(to)-Date.parse(from)<7*86400000);
   }
-});
-test('URL replay selection rejects invalid dates, future and out-of-range values', () => {
-  const at='2026-01-15T11:00:00.000Z';
-  assert.deepEqual(parseSelection(`?zone=DK2&at=${encodeURIComponent(at)}`,DEMO_ANCHOR),{zone:'DK2',at});
-  assert.deepEqual(parseSelection('?zone=unknown&at=tomorrow',DEMO_ANCHOR),{zone:'SE4',at:'2026-01-15T12:00:00.000Z'});
-  assert.equal(parseSelection('?at=2099-01-01',DEMO_ANCHOR).at,'2026-01-15T12:00:00.000Z');
 });
 test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and nondegenerate', async () => {
   const bytes=await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url));
@@ -72,11 +63,10 @@ test('pinned 53-zone geometry, unique IDs, all polygon rings bounded, closed and
 });
 
 
-test('range keys stay unchanged within one local day and midnight cache remains DST-correct',()=>{
- const base=Date.parse('2026-03-29T00:00:00Z');
- const first=rangeFor(new Date(base).toISOString(),'two-days');
- for(let i=0;i<80;i++) assert.deepEqual(rangeFor(new Date(base+i*QUARTER).toISOString(),'two-days'),first);
- assert.notDeepEqual(rangeFor('2026-03-29T22:00:00Z','two-days'),first);
+test('midnight stays the same within one local day and its cache remains DST-correct',()=>{
+ const base=Date.parse('2026-03-29T00:00:00Z'),first=dayStart(base);
+ for(let i=0;i<80;i++) assert.equal(dayStart(base+i*QUARTER),first);
+ assert.notEqual(dayStart(Date.parse('2026-03-29T22:00:00Z')),first);
  for(let i=0;i<200;i++) dayStart(Date.parse('2026-01-01T12:00:00Z')+i*86400000);
  assert.equal(new Date(dayStart(Date.parse('2026-10-25T12:00Z'))).toISOString(),'2026-10-24T22:00:00.000Z');
  assert.equal(new Date(dayStart(Date.parse('2026-10-25T12:00Z'),1)).toISOString(),'2026-10-25T23:00:00.000Z');
@@ -86,13 +76,10 @@ test('range keys stay unchanged within one local day and midnight cache remains 
 
 
 import { selectLabels } from '../src/dashboard/marker-layout.ts';
-test('all geometry-backed zones may be selected and no-market source metadata remains explicit',async()=>{
+test('every zone has its own geometry and no-market source metadata remains explicit',async()=>{
  const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
  const ids=new Set(geo.features.map(f=>({SE_3:'SE3',SE_4:'SE4',DK_2:'DK2'})[f.properties.zone]??f.properties.zone));
  assert.equal(ids.size,53);assert.deepEqual(geo.features.filter(f=>f.properties.status==='no-market').map(f=>f.properties.zone).sort(),['CY','IS','MT']);
- assert.equal(parseSelection('?zone=FR','2026-01-15T12:00Z',id=>ids.has(id)).zone,'FR');
- assert.equal(parseSelection('?zone=DE_LU','2026-01-15T12:00Z',id=>ids.has(id)).zone,'DE_LU');
- assert.equal(parseSelection('?zone=not-a-zone','2026-01-15T12:00Z',id=>ids.has(id)).zone,'SE4');
 });
 test('islands and border towns lie in their own zone',async()=>{
  const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
@@ -176,9 +163,9 @@ test('schematic placement uses a shared seam or the nearest separated polygon ed
 test('every catalogued zone pair has a finite deterministic schematic anchor including British subsea pairs',async()=>{
  const geo=JSON.parse(await readFile(new URL('../src/dashboard/assets/zones.geojson',import.meta.url)));
  const ids=new Map(geo.features.map(f=>[({SE_3:'SE3',SE_4:'SE4',DK_2:'DK2'})[f.properties.zone]??f.properties.zone,f.geometry]));
- const catalog=await readFile(new URL('../../src/demo/catalog.rs',import.meta.url),'utf8');
- // The actual current catalog, without fixing its size.
- const pairs=[...catalog.matchAll(/border!\("([^\"]+)", "([^\"]+)"\)/g)].map(([,a,b])=>[a,b]);
+ const catalog=JSON.parse(await readFile(new URL('../../src/live/europe_catalog.json',import.meta.url),'utf8'));
+ const pairs=catalog.borders.map(({a,b})=>[a,b]);
+ assert.ok(pairs.length>50);
  const resolve=pairAnchors(ids);
  for(const [a,b] of pairs){
   const anchor=resolve(a,b);assert.ok(anchor,`${a}↔${b} placement`);

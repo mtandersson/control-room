@@ -1,7 +1,5 @@
 //! Private real values, kept in a local SQLite database: SE1–SE4 in detail,
-//! an overview of Europe, and production and grid frequency. The default demo never constructs these routers
-//! or their client.
-//! See `docs/private-live.md`.
+//! an overview of Europe, and production and grid frequency. See `docs/private-live.md`.
 mod entsoe;
 mod epias;
 mod europe;
@@ -25,8 +23,10 @@ use crate::{
 
 use std::{ffi::OsString, net::SocketAddr, path::Path, sync::Arc};
 
-pub const OPT_IN: &str = "CONTROL_ROOM_ENABLE_PRIVATE_LIVE";
 pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
+/// For tests and development: no source is contacted, so only what the
+/// database already holds is shown, and nothing is written to it.
+pub const OFFLINE: &str = "CONTROL_ROOM_OFFLINE";
 /// Optional Rebase Grid API key. Without it the open tier is enough.
 pub const GRID_KEY: &str = "REBASE_GRID";
 /// Optional Fingrid open data API key. Without it Fingrid is not contacted.
@@ -53,17 +53,19 @@ pub enum StartError {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
-    #[error("private live flags accept only the value 1")]
-    Value,
+    #[error("{0} accepts only the value 1")]
+    Value(&'static str),
     #[error(
-        "private live mode binds loopback only; set CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 if access is otherwise restricted"
+        "Control Room binds loopback only; set {REMOTE_OPT_IN}=1 if access is otherwise restricted"
     )]
     Bind,
 }
 
 /// All private routes, reading over the network with whichever keys are set.
-/// The values on the map are collected from here on, also when nobody looks.
+/// The values on the map are collected from here on, also when nobody looks,
+/// unless `offline`, when no source is contacted at all.
 pub async fn router(
+    offline: bool,
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
@@ -81,10 +83,15 @@ pub async fn router(
         path: database.to_string_lossy().into_owned(),
         error,
     })?;
+    let store = if offline { store.only_read() } else { store };
     let (keyed, fingrid) = (grid_key.is_some(), fingrid_key.is_some());
     let entsoe = entsoe_key.is_some();
     // One shared client; each key still goes to its own origin only.
-    let (fetch, post, epias) = service::network(grid_key, fingrid_key, entsoe_key, epias)?;
+    let (fetch, post, epias) = if offline {
+        (service::no_fetch(), service::no_post(), None)
+    } else {
+        service::network(grid_key, fingrid_key, entsoe_key, epias)?
+    };
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();
     let (fetch, post) = grid::paced(fetch, post, pace.clone());
@@ -104,8 +111,10 @@ pub async fn router(
     let trend = trend::Trend::new(fetch.clone(), store.clone());
     let power = power::Power::new(fetch, post, store);
     let se = Arc::new(se);
-    tokio::spawn(se.clone().collect());
-    tokio::spawn(europe.clone().collect());
+    if !offline {
+        tokio::spawn(se.clone().collect());
+        tokio::spawn(europe.clone().collect());
+    }
     Ok(service::router(se)
         .merge(europe::router(europe))
         .merge(power::router(power))
@@ -118,27 +127,24 @@ pub fn failing_sources() -> usize {
     reach::REACH.down(std::time::Instant::now())
 }
 
-/// Whether the mode is on. `remote` allows a non-loopback bind, for container
-/// port mapping. The route still answers loopback `Host` names only.
-pub fn enabled(
-    enable: Option<OsString>,
-    remote: Option<OsString>,
-    bind: SocketAddr,
-) -> Result<bool, ConfigError> {
-    fn flag(value: Option<OsString>) -> Result<bool, ConfigError> {
-        match value {
-            None => Ok(false),
-            Some(v) if v == "1" => Ok(true),
-            _ => Err(ConfigError::Value),
-        }
+/// Whether a flag from the environment is set. Only the value 1 sets it.
+pub fn flag(name: &'static str, value: Option<OsString>) -> Result<bool, ConfigError> {
+    match value {
+        None => Ok(false),
+        Some(value) if value == "1" => Ok(true),
+        Some(_) => Err(ConfigError::Value(name)),
     }
-    if !flag(enable)? {
-        return Ok(false);
+}
+
+/// The values are for the owner only, so listening on anything but loopback
+/// takes `remote`, for container port mapping. The routes still answer loopback
+/// `Host` names only.
+pub fn check_bind(bind: SocketAddr, remote: bool) -> Result<(), ConfigError> {
+    if remote || bind.ip().is_loopback() {
+        Ok(())
+    } else {
+        Err(ConfigError::Bind)
     }
-    if !flag(remote)? && !bind.ip().is_loopback() {
-        return Err(ConfigError::Bind);
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -146,17 +152,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn off_by_default_and_loopback_unless_explicit() {
+    fn loopback_unless_explicit() {
         let local: SocketAddr = "127.0.0.1:8080".parse().unwrap();
         let open: SocketAddr = "0.0.0.0:8080".parse().unwrap();
-        let one = || Some(OsString::from("1"));
-        assert_eq!(enabled(None, None, open), Ok(false));
-        assert_eq!(enabled(one(), None, local), Ok(true));
-        assert_eq!(enabled(one(), None, open), Err(ConfigError::Bind));
-        assert_eq!(enabled(one(), one(), open), Ok(true));
+        assert_eq!(check_bind(local, false), Ok(()));
+        assert_eq!(check_bind(open, false), Err(ConfigError::Bind));
+        assert_eq!(check_bind(open, true), Ok(()));
+    }
+
+    #[test]
+    fn a_flag_is_set_by_one_only() {
+        assert_eq!(flag(OFFLINE, None), Ok(false));
+        assert_eq!(flag(OFFLINE, Some("1".into())), Ok(true));
         assert_eq!(
-            enabled(Some("true".into()), None, local),
-            Err(ConfigError::Value)
+            flag(OFFLINE, Some("true".into())),
+            Err(ConfigError::Value(OFFLINE))
         );
+    }
+
+    #[tokio::test]
+    async fn offline_asks_nobody_and_leaves_the_database_alone() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite");
+        let open = || router(true, None, None, None, None, Some(path.clone().into()));
+        for uri in [
+            "/api/v1/live/se",
+            "/api/v1/live/europe?zone=SE4",
+            "/api/v1/live/production?zone=SE4",
+            "/api/v1/live/frequency",
+            "/api/v1/live/mix?zone=SE4",
+            "/api/v1/live/trend?zone=SE4",
+        ] {
+            let request = axum::http::Request::get(uri)
+                .header("host", "localhost")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let answer = open().await.unwrap().oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), axum::http::StatusCode::OK, "{uri}");
+        }
+        // A refresh goes on after its request has been answered.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let file = format!("sqlite:{}", path.display());
+        let file = sqlx::SqlitePool::connect(&file).await.unwrap();
+        let noted: i64 = sqlx::query_scalar("SELECT count(*) FROM fetches")
+            .fetch_one(&file)
+            .await
+            .unwrap();
+        assert_eq!(noted, 0);
     }
 }

@@ -15,7 +15,6 @@ export const zones: FeatureCollection<Polygon | MultiPolygon, ZoneProperties> = 
     id: feature.properties.zone,
   })),
 };
-export const geometryId = (canonical: string) => zones.features.find(feature => feature.properties.internalId === canonical)?.id;
 
 export const zoneList = zones.features.map(feature => {
   const polygons = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates;
@@ -26,8 +25,3 @@ export const zoneList = zones.features.map(feature => {
 export const isGeometryZone = (id: string | null) => zoneList.some(item => item.id === id);
 
 export const zoneById = new Map(zoneList.map(zone=>[zone.id,zone]));
-export const hasMarketInGeometry = (id:string) => zoneById.has(id)&&zoneById.get(id)?.marketStatus!=='no-market';
-export const europeBounds: [[number,number],[number,number]] = [
-  [Math.min(...zoneList.map(z=>z.bounds[0])),Math.min(...zoneList.map(z=>z.bounds[1]))],
-  [Math.max(...zoneList.map(z=>z.bounds[2])),Math.max(...zoneList.map(z=>z.bounds[3]))],
-];

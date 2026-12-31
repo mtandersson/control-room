@@ -10,7 +10,7 @@ use super::gb;
 use super::grid::{self, Pace};
 use super::national::{self, National};
 use super::service::{Fetch, Post, allowed_in, loopback_host};
-use crate::demo::ZONES as PLACES;
+use crate::places::ZONES as PLACES;
 use crate::rights::Credit;
 use crate::rights::PRIVATE_LIVE_EUROPE_SCOPE;
 use crate::store::{Answer, Area, Key, Measure, Store, Value};

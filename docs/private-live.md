@@ -1,12 +1,16 @@
 # Private live views (SE1–SE4, Europe, production and frequency)
 
-Real values for the person running the instance. Off by default, never public.
+Real values for the person running the instance. For the owner only, never public.
 Which of them a public version may show is listed in the
 [public release review](public-release-review.md).
 
 ```sh
-CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 cargo run --locked
+cargo run --locked
 ```
+
+This is what the app shows. `CONTROL_ROOM_ENABLE_PRIVATE_LIVE`, which used to turn
+it on, is no longer read. `CONTROL_ROOM_OFFLINE=1` starts the server without
+contacting any source: only what the database already holds is shown, and nothing is written to it.
 
 ## Views
 
@@ -57,12 +61,12 @@ loopback only and state that you restrict access yourself:
 
 ```sh
 docker run --rm -v control-room-live:/data -p 127.0.0.1:8080:8080 \
-  -e CONTROL_ROOM_ENABLE_PRIVATE_LIVE=1 \
   -e CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 \
-  control-room:demo
+  control-room:local
 ```
 
-`ALLOW_REMOTE` removes the loopback bind check only. The route still answers
+Without `ALLOW_REMOTE` the server refuses to start on anything but loopback. The
+flag removes that check only. The route still answers
 requests for `localhost`, `127.0.0.1` or `::1` and nothing else, so a LAN name or
 address is refused. There is no authentication, so keep the port on loopback.
 
@@ -337,7 +341,7 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   eleven. What a page asks for goes before what is collected for the Europe view,
   and is not asked for if its turn is more than 20 seconds away.
 - Each source fails on its own. An earlier value is kept and marked stale;
-  synthetic values are never substituted.
+  made-up values are never substituted.
 - Access is checked against a separate rights registry whose grants are
   restricted to the local owner. Anonymous (public) viewers are denied. The review expires on
   30 December 2027, after which the sources show as unavailable until re-reviewed.

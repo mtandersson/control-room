@@ -3,8 +3,7 @@
 //! The registry is server-owned. Register exact, reviewed **upstream** series (not
 //! the name of an aggregator) and a canonical zone/border. Do not select policies
 //! from a client-supplied source name. A registry with no reviewed entries denies
-//! every operation. Demo observations must be generated separately, never obtained
-//! by changing the provenance label on a real observation.
+//! every operation.
 //!
 //! Check `authorize` before fetching, persisting, reading cached output, or building
 //! a response, including alternate formats. Findings are scoped to a single access;

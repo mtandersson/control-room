@@ -32,12 +32,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("control-room takes no arguments; see .env.example for its settings".into());
     }
     let bind = bind_address()?;
-    let private_live = private_live(bind).await?;
-    let mut router = http::router_for(Basemap::from_environment(), private_live.is_some());
-    if let Some(service) = private_live {
-        router = router.merge(service);
-        eprintln!("Private live view enabled: real values for the local owner only.");
-    }
+    let live = live(bind).await?;
+    let router = http::router_with_basemap(Basemap::from_environment()).merge(live);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Control Room: http://{}", listener.local_addr()?);
     axum::serve(listener, router)
@@ -53,17 +49,13 @@ fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
 }
 
 /// Owner-only real values.
-async fn private_live(
-    bind: SocketAddr,
-) -> Result<Option<axum::Router>, Box<dyn std::error::Error>> {
-    let enabled = live::enabled(
-        std::env::var_os(live::OPT_IN),
-        std::env::var_os(live::REMOTE_OPT_IN),
-        bind,
-    )
-    .map_err(|error| error.to_string())?;
-    if !enabled {
-        return Ok(None);
+async fn live(bind: SocketAddr) -> Result<axum::Router, Box<dyn std::error::Error>> {
+    // As text, because an error returned from main is printed by its fields.
+    let flag = |name| live::flag(name, std::env::var_os(name)).map_err(|error| error.to_string());
+    live::check_bind(bind, flag(live::REMOTE_OPT_IN)?).map_err(|error| error.to_string())?;
+    let offline = flag(live::OFFLINE)?;
+    if offline {
+        eprintln!("Offline: no source is contacted.");
     }
     let key = Confidential::from_env(live::GRID_KEY).ok();
     let fingrid = Confidential::from_env(live::FINGRID_KEY).ok();
@@ -79,9 +71,8 @@ async fn private_live(
     }
     let epias = username.zip(password);
     let database = std::env::var_os(live::DATABASE);
-    // As text, because an error returned from main is printed by its fields.
-    let router = live::router(key, fingrid, entsoe, epias, database).await;
-    Ok(Some(router.map_err(|error| error.to_string())?))
+    let router = live::router(offline, key, fingrid, entsoe, epias, database).await;
+    Ok(router.map_err(|error| error.to_string())?)
 }
 
 async fn shutdown_signal() {

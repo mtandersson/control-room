@@ -19,7 +19,6 @@
   import { DARK, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
-  let { openDemo }: { openDemo: () => void } = $props();
   const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History']] as const;
   type View = typeof VIEWS[number][0]|'sources'|'wall';
   const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' || asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
@@ -102,7 +101,7 @@
   {#if view === 'wall'}
     <h1 class="sr-only">Prices and physical flows</h1>
     <div class="wall-map">
-      <EnergyMap live bare {theme} {display} snapshot={data.shown} selected="" initialRegion="nordic" onSelect={() => {}} colorFor={scale.color} showPrice showFlow/>
+      <EnergyMap bare {theme} {display} snapshot={data.shown} selected="" onSelect={() => {}} colorFor={scale.color}/>
     </div>
     <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} onExit={closeWall}/></div>
   {:else}
@@ -122,7 +121,7 @@
   {:else if view === 'history'}
     <HistoryView {data} {theme} onSelect={selectZone}/>
   {:else}
-    <SourcesView {data} {openDemo}/>
+    <SourcesView {data}/>
   {/if}
   {/if}
 </main>

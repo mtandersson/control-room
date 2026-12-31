@@ -36,28 +36,17 @@ Svelte + TypeScript + Vite, MapLibre GL JS for a real geographic map, modular Ap
 
 Start with lightweight public-domain [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) coastlines and country background plus pinned, approximate [Electricity Spot bidding-zone shapes](https://electricity-spot.com/data#the-boundaries-and-why-they-exist), attributed CC BY 4.0 with Natural Earth credit. Use handles for selected zone and exact canonical border indicators independent of geometry versions. Load geometry once; update feature state and source data rather than recreating the map every refresh.
 
-For a richer OpenStreetMap basemap, use a legally obtained regional [Protomaps PMTiles archive](https://docs.protomaps.com/basemaps/downloads), with OSM credit and applicable ODbL/Produced Work notices. Extract Europe or Nordic region and bound maxzoom; do not hotlink or bulk-download from OSM's public tile server. Serve permitted archive via HTTP Range (206, correct 416 for invalid ranges) using the same Rust process. Bundle or author styles, glyphs/sprites with their own appropriate licences. Fallback to lightweight base if optional archive absent; no internet or account needed for synthetic demo. See [optional local-basemap setup and tests](local-basemap.md). Do not mix current boundaries into historical snapshots as exact historical geography.
+For a richer OpenStreetMap basemap, use a legally obtained regional [Protomaps PMTiles archive](https://docs.protomaps.com/basemaps/downloads), with OSM credit and applicable ODbL/Produced Work notices. Extract Europe or Nordic region and bound maxzoom; do not hotlink or bulk-download from OSM's public tile server. Serve permitted archive via HTTP Range (206, correct 416 for invalid ranges) using the same Rust process. Bundle or author styles, glyphs/sprites with their own appropriate licences. Fallback to lightweight base if optional archive absent; no account needed. See [optional local-basemap setup and tests](local-basemap.md). Do not mix current boundaries into historical snapshots as exact historical geography.
 
 References: [MapLibre style spec](https://maplibre.org/maplibre-style-spec/layers/), [ECharts canvas vs SVG](https://echarts.apache.org/handbook/en/best-practices/canvas-vs-svg/), [PMTiles in MapLibre](https://docs.protomaps.com/pmtiles/maplibre), [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/), [OSM copyright](https://www.openstreetmap.org/copyright).
 
 ## Frontend acceptance
 
-Verify 390px mobile and 1440px desktop, keyboard navigation, selection/copy, reduced motion, disabled WebGL table fallback. Test synthetic SE3↔SE4 and SE4↔DK2 signed flow reversal, zero vs missing, old data, negative day-ahead price, unpublished tomorrow, 23/25-hour local days, historical replay URL roundtrip, stale response not overwriting selection, PMTiles 206/416 and fallback/attribution. Compare actual provider data only after permissions and semantics have been verified.
+Verify 390px mobile and 1440px desktop, keyboard navigation, selection/copy, reduced motion, disabled WebGL table fallback. Test invented SE3↔SE4 and SE4↔DK2 signed flow reversal, zero vs missing, old data, negative day-ahead price, unpublished tomorrow, 23/25-hour local days, historical replay URL roundtrip, stale response not overwriting selection, PMTiles 206/416 and fallback/attribution. Compare actual provider data only after permissions and semantics have been verified.
 
-### Physical-flow selection and acceptance checks
+### Browser tests
 
-Select an unambiguous schematic path or a visible flow-label button, or use the
-keyboard-accessible pair/readings table if paths cross, labels are crowded,
-or WebGL is unavailable. The synthetic flow inspector shows one signed physical
-pair in MW, its step chart and selectable readings. Zone-price selection returns
-to the EUR/MWh chart; changing the metric never reuses a chart of the other
-unit. Copy view link preserves the exact selected synthetic pair and UTC
-interval.
-
-The local browser acceptance script `frontend/tests/dashboard-acceptance.browser.mjs`
-checks 1440/390 layouts, reduced motion, actual keyboard and clipboard selection,
-flow marker and line clicks, signed-MW chart/replay, and a delayed older snapshot
-that resolves after the newer selection. Run against an isolated loopback demo
-and a fresh Chromium debug profile; repeat with `--no-webgl` to deterministically
-deny the WebGL contexts before application initialization and verify the full
-text table and keyboard flow inspector still work.
+`node frontend/tests/run-browser.mjs` starts its own servers and a disposable
+Chromium. `live` covers the views, partial and failed answers, both themes, phone
+widths, keyboard and mouse on the map, and the tables without WebGL; `basemap` and
+`online-basemap` cover the optional background maps.

@@ -9,7 +9,7 @@
   import { chartTick, formatDay, formatValue, iso, stepPoints } from './model';
   const dayOf = (ms: number) => formatDay(iso(ms));
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
-  let { readings, from, to, reference, referenceLabel = 'Demo now', colorFor, ink, height = 230, dates = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean } = $props();
+  let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
   onMount(() => {

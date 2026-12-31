@@ -29,7 +29,22 @@ for _ in 1 2; do
 done
 docker volume rm "$volume" >/dev/null
 volume=''
-id=$(docker run --rm -d -p 127.0.0.1::8080 "$image")
+# Listening on every address takes the owner's word that access is restricted.
+id=$(docker run -d --network none "$image")
+for _ in $(seq 1 50); do
+  [[ $(docker inspect -f '{{.State.Running}}' "$id") == false ]] && break
+  sleep 0.1
+done
+refusal=$(docker logs "$id" 2>&1)
+code=$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$id")
+docker rm -f "$id" >/dev/null
+id=''
+if [[ "$code" != 'false 1' ]] || ! grep -q loopback <<<"$refusal"; then
+  echo "Did not refuse to start without CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE ($code): $refusal" >&2
+  exit 1
+fi
+id=$(docker run --rm -d -p 127.0.0.1::8080 -e CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 \
+  -e CONTROL_ROOM_OFFLINE=1 "$image")
 port=$(docker port "$id" 8080/tcp)
 for _ in $(seq 1 50); do
   if curl -fsS "http://$port/health/ready" >/dev/null 2>&1; then
