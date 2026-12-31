@@ -34,6 +34,10 @@ frequency.
 Selecting a flow shows which measure its share is based on. Areas, Links and
 History hold the rest; Sources is linked from the legend.
 
+Zooming in shows finer coasts and borders, then lakes and towns. They come with
+the app, so nothing is fetched from a map service. A configured basemap draws its
+own water and places instead.
+
 The price colours are relative by default: their limits follow the prices on
 screen. The legend and the wall screen can switch to a fixed scale (under 0,
 0–40, 40–80, 80–120, 120–200 and 200 €/MWh or more), where one price always has

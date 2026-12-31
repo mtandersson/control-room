@@ -82,3 +82,17 @@ export function labelCrossesFlow(box:LabelCandidate,line:ScreenSegment):boolean 
   }
   return true;
 }
+
+/** The zoom from which finer outlines, lakes and towns are shown. */
+export const DETAIL_ZOOM = 5.5;
+/** Name, longitude, latitude, population and whether it is a capital. */
+export type Town = [string, number, number, number, 0|1];
+
+/** The towns worth naming at a zoom: the closer, the smaller. */
+export function townLabels(places: Town[], zoom: number): PlaceLabel[] {
+  if (zoom < DETAIL_ZOOM) return [];
+  const smallest = zoom < 6 ? 500_000 : zoom < 7 ? 100_000 : zoom < 8 ? 40_000 : 0;
+  return places.filter(([, , , population, capital]) => capital || population >= smallest)
+    .map(([name, longitude, latitude, population, capital]) => ({ id: `${name}:${longitude}:${latitude}`, name, longitude, latitude,
+      kind: 'city', priority: (capital ? 200 : 30) + Math.log10(Math.max(1, population)) }));
+}

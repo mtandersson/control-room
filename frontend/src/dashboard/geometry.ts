@@ -1,12 +1,11 @@
 import type { FeatureCollection, Polygon, MultiPolygon } from 'geojson';
 import raw from './assets/zones.geojson?raw';
 export type ZoneProperties = { zone: string; name: string; status?: string; internalId?: string };
-const original = JSON.parse(raw) as FeatureCollection<Polygon | MultiPolygon, ZoneProperties>;
 
 /** Retain the source zone ID and map only our pilot IDs to canonical API IDs. */
-export const zones: FeatureCollection<Polygon | MultiPolygon, ZoneProperties> = {
+export const readZones = (json: string): FeatureCollection<Polygon | MultiPolygon, ZoneProperties> => ({
   type: 'FeatureCollection',
-  features: original.features.map(feature => ({
+  features: (JSON.parse(json) as FeatureCollection<Polygon | MultiPolygon, ZoneProperties>).features.map(feature => ({
     ...feature,
     properties: {
       ...feature.properties,
@@ -14,7 +13,8 @@ export const zones: FeatureCollection<Polygon | MultiPolygon, ZoneProperties> = 
     },
     id: feature.properties.zone,
   })),
-};
+});
+export const zones = readZones(raw);
 
 export const zoneList = zones.features.map(feature => {
   const polygons = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates;

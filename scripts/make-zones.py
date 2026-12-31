@@ -1,4 +1,4 @@
-"""Build frontend/src/dashboard/assets/zones.geojson.
+"""Build frontend/src/dashboard/assets/zones.geojson and zones-detail.geojson.
 
 Coasts and national borders come from Natural Earth 1:10m, so neighbours share
 one line. The lines between zones inside one country come from Electricity
@@ -66,17 +66,21 @@ for f in old['features']:
     # Islets and slivers too small to see even zoomed in.
     parts = [p for p in parts if p.area > min(0.003, biggest / 2)]
     features.append({'type': 'Feature', 'properties': f['properties'], 'geometry': mapping(MultiPolygon(parts))})
-with tempfile.TemporaryDirectory() as work:
-    full, small = os.path.join(work, 'full.geojson'), os.path.join(work, 'small.geojson')
-    with open(full, 'w') as file:
-        json.dump({'type': 'FeatureCollection', 'features': features}, file)
-    # Simplifies a shared line once, so neighbours stay joined.
-    subprocess.run(['npx', '--yes', 'mapshaper@0.6.121', '-i', full, 'snap', '-simplify', 'interval=1500', 'keep-shapes',
-                    '-clean', 'gap-fill-area=20km2', '-o', 'precision=0.001', small], check=True)
-    result = json.load(open(small))
 # mapshaper drops everything but the features.
 notes = {k: v for k, v in old.items() if k not in ('type', 'features')}
-notes['caveat'] = ('Modified by Control-Room: coasts and national borders from Natural Earth 1:10m, simplified to 1.5 km. '
-                   'Lines between zones inside one country keep the source accuracy of about 8 km.')
-with open(out, 'w') as file:
-    json.dump({'type': 'FeatureCollection', **notes, 'features': result['features']}, file, separators=(',', ':'), ensure_ascii=False)
+with tempfile.TemporaryDirectory() as work:
+    full = os.path.join(work, 'full.geojson')
+    with open(full, 'w') as file:
+        json.dump({'type': 'FeatureCollection', 'features': features}, file)
+    # The overview and, for a closer look, the same outlines with more points.
+    for path, interval, precision, size in (
+            (out, 1500, 0.001, '1.5 km'), (out.replace('.geojson', '-detail.geojson'), 300, 0.0001, '300 m')):
+        small = os.path.join(work, 'small.geojson')
+        # Simplifies a shared line once, so neighbours stay joined.
+        subprocess.run(['npx', '--yes', 'mapshaper@0.6.121', '-i', full, 'snap', '-simplify', f'interval={interval}',
+                        'keep-shapes', '-clean', 'gap-fill-area=20km2', '-o', 'force', f'precision={precision}', small], check=True)
+        notes['caveat'] = (f'Modified by Control-Room: coasts and national borders from Natural Earth 1:10m, simplified to {size}. '
+                           'Lines between zones inside one country keep the source accuracy of about 8 km.')
+        with open(path, 'w') as file:
+            json.dump({'type': 'FeatureCollection', **notes, 'features': json.load(open(small))['features']}, file,
+                      separators=(',', ':'), ensure_ascii=False)
