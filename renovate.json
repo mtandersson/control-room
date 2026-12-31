@@ -6,6 +6,7 @@
   "automergeStrategy": "rebase",
   "minimumReleaseAge": "14 days",
   "vulnerabilityAlerts": { "minimumReleaseAge": "14 days" },
+  "cargo": { "minimumReleaseAgePackageManagerSync": true },
   "packageRules": [
     {
       "description": "Major versions of the Svelte plugin require a matching major version of Vite",
