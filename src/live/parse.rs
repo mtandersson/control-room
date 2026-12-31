@@ -46,6 +46,24 @@ pub(super) fn steps(starts: &[DateTime<Utc>], label: Duration) -> Vec<Duration> 
         .collect()
 }
 
+/// Consumption up to the last whole hour. ENTSO-E gets a zone's hour in parts,
+/// and until all of it is there its values can be several times too high or low.
+/// They are not marked as such. Earlier gaps stay as they are.
+pub(super) fn whole_hours(mut values: &[Point]) -> &[Point] {
+    let hour = |v: &Point| v.start.timestamp().div_euclid(3600);
+    while let Some(newest) = values.last().map(hour) {
+        let (before, of_hour) = values.split_at(values.partition_point(|v| hour(v) < newest));
+        // The length of a value beside a gap can reach past the hour.
+        let end = (newest + 1) * 3600;
+        let covered = |v: &Point| v.end.timestamp().min(end) - v.start.timestamp();
+        if of_hour.iter().map(covered).sum::<i64>() >= 3600 {
+            break;
+        }
+        values = before;
+    }
+    values
+}
+
 /// One day of elprisetjustnu.se prices, converted to EUR/MWh.
 pub fn elpriset(bytes: &[u8]) -> Result<Vec<Point>, Invalid> {
     #[derive(Deserialize)]
@@ -389,6 +407,27 @@ mod tests {
         assert_eq!(monthly.gwh[1], [Some(3.0), Some(4.0)]);
         assert_eq!(monthly.gwh[3], [Some(7.0), None]);
         assert_eq!(scb(&page("Produktion")), Err(Invalid));
+    }
+
+    #[test]
+    fn hours_that_are_not_complete_are_left_out_at_the_end_only() {
+        let quarter = |minute: i64, length: i64| {
+            let start = DateTime::UNIX_EPOCH + Duration::minutes(minute);
+            Point::new(start, start + Duration::minutes(length), minute as f64)
+        };
+        let kept = |minutes: &[i64]| {
+            let values: Vec<Point> = minutes.iter().map(|&m| quarter(m, 15)).collect();
+            whole_hours(&values).len()
+        };
+        assert_eq!(kept(&[0, 15, 30, 45]), 4);
+        assert_eq!(kept(&[0, 15, 30, 45, 60, 75, 90]), 4);
+        // Two such hours, and a gap in an earlier one.
+        assert_eq!(kept(&[0, 15, 60, 75, 90, 105, 120, 135, 180]), 6);
+        assert_eq!((kept(&[0, 15, 30]), kept(&[])), (0, 0));
+        // A gap makes the value beside it look longer than it is.
+        let gap = [quarter(0, 15), quarter(15, 15), quarter(45, 30)];
+        assert!(whole_hours(&gap).is_empty());
+        assert_eq!(whole_hours(&[quarter(0, 60)]).len(), 1);
     }
 
     #[test]

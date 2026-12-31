@@ -658,8 +658,9 @@ impl Collector {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::net::iso;
-    use super::super::series::FLOW;
+    use super::super::series::{FLOW, LOAD};
     use super::*;
+    use chrono::DurationRound;
     use reqwest::Url;
     use serde_json::{Value as Json_, json};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -715,8 +716,12 @@ pub(super) mod tests {
             };
             let points: Vec<Json_> = (-40..=1)
                 .map(|h| {
-                    json!({"valid_time": iso(Utc::now() + Duration::hours(h) - Duration::minutes(1)),
-                        "value": value})
+                    let mut at = Utc::now() + Duration::hours(h) - Duration::minutes(1);
+                    // Only whole hours of consumption are shown.
+                    if name == LOAD {
+                        at = at.duration_trunc(Duration::hours(1)).unwrap();
+                    }
+                    json!({"valid_time": iso(at), "value": value})
                 })
                 .collect();
             let body = json!({"entity":entity,"name":name,"provider":provider,"unit":unit,

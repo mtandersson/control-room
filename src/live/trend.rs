@@ -5,6 +5,7 @@
 use super::catalog::{grid_entity, zone_id};
 use super::grid;
 use super::net::{Fetch, allowed_in, loopback_host, midnight};
+use super::parse::whole_hours;
 use crate::rights::Credit;
 use crate::rights::private_live::{PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_POWER_SCOPE};
 use crate::store::{self, Answer, Area, Fetched, Key, Store, Value};
@@ -198,7 +199,10 @@ impl Trend {
         let (from, to) = (midnight(first), midnight(today + Duration::days(1)));
         let found = self.store.read(measure.stored, &area, from, to).await?;
         let own = found.iter().find(|s| s.source == SOURCE);
-        view.days = own.map_or(Vec::new(), |s| daily(&s.values, first, today));
+        view.days = own.map_or(Vec::new(), |s| match measure.stored {
+            store::Measure::Load => daily(whole_hours(&s.values), first, today),
+            _ => daily(&s.values, first, today),
+        });
         if !view.days.is_empty() {
             view.source = Some(credit);
         }
@@ -316,9 +320,14 @@ mod tests {
             let path: Vec<&str> = url.path().split('/').collect();
             let (entity, name) = (path[4].to_owned(), path[6].to_owned());
             let unit = if name == PRICE.name { "EUR/MWh" } else { "MW" };
+            // A whole hour, and then a quarter that is far too high.
+            let hour = midnight(local_date(Utc::now()));
+            let rows = [0, 15, 30, 45, 60].map(|minute| {
+                let value = if minute < 60 { 40.0 } else { 400.0 };
+                serde_json::json!({"valid_time": iso(hour + Duration::minutes(minute)), "value": value})
+            });
             let body = serde_json::json!({"entity":entity,"name":name,"provider":"entsoe",
-                "unit":unit,"resolution":"PT60M",
-                "points":[{"valid_time": iso(Utc::now()), "value": 40.0}]});
+                "unit":unit,"resolution":"PT15M","points":rows});
             let down = down.load(Ordering::SeqCst);
             Box::pin(async move { (!down).then(|| serde_json::to_vec(&body).unwrap()) })
         })
@@ -338,6 +347,11 @@ mod tests {
         };
         let body = read(&service).await;
         assert_eq!((body.price.status, body.load.days.len()), ("ok", 1));
+        // The hour that is not complete counts for prices only.
+        assert_eq!(
+            (body.price.days[0].max, body.load.days[0].max),
+            (400.0, 40.0)
+        );
         // Five parts of a year for each of the two measures.
         assert_eq!(calls.load(Ordering::SeqCst), 10);
         let again = Trend::new(fake(calls.clone(), down.clone()), store.clone());
