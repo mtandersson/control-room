@@ -7,7 +7,7 @@ import { capacityOf } from './price-scale.ts';
  * says. */
 export const ENTSOE = 'entsoe';
 export type CapacityKind = 'nordic'|'core'|'ntc'|'offered';
-export type EuropeBorder = { a: string; b: string; flow: { at: string; mw: number; source?: string }|null; flow_status: string; capacity_kind: CapacityKind|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
+export type EuropeBorder = { price_spread?: number|null; a: string; b: string; flow: { at: string; mw: number; source?: string }|null; flow_status: string; capacity_kind: CapacityKind|null; capacity_now: Maximum|null; capacity_at_flow: Maximum|null };
 export type EuropeZone = { id: string; label: string; longitude: number; latitude: number; status: 'ok'|'stale'|'pending'|'unavailable'|'none'; price: { start: string; end: string; value: number }|null; source?: string; note?: string };
 export type EuropeSnapshot = {
   mode: 'private-live-europe'; generated_at: string; next_change_ms: number;

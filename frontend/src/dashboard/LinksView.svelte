@@ -21,7 +21,7 @@
     {#each states as state (state)}<p class="notice">{state}</p>{/each}
     <ConnectionTable borders={swedish} generatedAt={data.europe.generated_at}>
       {#each data.snapshot?.links ?? [] as link (link.name)}
-        <tr><th scope="row">{link.a} – {link.b}<small>{link.name}</small></th><td>—<small>Included in the pair above</small></td><td>—</td>
+        <tr><th scope="row">{link.a} – {link.b}<small>{link.name}</small></th><td>—<small>Included in the pair above</small></td><td>—</td><td>—</td><td>—</td>
           <td>{rounded(link.capacity_now?.a_to_b)} / {rounded(link.capacity_now?.b_to_a)}</td></tr>
       {/each}
     </ConnectionTable>
