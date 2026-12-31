@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.5.0](https://github.com/mtandersson/control-room/compare/v0.4.0...v0.5.0) (2026-12-30)
+
+
+### New features
+
+* **db:** list the schema versions that a database has had ([d9eab10](https://github.com/mtandersson/control-room/commit/d9eab10328cf51f3ba9c6c135a1c1ac20592f7cb)), refs [#179](https://github.com/mtandersson/control-room/issues/179)
+* **live:** add a button to switch between light and dark ([78216d4](https://github.com/mtandersson/control-room/commit/78216d4dfbe53a24f749734c28c86bef11b18700)), refs [#164](https://github.com/mtandersson/control-room/issues/164)
+* **live:** combine countries and bidding zones in the production mix ([bd1f091](https://github.com/mtandersson/control-room/commit/bd1f091c770eda1435141e3e22b73b0627bdba48)), refs [#168](https://github.com/mtandersson/control-room/issues/168)
+* **live:** list whole countries in the production mix ([7447fdc](https://github.com/mtandersson/control-room/commit/7447fdc26cab5a80aeba41a4f7c4f390efeae3bc)), refs [#167](https://github.com/mtandersson/control-room/issues/167)
+* **live:** move the map's arrows and zone names by dragging them ([ef4c9c6](https://github.com/mtandersson/control-room/commit/ef4c9c652bf4703c53125b2a60a48e20c46748cc)), refs [#170](https://github.com/mtandersson/control-room/issues/170)
+* **live:** say in the log and health check when a source stops answering ([6469782](https://github.com/mtandersson/control-room/commit/64697828a55d815d0c5f9dfcd8beac82216a87d9))
+* **map:** sharper coasts and shared borders between zones ([cb62384](https://github.com/mtandersson/control-room/commit/cb623849ada0ee750133c088406ffff30ba3ce21)), refs [#165](https://github.com/mtandersson/control-room/issues/165)
+
+
+### Bug fixes
+
+* **live:** keep all requests to the Grid API at one pace ([fcc1b7c](https://github.com/mtandersson/control-room/commit/fcc1b7c0b02764153877825ca35f4007272a55b0))
+* **live:** keep southern Sweden visible on phones and fold long tables ([248ab5e](https://github.com/mtandersson/control-room/commit/248ab5ecf11ff6070f995e659908c92592d5b54f))
+* **live:** keep the map steady while the time slider is dragged ([5d77884](https://github.com/mtandersson/control-room/commit/5d77884157cd7c7df7507b8d66d9816ccec0d40b)), refs [#166](https://github.com/mtandersson/control-room/issues/166)
+* **live:** keep the market index price and the controls in view ([f8364a1](https://github.com/mtandersson/control-room/commit/f8364a17594d4ccdb7b5d42f62ce0a090b249b6f))
+* **live:** keep the panel empty until an earlier hour is in ([b779276](https://github.com/mtandersson/control-room/commit/b779276fa4a6b6de7731dcefeca48b9ee0b80b9d))
+* **live:** make an earlier time obvious and drop expired prices ([652461a](https://github.com/mtandersson/control-room/commit/652461a6468a3d218fdd7928c9c93838f27851a3)), refs [#175](https://github.com/mtandersson/control-room/issues/175)
+* **live:** show the newest flow on Swedish borders ([69a4373](https://github.com/mtandersson/control-room/commit/69a437330be357744bbb55dc5311931034f843b1)), refs [#178](https://github.com/mtandersson/control-room/issues/178)
+* **live:** use the common area names in the European connections ([a571edb](https://github.com/mtandersson/control-room/commit/a571edb66b6ec5da4d43c15c75a8c9b5d86a2bdd))
+* **map:** make zone borders visible in dark mode ([3601be6](https://github.com/mtandersson/control-room/commit/3601be6f8d2d86f0d6c1bda9b3299011df0932c0)), refs [#163](https://github.com/mtandersson/control-room/issues/163)
+
 ## [0.4.0](https://github.com/mtandersson/control-room/compare/v0.3.0...v0.4.0) (2026-12-30)
 
 
