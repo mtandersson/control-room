@@ -73,7 +73,7 @@ const mix = (zone, level) => ({
 // Two days with a gap between them, the older one incomplete and negative.
 const day = (ago, mean, partial) => ({ date: new Date(Date.now() - ago * 24 * HOUR).toISOString().slice(0, 10), mean, min: mean - 1, max: mean + 1, partial });
 const trend = zone => ({ mode: 'private-live-trend', zone,
-  price: { status: 'ok', days: [day(4, -2, true), day(2, 40, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] },
+  price: { status: 'ok', days: [day(4, -2, true), day(3, 0, false), day(2, 40, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] },
   load: { status: 'ok', days: [{ ...day(3, 7000, false), missing: 'an invented region' }, day(2, 9000, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] } });
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
@@ -430,6 +430,27 @@ try {
   let rows = await trendRows();
   assert.equal(rows.length, 30);
   assert.ok(rows.some(r => /40.*39.*41/.test(r)) && rows.some(r => /-2.*-3.*-1.*Part of the day/.test(r)) && rows.some(r => /No value/.test(r)));
+  // Hover actual custom interval SVG bars and check the reported zero bar.
+  // Missing days have no bar and must not become zeros.
+  const chartTexts = section => evaluate(`[...document.querySelectorAll('${section} .chart svg text')].map(e=>e.textContent)`);
+  const barSelector = (section, fill) => `${section} .chart svg :is(path,rect)[fill="${fill}"]`;
+  const barCount = (section, fill) => evaluate(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length`);
+  const hoverBar = async (section, fill, index) => {
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
+    // ECharts changes the hovered bar's fill; wait for its normal style again.
+    await until(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length>${index}`);
+    const [x,y] = await evaluate(`(()=>{const bars=[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x);const bar=bars[${index}];bar.scrollIntoView({block:'center'});const r=bar.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+  };
+  const trendSection = 'section[aria-labelledby=trend-title]';
+  assert.equal(await barCount(trendSection, '#a9bfcd'),3, 'one custom bar per real value, including zero');
+  assert.ok(rows.some(r => /0.*-1.*1/.test(r)), 'measured zero stays in the table');
+  for (const [index, ago, value] of [[0,4,'-2'],[2,2,'40']]) {
+    const date = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Stockholm',dateStyle:'medium'}).format(new Date(day(ago,0,false).date+'T12:00Z'));
+    await hoverBar(trendSection,'#a9bfcd',index);
+    await until(`(()=>{const labels=[...document.querySelectorAll('${trendSection} .chart svg text')].map(e=>e.textContent);return labels.includes(${JSON.stringify(date)})&&labels.includes(${JSON.stringify(value)})})()`);
+  }
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
   await click('section[aria-labelledby=trend-title] button', 'Consumption');
   await until(`document.querySelector('section[aria-labelledby=trend-title] tbody').textContent.includes('9,000')`);
   assert.match(await evaluate(`document.querySelector('section[aria-labelledby=trend-title]').textContent`), /Incomplete on 1 day, the latest [\d-]+: without an invented region/);
@@ -494,6 +515,14 @@ try {
   await until(`document.querySelector('section[aria-labelledby=mix-title] .chart svg path')!==null`);
   assert.match(await mixRow(1), /^2025\* e\s*60\.0 %\s*20\.0 %\s*20\.0 %\s*1\.0$/);
   assert.match(await mixRow(2), /^2024\s*75\.0 %\s*25\.0 %\s*–\s*12\.0$/, 'zeros before the first wind power are unknown');
+  const mixSection = 'section[aria-labelledby=mix-title]';
+  assert.equal(await barCount(mixSection,'#00a888'),1,'missing wind year has no bar');
+  const mixLabels = await chartTexts(mixSection);
+  assert.ok(mixLabels.includes('60 %') && mixLabels.includes('75 %'));
+  assert.ok(mixLabels.every(label=>!/NaN|undefined/.test(label)));
+  await hoverBar(mixSection,'#e24d8b',1);
+  await until(`(()=>{const labels=[...document.querySelectorAll('${mixSection} .chart svg text')].map(e=>e.textContent).join(' ');return labels.includes('2025 (1 months), includes estimates')&&/Nuclear\\s+60\\.0 %\\s+0\\.60 TWh/.test(labels)&&/Total\\s+1\\.00 TWh/.test(labels)})()`);
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
   await click('section[aria-labelledby=mix-title] button', 'Months');
   await click('section[aria-labelledby=mix-title] button', 'Energy');
   await until(`/^2025-01 e\\s*0\\.60/.test(document.querySelector('section[aria-labelledby=mix-title] tbody tr')?.textContent.trim())`);
@@ -856,6 +885,14 @@ try {
   await click('section[aria-labelledby=trend-title] [role=alert] button','Try again');
   await click('section[aria-labelledby=mix-title] [role=alert] button','Try again');
   await until(`document.querySelector('section[aria-labelledby=trend-title] .chart svg')!==null && document.querySelector('section[aria-labelledby=mix-title] .chart svg')!==null`);
+  // Successful but empty series are not zero values or broken charts.
+  answers={...normal,
+    '/api/v1/live/trend': q=>{const body=trend(q.get('zone'));return {body:{...body,price:{...body.price,days:[]},load:{...body.load,days:[]}}};},
+    '/api/v1/live/mix': q=>({body:{...mix(q.get('zone'),q.get('level')),months:[]}}),
+  };
+  await open('/?view=history&zone=SE4');
+  await until(`document.querySelector('section[aria-labelledby=trend-title] .notice')?.textContent.includes('There are no values')&&document.querySelector('section[aria-labelledby=mix-title] .notice')?.textContent.includes('no monthly figures')`);
+  assert.equal(await evaluate(`document.querySelector('section[aria-labelledby=trend-title] .chart,section[aria-labelledby=mix-title] .chart')`),null);
   answers = { ...normal, '/api/v1/live/se': () => ({ body: { ...sweden, mode: 'synthetic' } }) };
   await open(); await until(`document.querySelector('[role=alert]')?.textContent.includes('Unexpected mode')`);
   answers = { ...normal };

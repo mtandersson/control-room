@@ -6,9 +6,11 @@
   import { GridComponent, MarkLineComponent, TooltipComponent } from 'echarts/components';
   import { SVGRenderer } from 'echarts/renderers';
   import type { EChartsType } from 'echarts/core';
+  import type { CustomSeriesOption, DefaultLabelFormatterCallbackParams } from 'echarts';
   import type { Reading } from './model';
   import { chartTick, formatDay, formatValue, iso, stepPoints } from './model';
   const dayOf = (ms: number) => formatDay(iso(ms));
+  const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
   let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false, zeroLine = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean; zeroLine?:boolean } = $props();
   let container: HTMLDivElement;
@@ -30,12 +32,19 @@
       series: [colorFor
         // One bar per delivery interval, coloured by its own price.
         ? { type: 'custom', markLine,
-          tooltip: { formatter: (p: any) => `${dates ? dayOf(p.value[0]) : chartTick(p.value[0]).replace('\n', ' ')}\n${formatValue(p.value[1])}` }, data: readings.map(r => [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
-          renderItem: (_: unknown, api: any) => {
-            const value = api.value(1) as number;
-            const [x0, y] = api.coord([api.value(0), value]), [x1, zero] = api.coord([api.value(2), 0]);
+          tooltip: { formatter: (p: DefaultLabelFormatterCallbackParams) => {
+            if (!Array.isArray(p.value)) return '';
+            const [start, value]: unknown[] = p.value;
+            if (!finite(start) || !finite(value) || !Number.isFinite(new Date(start).getTime())) return '';
+            return `${dates ? dayOf(start) : chartTick(start).replace('\n', ' ')}\n${formatValue(value)}`;
+          } }, data: readings.map(r => [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
+          renderItem: ((_, api) => {
+            const start = api.value(0), value = api.value(1), end = api.value(2);
+            if (!finite(start) || !finite(value) || !finite(end)) return;
+            const [x0, y] = api.coord([start, value]), [x1, zero] = api.coord([end, 0]);
+            if (![x0, y, x1, zero].every(finite)) return;
             return { type: 'rect', shape: { x: x0, y: Math.min(y, zero), width: Math.max(1, x1 - x0 - 0.5), height: Math.max(1.5, Math.abs(zero - y)) }, style: { fill: colorFor(value) } };
-          } }
+          }) satisfies NonNullable<CustomSeriesOption['renderItem']> }
         : { type: 'line', data, symbol: 'none', connectNulls: false, lineStyle: { color: ink ? ink.axis : '#73e0d1', width: 2 }, markLine }],
     }, { notMerge: true });
   });
