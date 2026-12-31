@@ -324,7 +324,13 @@ zone can take most of the open tier's 20 series a minute, and further reads here
 and in the other views then fail for a minute or so. A
 production read that failed is tried again after five minutes.
 
-For Germany `partial` holds solar and wind that ENTSO-E has no national figure
+Each type is in the answer once, from the sources that the server has chosen for
+it, and the page does not choose again. Where the last values are from a second
+source, or lack someone, the type has `partial`: `from` is the first of them and
+`missing` who they leave out. `generation_name` and `generation_note` say where
+the production is from.
+
+For Germany `partial` marks solar and wind that ENTSO-E has no national figure
 for, or none for the last four hours, which happens when one of the four grid
 operators does not report. With an `ENTSOE` token the operators' own control
 areas are then read, in the background at most every 15 minutes (five after a
@@ -335,8 +341,7 @@ failure), and those that report are added up for the intervals they all have.
   is `Luxembourg`, which is in the zone but in no German control area. While an
   operator is missing, Luxembourg is not named; it is a matter of tens of MW.
 - A sum over six hours old is left out, and so is one that is not over three
-  hours newer than the national figure. It goes on where that figure ends, so no
-  time is in both lists.
+  hours newer than the national figure. It goes on where that figure ends.
 - TenneT alone can be more than half of the wind, so a sum can be far too low.
   The page marks it as incomplete and does not compare it with what is usual,
   but counts it in the energy balance. The net on the map then has a `≥`.
@@ -376,8 +381,9 @@ asked for, and is not stored.
 
 ## Net import and energy balance
 
-Some zones have another source than ENTSO-E (`src/live/origins.rs`). Figures that
-lack someone are in `partial` and `consumption_partial`, with `missing`.
+Some zones have another source than ENTSO-E (`src/live/origins.rs`). The
+panel, the map, the balance and History all use that table. Figures that lack
+someone are marked with `partial`, as [above](#production-and-frequency).
 Consumption that lacks someone is shown but never compared. Production that does
 is counted in the balance, which then says that it is incomplete and who is
 missing. A net on the map that is over six hours old has its hour beside it.
@@ -495,13 +501,27 @@ History starts with a zone's average day-ahead price or actual total load per
 day, for 30 or 90 days, or per month for the last 13 months, as a stepped chart
 and a table. `GET /api/v1/live/trend?zone=SE3` returns the days: average, lowest
 and highest, and whether part of the day is missing. A day is a Central European
-calendar day. Both come from the Rebase Grid API (ENTSO-E). A zone is read when
-asked for, about 400 days in five requests per series the first time and the
-last 40 days after that, at most every six hours; the values are kept in the
-database and the daily figures worked out from them. Great Britain has no
-consumption here. The prices of zones with another currency are not read for this:
-they are the ones the server has collected since it was first started, converted
-with the rate of each day.
+calendar day. A zone is read when asked for, about 400 days in parts of at most 90
+the first time and the last 40 days after that, at most every six hours; the
+values are kept in the database and the daily figures worked out from them.
+
+The sources are those of the other views:
+
+- **Price:** ENTSO-E's, and in Sweden elprisetjustnu.se where that lacks a value.
+  The prices of zones with another currency, and of Cyprus, are not read for this:
+  they are the ones the server has collected since it was first started,
+  converted with the rate of each day where they are not in euro.
+- **Consumption:** the zone's own source in the [table](#net-import-and-energy-balance)
+  first. NED and EirGrid begin in late October 2026 in the Grid API. Earlier days,
+  and those where the own source has less than half as much of the day as the
+  next, are from ENTSO-E. A day is never of two sources. `missing` tells who a
+  day leaves out, which the page counts and names, since the level rises where
+  the complete figures begin.
+- **Great Britain:** Elexon's demand on the transmission grid, in parts of at most
+  28 days.
+
+If one of the sources fails, the state is `stale`; days it lacks can then be from
+the next one.
 
 ## Database
 

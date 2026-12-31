@@ -5,7 +5,7 @@ use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series};
 use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
-use super::origins::{CONSUMPTION, Kind, Origin, Read, TypeSeries, origins};
+use super::origins::{CONSUMPTION, Kind, Origin, Read, TypeSeries, described, origins};
 use super::parts::{self, Partial, Parts};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
@@ -108,8 +108,8 @@ fn measures(kind: Kind) -> &'static [Measure] {
 /// What a zone's origins of one kind come to.
 #[derive(Default)]
 struct Part {
-    /// The zone's own source.
-    source: &'static str,
+    /// The zone's own source has been added.
+    own: bool,
     read: Option<Fetched>,
     data: Vec<TypeSeries>,
     partial: Vec<Partial>,
@@ -118,8 +118,8 @@ impl Part {
     /// Adds the next origin and tells whether anything of it is used.
     fn add(&mut self, origin: &Origin, found: Dataset<TypeSeries>) -> bool {
         // One that follows stands for the state only when it is all there is.
-        if !origin.follows && self.source.is_empty() {
-            self.source = origin.source;
+        if !origin.follows && !self.own {
+            self.own = true;
             self.read = found.read;
         } else if self.data.is_empty() && !found.data.is_empty() {
             self.read = found.read;
@@ -155,6 +155,59 @@ impl Part {
         }
         used
     }
+}
+
+/// One type's values from the sources chosen for them.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "TypeSeries")]
+struct Shown {
+    #[serde(rename = "type")]
+    kind: String,
+    /// Average power in MW.
+    points: Vec<Value>,
+    /// Set where some of them are from a second source or lack someone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    partial: Option<Rest>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[ts(rename = "PartialFrom")]
+struct Rest {
+    /// The first of those values.
+    from: DateTime<Utc>,
+    /// Who they leave out. Empty when they are all there is.
+    missing: Vec<&'static str>,
+}
+
+/// Every type once, with what follows after its own figures.
+fn shown(own: Vec<TypeSeries>, rest: Vec<Partial>) -> Vec<Shown> {
+    let whole = |s: TypeSeries| Shown {
+        kind: s.kind,
+        points: s.points,
+        partial: None,
+    };
+    let mut all: Vec<Shown> = own.into_iter().map(whole).collect();
+    for part in rest {
+        let Some(first) = part.points.first() else {
+            continue;
+        };
+        let partial = Some(Rest {
+            from: first.start,
+            missing: part.missing,
+        });
+        match all.iter_mut().find(|s| s.kind == part.kind) {
+            Some(series) => {
+                series.points.extend(part.points);
+                series.partial = partial;
+            }
+            None => all.push(Shown {
+                kind: part.kind,
+                points: part.points,
+                partial,
+            }),
+        }
+    }
+    all
 }
 
 /// Sums to market days. A day with any interval missing is left out.
@@ -509,6 +562,7 @@ impl Power {
         };
         sources.extend(credit);
         sums.append(&mut generation.partial);
+        let (generation_name, generation_note) = described(zone);
         Ok(Production {
             mode: "private-live-production",
             generated_at: now,
@@ -519,14 +573,13 @@ impl Power {
                 .unwrap_or(PRODUCTION_RETRY)
                 .num_milliseconds(),
             zone: id,
-            generation_source: generation.source,
+            generation_name,
+            generation_note,
             generation_status: Fetched::status(generation.read),
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
-            generation: generation.data,
-            partial: sums,
+            generation: shown(generation.data, sums),
             consumption_status: Fetched::status(consumption.read),
-            consumption: consumption.data,
-            consumption_partial: consumption.partial,
+            consumption: shown(consumption.data, consumption.partial),
             settled_status: Fetched::status(settled.read),
             settled: all,
             sources,
@@ -618,17 +671,16 @@ pub(super) struct Production {
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
     zone: String,
-    generation_source: &'static str,
+    generation_name: &'static str,
+    /// What to know of the figures.
+    generation_note: Option<&'static str>,
     generation_status: Status,
     generation_fetched_at: Option<DateTime<Utc>>,
     /// Actual generation per type; types may end at different times.
-    generation: Vec<TypeSeries>,
-    /// What follows where a type's own figures end, and types that lack someone.
-    partial: Vec<Partial>,
+    generation: Vec<Shown>,
     consumption_status: Status,
     /// `load`, and what storage took in per type, which `load` leaves out.
-    consumption: Vec<TypeSeries>,
-    consumption_partial: Vec<Partial>,
+    consumption: Vec<Shown>,
     settled_status: Status,
     /// Settled net production per type and complete day; trails by days.
     settled: Vec<Day>,
@@ -836,7 +888,7 @@ mod tests {
                 "localhost",
             )
             .await;
-            assert_eq!(body["generation_source"], "rebase-energinet");
+            assert_eq!(body["generation_name"], described("DK2").0);
             let series = body["generation"].as_array().unwrap();
             assert_eq!(series.len(), 5);
             assert!(
@@ -950,9 +1002,14 @@ mod tests {
         power.production(zone.into(), entity, false).await.unwrap()
     }
     /// Type, value, number of values and who is missing.
-    fn brief(partial: &[Partial]) -> Vec<(&str, f64, usize, Vec<&str>)> {
-        let one = |p: &'_ Partial| (p.points[0].value, p.points.len(), p.missing.clone());
-        let all = partial.iter().map(|p| (p.kind.as_str(), one(p)));
+    fn brief(all: &[Shown]) -> Vec<(&str, f64, usize, Vec<&str>)> {
+        let of = |s: &'_ Shown| {
+            let rest = s.partial.clone()?;
+            let first = s.points.iter().position(|p| p.start == rest.from)?;
+            let points = &s.points[first..];
+            Some((points[0].value, points.len(), rest.missing))
+        };
+        let all = all.iter().filter_map(|s| Some((s.kind.as_str(), of(s)?)));
         all.map(|(kind, (value, count, missing))| (kind, value, count, missing))
             .collect()
     }
@@ -974,20 +1031,20 @@ mod tests {
         )
         .await;
         assert_eq!(
-            (body.generation_source, body.generation_status),
-            ("rebase-ned", Status::Ok)
+            (body.generation_name, body.generation_status),
+            (described("NL").0, Status::Ok)
         );
         let onshore = body.generation.iter().find(|s| s.kind == "wind_onshore");
         assert_eq!(onshore.unwrap().points[0].value, 4000.0);
         assert_eq!(
-            brief(&body.partial),
+            brief(&body.generation),
             [
                 ("nuclear", 501.0, 2, vec![]),
                 ("wind_onshore", 900.0, 2, vec!["most small plants"]),
             ]
         );
         assert_eq!(body.consumption[0].points[0].value, 9000.0);
-        assert_eq!(brief(&body.consumption_partial)[0].1, 7000.0);
+        assert_eq!(brief(&body.consumption)[0].1, 7000.0);
         assert_eq!(body.sources.len(), 4);
     }
 
@@ -1001,12 +1058,11 @@ mod tests {
             "NL",
         )
         .await;
-        assert!(body.generation.is_empty() && body.consumption.is_empty());
         assert_eq!(
-            brief(&body.partial),
+            brief(&body.generation),
             [("wind_onshore", 900.0, 5, vec!["most small plants"])]
         );
-        assert_eq!(body.consumption_partial[0].points.len(), 5);
+        assert_eq!(brief(&body.consumption)[0].2, 5);
     }
 
     #[test]
@@ -1053,7 +1109,7 @@ mod tests {
         .await;
         assert_eq!(body.generation[0].kind, "hydro_run_of_river_and_poundage");
         assert_eq!(
-            brief(&body.partial),
+            brief(&body.generation),
             [("solar", 50.0, 5, vec!["unlicensed plants"])]
         );
         assert_eq!(body.consumption[0].points[0].value, 130.0);
@@ -1066,15 +1122,15 @@ mod tests {
         const NORTH: Told = ("GB-NIR", "smartgriddashboard", LOAD, "MW", 700.0, 1);
         let body = body_of(grid_with(&[REPUBLIC, SOUTH, NORTH]), "IE_SEM").await;
         assert_eq!(body.consumption[0].points[0].value, 4800.0);
-        assert!(body.consumption_partial.is_empty());
+        assert!(brief(&body.consumption).is_empty());
 
         // Also beside what storage takes in, which is for the whole island.
         const PUMPING: Told = ("SEM", "entsoe", STORED, "MW", 90.0, 1);
         let body = body_of(grid_with(&[REPUBLIC, PUMPING]), "IE_SEM").await;
-        assert_eq!(body.consumption.len(), 1);
+        assert_eq!(body.consumption.len(), 2);
         assert_eq!(body.consumption[0].kind, "hydro_pumped_storage");
         assert_eq!(
-            brief(&body.consumption_partial),
+            brief(&body.consumption),
             [("load", 4000.0, 5, vec!["Northern Ireland"])]
         );
         assert_eq!(body.consumption_status, Status::Ok);

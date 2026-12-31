@@ -64,10 +64,10 @@ export function dayStart(ms: number, daysOffset = 0): number {
   midnightCache.set(target,high);
   return high;
 }
-export async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal): Promise<T> {
+export async function getJson<T>(path: string, params: Record<string, string>, signal: AbortSignal, seconds = 60): Promise<T> {
   const query = new URLSearchParams(params);
   // A stalled connection must fail, or the page would never ask again.
-  const result = await fetch(`${path}?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) })
+  const result = await fetch(`${path}?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(seconds * 1000)]) })
     .catch(failure => { throw failure?.name === 'TimeoutError' ? new Error('The server did not answer in time.') : failure; });
   if (!result.ok) throw new Error(`Data unavailable (${result.status}).`);
   return await result.json() as T;

@@ -4,9 +4,7 @@
 use super::grid::{self, Series};
 use crate::store::{Area, Value};
 use chrono::{DateTime, Duration, Utc};
-use serde::Serialize;
 use std::collections::BTreeMap;
-use ts_rs::TS;
 
 pub(super) const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
 pub(super) const REALISED_LOAD: &str = "consumption.realised_load.";
@@ -30,9 +28,8 @@ pub(super) const CONSUMPTION: [(&str, &str); 3] = [
     ),
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct TypeSeries {
-    #[serde(rename = "type")]
     pub kind: String,
     /// Average power in MW.
     pub points: Vec<Value>,
@@ -69,7 +66,7 @@ pub(super) struct Origin {
     pub source: &'static str,
     pub rights: &'static str,
     prefix: &'static str,
-    unit: &'static str,
+    pub unit: &'static str,
     /// Grid entities that are added up, where it is not the zone's own.
     parts: &'static [&'static str],
     /// The area in the database that the figures are for, where it is not the zone.
@@ -210,6 +207,37 @@ pub(super) fn origins(zone: &str) -> &'static [Origin] {
     }
 }
 
+/// Those that the zone's load is taken from, the best first. Others of the kind
+/// are only there for what storage takes in.
+pub(super) fn loads(zone: &str) -> impl Iterator<Item = &'static Origin> {
+    let mut own = false;
+    let of_load = origins(zone).iter().filter(|o| o.kind == Kind::Consumption);
+    of_load.filter(move |o| o.follows || !std::mem::replace(&mut own, true))
+}
+
+/// What to call the sources of a zone's production, and what to know of them.
+pub(super) fn described(zone: &str) -> (&'static str, Option<&'static str>) {
+    match zone {
+        "DK_1" | "DK2" => ("Energinet via Rebase (preliminary)", None),
+        "GB" => (
+            "Elexon",
+            Some(
+                "Production and consumption are for the transmission grid. What small plants \
+                 on the local grids deliver is in neither.",
+            ),
+        ),
+        "NL" => (
+            "NED and ENTSO-E via Rebase",
+            Some(
+                "NED counts small plants too, but is hours late. Newer figures are from \
+                 ENTSO-E, which lacks most of them.",
+            ),
+        ),
+        "TR" => ("EPİAŞ via Rebase", None),
+        _ => ("ENTSO-E via Rebase", None),
+    }
+}
+
 /// Whether ENTSO-E's figure for the type is far too low in the zone.
 pub(super) fn entsoe_lacks(zone: &str, kind: &str) -> bool {
     origins(zone)
@@ -262,17 +290,19 @@ impl Origin {
     }
     /// The page's values in MW, or `None` if it is not what was asked for.
     pub(super) fn values(&self, series: &Series) -> Option<Vec<Value>> {
-        let mut values = series.values(self.unit)?;
+        Some(self.in_mw(series.values(self.unit)?))
+    }
+    pub(super) fn in_mw(&self, mut values: Vec<Value>) -> Vec<Value> {
         let mwh = match self.unit {
             "kWh" => 0.001,
             "MWh" => 1.0,
-            _ => return Some(values),
+            _ => return values,
         };
         // Energy over the length that it is labelled with.
         for v in &mut values {
             v.value *= mwh * 3600.0 / (v.end - v.start).num_seconds() as f64;
         }
-        Some(values)
+        values
     }
     /// What was read of all pages, as it is to be stored. `parts` holds one read
     /// per entity.
@@ -392,6 +422,17 @@ mod tests {
         }
         assert!(entsoe_lacks("NL", "wind_onshore"));
         assert!(!entsoe_lacks("NL", "nuclear") && !entsoe_lacks("SE_3", "wind_onshore"));
+    }
+
+    #[test]
+    fn a_zone_without_a_source_of_its_own_has_its_load_from_entsoe() {
+        let sources = |zone| loads(zone).map(|o| o.source).collect::<Vec<_>>();
+        // Also what the Swedish figures are collected from.
+        assert_eq!(sources("SE3"), ["rebase-entsoe"]);
+        assert_eq!(sources("NL"), ["rebase-ned", "rebase-entsoe"]);
+        assert_eq!(sources("IE_SEM"), ["rebase-eirgrid", "rebase-entsoe"]);
+        // The other one is only there for storage.
+        assert!(loads("IE_SEM").nth(1).unwrap().follows);
     }
 
     #[test]

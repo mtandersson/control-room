@@ -1,5 +1,5 @@
 /** The values of the production and frequency routes, as the panels show them. */
-import type { Production, TypeSeries, Usual } from './api';
+import type { Credit, Production, Usual } from './api';
 
 const NAMES: Record<string, string> = {
   offshore_wind: 'Offshore wind', onshore_wind: 'Onshore wind', plants_ge_100mw: 'Plants ≥ 100 MW', plants_lt_100mw: 'Plants < 100 MW',
@@ -29,22 +29,11 @@ function usualAt(hours: Usual['types'][number]['hours'], ms: number): Range|null
   const mid = (key: keyof Range) => a[key] + (b[key] - a[key]) * part;
   return { low: mid('low'), normal: mid('normal'), high: mid('high') };
 }
-/** Where production is from, by its name in the answer, and what to know of it. */
-const SOURCES: Record<string, { name: string; note?: string }> = {
-  'rebase-energinet': { name: 'Energinet via Rebase (preliminary)' },
-  elexon: { name: 'Elexon', note: 'Production and consumption are for the transmission grid. What small plants on the local grids deliver is in neither.' },
-  'rebase-ned': { name: 'NED and ENTSO-E via Rebase', note: 'NED counts small plants too, but is hours late. Newer figures are from ENTSO-E, which lacks most of them.' },
-  'rebase-epias': { name: 'EPİAŞ via Rebase' },
-};
-export const sourceOf = (production: Production|null) => SOURCES[production?.generation_source ?? ''] ?? { name: 'ENTSO-E via Rebase' };
-/** Every type once: the national figure, and from where it ends the sum of the
- * operators that report. `short` is when that begins, if it lacks someone. */
+/** Every type with who its newest values lack, and from when. */
 export function generationOf(production: Production) {
-  const parts = new Map((production.partial ?? []).map(p => [p.type, p]));
-  const own = new Set(production.generation.map(g => g.type));
-  return [...production.generation, ...(production.partial ?? []).filter(p => !own.has(p.type)).map(p => ({ type: p.type, points: [] as TypeSeries['points'] }))].map(g => {
-    const part = parts.get(g.type);
-    return { type: g.type, points: [...g.points, ...part?.points ?? []], missing: part?.missing ?? [], short: part?.missing.length && part.points.length ? Date.parse(part.points[0].start) : Infinity };
+  return production.generation.map(g => {
+    const missing = g.partial?.missing ?? [];
+    return { ...g, missing, short: missing.length ? Date.parse(g.partial!.from) : Infinity };
   });
 }
 /** The newest value of each type, largest first, beside what is usual for its
@@ -77,6 +66,8 @@ export function blamed(silent: Silent[], missing: number): { names: string[]; si
   if (silent.reduce((sum, s) => sum + (s.usual?.normal ?? 0), 0) * 3 < missing || missing <= 0 || !silent.length) return null;
   return { names: silent.map(s => s.name.toLowerCase()), since: silent.every(s => s.since === silent[0].since) ? silent[0].since : null };
 }
+/** NED asks for its logo wherever its figures are used. */
+export const fromNed = (sources: Credit[]) => sources.some(s => new URL(s.source).hostname === 'ned.nl');
 /** "wind and offshore wind without TenneT, solar without Amprion and TenneT". */
 export function lacking(rows: Pick<MixRow, 'name'|'missing'>[]): string {
   const without = (r: Pick<MixRow, 'missing'>) => listed(r.missing);

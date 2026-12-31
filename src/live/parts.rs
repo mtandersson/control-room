@@ -10,12 +10,10 @@ use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Key, Measure, Store, Value};
 use chrono::{DateTime, Duration, Utc};
 use futures_util::{StreamExt, stream};
-use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex},
 };
-use ts_rs::TS;
 
 pub(super) const ZONE: &str = "DE_LU";
 const SOURCE: &str = "entsoe";
@@ -48,10 +46,8 @@ const TYPES: [(&str, &str, &[Operator]); 3] = [
     ("wind_onshore", "B19", &[HERTZ, AMPRION, TENNET, TRANSNET]),
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, TS)]
-#[ts(rename = "PartialSeries")]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Partial {
-    #[serde(rename = "type")]
     pub(super) kind: String,
     /// What the others produced together, only for intervals that all have,
     /// from where the national figure ends.

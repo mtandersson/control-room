@@ -103,13 +103,20 @@ function dayBalance(now: number, generation: Hours[], load: Hours, storage: Hour
 const lackingAt = (types: (ReturnType<typeof generationOf>[number] & { hours: Hours })[], at: number) =>
   lacking(types.filter(s => at + HOUR > s.short && s.hours.has(at)).map(s => ({ name: typeName(s.type), missing: s.missing })));
 
+/** Consumption, apart from the values that lack someone. */
+function loadOf(production: Production) {
+  const load = production.consumption.find(s => s.type === 'load');
+  const points = load?.points ?? [], missing = load?.partial?.missing ?? [];
+  const from = missing.length ? Date.parse(load!.partial!.from) : Infinity;
+  return { whole: points.filter(p => Date.parse(p.start) < from), short: { missing, points: points.filter(p => Date.parse(p.start) >= from) } };
+}
 /** What a zone produced, exchanged and used in the newest hour that all of it
  * is reported for. `flows` holds each of the zone's borders once. */
 export function zoneBalance(zone: string, production: Production, flows: FlowSeries[], now = Date.now()): Balance {
   const named = (list: Production['generation']) => list.map(s => ({ name: typeName(s.type), type: s.type, hours: hourly(s.points) }));
   const types = generationOf(production).map(s => ({ ...s, name: typeName(s.type), hours: hourly(s.points) }));
   const generation = types, used = named(production.consumption);
-  const load = used.find(s => s.type === 'load')?.hours ?? new Map();
+  const { whole, short } = loadOf(production), load = hourly(whole);
   const stores = used.filter(s => s.type !== 'load');
   const borders = flows.map(f => ({ name: `flow ${shortZone(f.a)}–${shortZone(f.b)}`, sign: f.b === zone ? 1 : -1, hours: hourly(f.points) }));
 
@@ -120,8 +127,8 @@ export function zoneBalance(zone: string, production: Production, flows: FlowSer
   const at = made.length && load.size && (crossed.length || !flows.length) ? newestShared([...made, ...crossed, ...charged, load]) : null;
   // Consumption that lacks someone is shown when there is no other, but never
   // compared with production that does not.
-  const part = load.size ? undefined : production.consumption_partial?.find(s => s.type === 'load');
-  const shownLoad = part ? hourly(part.points) : load;
+  const part = !load.size && short.points.length > 0;
+  const shownLoad = part ? hourly(short.points) : load;
   const madeAt = at ?? newestShared(made), crossedAt = at ?? newestShared(crossed), loadAt = at ?? newestShared([shownLoad]);
   const sum = (hour: number|null, values: (number|undefined)[]): Reading|null => {
     const known = values.filter(v => v !== undefined);
@@ -139,7 +146,7 @@ export function zoneBalance(zone: string, production: Production, flows: FlowSer
   const absent = (hour: number|null, series: { name: string; hours: Hours }[], prefix = '') =>
     hour === null ? [] : series.filter(s => !s.hours.has(hour)).map(s => prefix + s.name);
   return {
-    at, ...result, loadLacks: part ? listed(part.missing) : '',
+    at, ...result, loadLacks: part ? listed(short.missing) : '',
     lacks: madeAt === null ? '' : lackingAt(types, madeAt),
     day: dayBalance(now, generation.map(s => s.hours), load, stores.map(s => s.hours), borders),
     difference: at === null ? null : mw(result.production) + mw(result.imports) - mw(result.load) - mw(result.storage) - mw(result.exports),
@@ -175,18 +182,17 @@ function netHours(data: Production) {
   const values = new Map<number, {at:number; generated:number; used:number; net:number; lacks:string}>();
   if (data.generation_status !== 'ok' || data.consumption_status !== 'ok') return values;
   const types = generationOf(data).map(s => ({ ...s, hours: hourly(s.points) })), made = types.map(s => s.hours);
-  const load = data.consumption.find(s => s.type === 'load');
-  if (!load) return values;
+  const load = loadOf(data).whole;
   const stores = data.consumption.filter(s => s.type !== 'load').map(s => hourly(s.points));
   // Match zoneBalance: intermittent plants and charging only count when reported.
   const required = steady(made);
   if (!required.length) return values;
   // One that stopped being reported nationally is not a plant that ran now and
   // then: without it an hour would look like a shortage.
-  const stopped = new Set(data.partial?.map(p => p.type));
+  const stopped = new Set(data.generation.filter(g => g.partial).map(g => g.type));
   required.push(...types.filter(s => stopped.has(s.type)).map(s => s.hours));
   required.push(...steady([...made, ...stores]).filter(h => stores.includes(h)));
-  for (const [at, demand] of hourly(load.points)) {
+  for (const [at, demand] of hourly(load)) {
     if (!required.every(series => series.has(at))) continue;
     const sum = (series: Hours[]) => series.reduce((total, hours) => total + (hours.get(at) ?? 0), 0);
     const generated = sum(made), used = demand + sum(stores);
@@ -206,7 +212,7 @@ export function localNetSeries(data: Production) {
   const recent = (series: Production['generation']) => series.map(s => ({
     ...s, points: s.points.filter(p => Date.parse(p.start) >= cutoff)
   }));
-  const live = netHours({...data, generation:recent(data.generation), partial:data.partial, consumption:recent(data.consumption)});
+  const live = netHours({...data, generation:recent(data.generation), consumption:recent(data.consumption)});
   return {history, latest: live.get(Math.max(...live.keys())) ?? null};
 }
 

@@ -4,7 +4,9 @@
   import { onMount, untrack } from 'svelte';
   import PriceChart from './PriceChart.svelte';
   import { dayStart, formatValue, getJson, iso } from './model';
-  import { perDay, perMonth } from './trend-model';
+  import { leftOut, perDay, perMonth } from './trend-model';
+  import { fromNed, listed } from './live-power';
+  import NedCredit from './NedCredit.svelte';
   import type { Row } from './trend-model';
   import type { Theme } from './theme';
   let { zone, anchors, theme, onSelect }: { zone: string; anchors: ZoneAnchor[]; theme: Theme; onSelect: (id: string) => void } = $props();
@@ -25,7 +27,8 @@
     void attempt; void now;
     if (untrack(() => trend)?.zone !== zone) trend = null;
     error = '';
-    getJson<Trend>('/api/v1/live/trend', asked, request.signal)
+    // Without a key to the Grid API, a zone with two sources takes over a minute.
+    getJson<Trend>('/api/v1/live/trend', asked, request.signal, 180)
       .then(result => { if (result.mode !== 'private-live-trend') throw new Error(); trend = result; })
       .catch(() => { if (!request.signal.aborted) error = 'The history is unavailable.'; });
     return () => request.abort();
@@ -40,7 +43,11 @@
   let readings = $derived(rows.flatMap(r => r.value === null ? [] : [{ start: midnight(r.first), end: midnight(r.after), value: r.value, unit: '', source: '', quality: 'reported' }]));
   let unit = $derived(measure === 'price' ? '€/MWh' : 'MW');
   const figure = (value: number|null) => value === null ? '–' : formatValue(measure === 'price' ? Math.round(value * 10) / 10 : Math.round(value));
-  const noteFor = (r: Row) => r.value === null ? 'No value' : !r.partial ? '' : range === 'year' ? 'Not the whole month' : 'Part of the day';
+  let short = $derived(series && rows.length ? leftOut(series.days, rows[0].first, rows.at(-1)!.after) : []);
+  const noteFor = (r: Row) => r.value === null ? 'No value' : [
+    r.partial && (range === 'year' ? 'Not the whole month' : 'Part of the day'),
+    r.missing.length && `${range === 'year' ? 'Days without' : 'Without'} ${listed(r.missing)}`,
+  ].filter(Boolean).join('. ');
 </script>
 <section class="panel" aria-labelledby="trend-title">
   <h2 id="trend-title">Price and consumption · {name}</h2>
@@ -61,12 +68,13 @@
   {#if error || series?.status === 'unavailable'}
     <p class="error" role="alert">{error || 'There are no figures for this zone, or the source did not answer. It is asked again after five minutes at the earliest.'} <button type="button" onclick={() => attempt++}>Try again</button></p>
   {:else if !series}
-    <p role="status">Reading a year of values… The first time can take a minute.</p>
+    <p role="status">Reading a year of values… The first time can take a minute or two.</p>
   {:else if !readings.length}
     <p class="notice">There are no values for {name} in this period.</p>
   {:else}
     <h3>Average per {range === 'year' ? 'month' : 'day'}, {unit}</h3>
     <PriceChart {readings} from={midnight(rows[0].first)} to={midnight(rows.at(-1)!.after)} reference="" colorFor={() => theme.axis} ink={theme} dates/>
+    {#each short as s (s.who)}<p class="notice short">Incomplete on {s.days} {s.days === 1 ? 'day' : 'days'}, the latest {s.last}: without {s.who}. Those figures are too low to compare with complete ones.</p>{/each}
     <details><summary>Values as a table</summary>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
       <div class="table-scroll" role="region" aria-label="History values" tabindex="0"><table>
@@ -78,9 +86,11 @@
       Days are Central European time. {measure === 'price' ? 'Day-ahead auction price; the lowest and highest are single delivery intervals.' : 'Actual total load, up to the last whole hour; the newest values can still be revised.'}
       An average covers only the values there are.
       {#if series.status === 'stale'}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
-      {#if series.source}<a href={series.source.source} rel="noreferrer" target="_blank">{series.source.attribution}</a> (<a href={series.source.terms} rel="noreferrer" target="_blank">terms</a>){/if}
+      {#if series.note}{series.note}{/if}
+      {#each series.sources as credit, i (credit.attribution)}{i ? ', ' : ''}<a href={credit.source} rel="noreferrer" target="_blank">{credit.attribution}</a> (<a href={credit.terms} rel="noreferrer" target="_blank">terms</a>){/each}
       {#if series.rate_source}Converted to € with the rate of each day: <a href={series.rate_source.source} rel="noreferrer" target="_blank">{series.rate_source.attribution}</a> (<a href={series.rate_source.terms} rel="noreferrer" target="_blank">terms</a>){/if}
     </p>
+    {#if fromNed(series.sources)}<NedCredit/>{/if}
   {/if}
 </section>
 <style>
@@ -93,6 +103,7 @@
   .group button:last-child { border-radius:0 7px 7px 0; }
   .group button[aria-pressed=true] { font-weight:650; z-index:1; }
   h3 { font-size:14px; }
+  .short { color:var(--map-warn); }
   summary { cursor:pointer; min-height:28px; font-size:13px; }
   .table-scroll { overflow:auto; max-height:380px; margin-top:8px; }
   th, td { text-align:right; white-space:nowrap; padding:7px 10px; }
