@@ -50,7 +50,7 @@
     <NetLine {data}/>
   {/if}
 </aside>
-<section class="panel"><ZoneBalance zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/></section>
+<section class="panel"><ZoneBalance now={data.now} flowStale={data.connections.some(b => b.flow_status === 'stale')} zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/></section>
 <section class="panel"><ProductionBars production={data.production} usual={data.usual} error={data.productionError}/></section>
 {#if data.snapshot && data.swedish}
   <div class="live-charts">

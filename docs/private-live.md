@@ -305,6 +305,50 @@ above it, but for that hour.
 - Without a shared hour, each part shows its own and there is no difference.
   Great Britain and Ireland have no consumption series, for example.
 
+### Last 24 hours
+
+The zone panel and Areas view also compare the 24 finished UTC hours before
+the current hour. Only hours covered in full, without gaps or overlaps, by load,
+every returned production and charging series, and every listed border count.
+A measured zero counts; an unread border does not. A zone without a physical
+connection needs no flow series. The page shows coverage and the last comparable
+hour if it lags; it does not fill gaps or scale the sample to an entire day.
+
+The signed gap is (incoming energy − outgoing energy) / the larger total, for
+the same hours on both sides. A daily estimate needs at least 18 hours and a
+nonzero total. We flag a gap of at least 5% only if at least three quarters
+of the compared hours individually exceed or equal 5% in the same direction.
+These are screening thresholds, not accuracy guarantees. A sporadic spike is
+not evidence of a persistent gap. Positive suggests reported consumption may be
+low; negative suggests reported production may be low. Neither proves which
+meter or source is wrong. Losses, storage, missing generation types or inconsistent
+border coverage can matter. No observations are corrected by this diagnostic.
+
+### National sources for checking a discrepancy
+
+- **Bosnia and Herzegovina:** [NOSBiH's daily table](https://www.nosbih.ba/hr/ees/graf-potrosnje/)
+  shows hourly actual and planned generation and consumption. Select the same
+  day and compare the actual columns, not the schedule.
+- **Belgium:** Elia publishes [quarter-hour total load (ODS001)](https://opendata.elia.be/explore/dataset/ods001/)
+  and [quarter-hour generation by fuel (ODS201)](https://opendata.elia.be/explore/dataset/ods201/).
+  Use measured load (includes distribution and estimated losses), compare matching
+  UTC intervals, and verify control-area, embedded generation and storage scope.
+  The anonymous API at
+  `/api/explore/v2.1/catalog/datasets/{dataset}/records` returns UTC
+  `datetime`, `resolutioncode` and actual `totalload` or `generatedpower`.
+  The two fuel classifications describe the same rows, not two generation totals.
+  See [Elia's CC BY 4.0 licence and attribution](https://opendata.elia.be/pages/licence/).
+- **Moldova:** [Moldelectrica's operational data](https://moldelectrica.md/en/activity/operative_info)
+  distinguishes actual and scheduled load/generation and exchanges with Romania
+  and Ukraine. Its renewables figure covers transmission-connected plants only.
+  [Historical border flows](https://moldelectrica.md/ro/electricity/cross_border_flows)
+  are offered as JSON, XML and XLS.
+
+These are cross-checks, not automatic replacements. Matching scope, revisions,
+units and time intervals must be checked before combining series. Public display
+does not by itself establish redistribution rights for NOSBiH or Moldelectrica.
+No new upstream calls or data publication are enabled.
+
 ## Production per month
 
 History opens with the production mix: stacked bars per year or month, as share

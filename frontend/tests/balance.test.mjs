@@ -63,3 +63,52 @@ test('net import counts a border once and follows its direction', () => {
   assert.deepEqual([net.from, net.to].map(Date.parse), [T0, T0 + 2 * HOUR]);
   assert.equal(netImport('Z', [border('X', 'Y', 9, 0)]), null);
 });
+
+const day = Array.from({ length: 24 }, (_, i) => i);
+const now = T0 + 24.5 * HOUR;
+const daily = (generation, consumption, flows = []) => zoneBalance('Z', production(generation, consumption), flows, now).day;
+
+test('daily comparison exposes steady sub-15% gaps in either direction', () => {
+  for (const [made, used, percent, estimate] of [[90, 100, -10, 'production'], [100, 90, 10, 'consumption']]) {
+    const d = daily({ solar: points(day, made, 15) }, { load: points(day, used, 30) });
+    assert.deepEqual(d, { end: T0 + 24 * HOUR, hours: 24, last: T0 + 23 * HOUR, percent, estimate });
+  }
+});
+test('daily sums account for import, export and charging in the same hour', () => {
+  const d = daily({ gas: points(day, 100) }, { load: points(day, 90), battery: points(day, 20) },
+    [{ a: 'X', b: 'Z', points: points(day, 30, 5) }, { a: 'Y', b: 'Z', points: points(day, -20) }]);
+  assert.equal(d.percent, 0); assert.equal(d.estimate, null);
+});
+test('one spike or alternating gaps do not establish persistent missing generation', () => {
+  const check = (demand) => daily({ wind: points(day, 100) }, { load: demand });
+  const spike = points(day, 100); spike[23].value = 1000;
+  assert.ok(check(spike).percent < -15); assert.equal(check(spike).estimate, null);
+  const alternating = points(day, 100).map((p, i) => ({ ...p, value: i % 2 ? 80 : 160 }));
+  assert.equal(check(alternating).estimate, null);
+});
+test('counts measured zeros but excludes every hour missing a reported component', () => {
+  const p = points(day, 100), zero = points(day, 0);
+  const border = pts => [{ a: 'Z', b: 'Y', points: pts }];
+  assert.equal(daily({ gas: p }, { load: p }, border(zero)).hours, 24);
+  for (const d of [daily({ gas: p }, { load: p }, border([])), daily({ gas: p }, { load: [] }),
+    daily({}, { load: p }), daily({ gas: p, wind: [] }, { load: p }), daily({ gas: p }, { load: p, battery: [] })]) {
+    assert.equal(d.hours, 0); assert.equal(d.estimate, null);
+  }
+  assert.equal(daily({ gas: zero }, { load: zero }).percent, null);
+});
+test('window is anchored to now; too few hours give no estimate, and future and stale data do not fill holes', () => {
+  const hours = [-2, -1, ...day.slice(0, 17), 24, 25];
+  const d = daily({ gas: points(hours, 90) }, { load: points(hours, 100) });
+  assert.equal(d.hours, 17); assert.equal(d.last, T0 + 16 * HOUR);
+  assert.equal(d.percent, null); assert.equal(d.estimate, null);
+  const partial = daily({ gas: points(day, 90) }, { load: points(day.slice(1, 19), 100) });
+  assert.equal(partial.hours, 18); assert.equal(partial.estimate, 'production');
+});
+test('overlap never fills a gap, and straddling samples count only their actual duration', () => {
+  const q = points([0], 10, 15);
+  assert.equal(hourly([q[0], q[0], ...q.slice(2)]).size, 0);
+  assert.equal(hourly([{ ...q[0], value: NaN }, ...q.slice(1)]).size, 0);
+  const cross = (start, end, value) => ({ start: new Date(T0 + start * HOUR).toISOString(),
+    end: new Date(T0 + end * HOUR).toISOString(), value });
+  assert.deepEqual([...hourly([cross(.75, 1.25, 30), cross(.25, .75, 20), cross(0, .25, 10)])], [[T0, 20]]);
+});
