@@ -7,7 +7,7 @@ use axum::{
     routing::get,
 };
 use rust_embed::Embed;
-use serde_json::{Value, json};
+use serde::Serialize;
 
 use crate::basemap::Basemap;
 use crate::error::ApiError;
@@ -57,14 +57,22 @@ pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     <Api as utoipa::OpenApi>::openapi()
 }
 
+/// The unversioned health probe contract, separate from the dashboard API.
+#[derive(Serialize)]
+struct HealthResponse {
+    failing_sources: usize,
+    mode: &'static str,
+    status: &'static str,
+}
+
 /// Always a success while the server runs: restarting it does not help against a
 /// source that is down.
-async fn health() -> Json<Value> {
-    Json(json!({
-        "status": "ok",
-        "mode": "private-live",
-        "failing_sources": live::failing_sources(),
-    }))
+async fn health() -> Json<HealthResponse> {
+    Json(HealthResponse {
+        failing_sources: live::failing_sources(),
+        mode: "private-live",
+        status: "ok",
+    })
 }
 
 async fn static_asset(method: Method, uri: Uri, headers: HeaderMap) -> Response {

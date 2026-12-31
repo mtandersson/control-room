@@ -185,7 +185,7 @@ pub(super) fn uncached(body: impl Serialize) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, http::StatusCode};
+    use axum::{http::StatusCode, routing::get};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -200,25 +200,69 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_fails_is_counted_until_the_source_answers() {
         let answers = Arc::new(AtomicUsize::new(0));
-        let app = Router::new().fallback(move || {
-            let earlier = answers.fetch_add(1, Ordering::SeqCst);
-            async move {
-                match earlier {
-                    0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
-                    _ => (StatusCode::OK, "values"),
+        let app = crate::http::router().route(
+            "/synthetic-source",
+            get(move || {
+                let earlier = answers.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match earlier {
+                        0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                        _ => (StatusCode::OK, "values"),
+                    }
                 }
-            }
-        });
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
         let client = Client::builder().no_proxy().build().unwrap();
-        for down in [0, 0, 1] {
-            assert_eq!(body_of(client.get(&address)).await, None);
-            assert_eq!(super::super::failing_sources(), down);
+        let source = format!("{address}/synthetic-source");
+
+        // Exercise the real network handlers through both probe URLs, not a
+        // separate serializer/fixture. Probes must not reset source failures.
+        async fn probes(client: &Client, address: &str, down: usize) {
+            for path in ["/health/live", "/health/ready"] {
+                let response = client.get(format!("{address}{path}")).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+                let body: serde_json::Value =
+                    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+                assert_eq!(
+                    body,
+                    serde_json::json!({"failing_sources": down, "mode": "private-live", "status": "ok"}),
+                );
+            }
         }
-        let body = body_of(client.get(&address)).await;
+
+        probes(&client, &address, 0).await;
+        for down in [0, 0, 1] {
+            assert_eq!(body_of(client.get(&source)).await, None);
+            assert_eq!(super::super::failing_sources(), down);
+            probes(&client, &address, down).await;
+        }
+        let body = body_of(client.get(&source)).await;
         assert_eq!(body.unwrap(), b"values");
         assert_eq!(super::super::failing_sources(), 0);
+        probes(&client, &address, 0).await;
+
+        for path in ["/health/live", "/health/ready"] {
+            let response = client
+                .head(format!("{address}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert!(response.bytes().await.unwrap().is_empty());
+            let response = client
+                .post(format!("{address}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(body["code"], "method_not_allowed");
+        }
     }
 }

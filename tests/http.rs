@@ -23,12 +23,13 @@ async fn json(uri: &str) -> Value {
 
 #[tokio::test]
 async fn health_and_static_assets() {
-    let health = json("/health/ready").await;
-    assert_eq!(health["status"], "ok");
-    assert_eq!(health["mode"], "private-live");
-    assert_eq!(health["failing_sources"], 0);
+    for path in ["/health/live", "/health/ready"] {
+        assert_eq!(
+            json(path).await,
+            serde_json::json!({"status": "ok", "mode": "private-live", "failing_sources": 0}),
+        );
+    }
     assert_eq!(get("/api/v1/no-such-route").await.0, StatusCode::NOT_FOUND);
-    assert_eq!(get("/health/live").await.0, StatusCode::OK);
     let (status, page) = get("/").await;
     assert_eq!(status, StatusCode::OK);
     let page = String::from_utf8(page).unwrap();
