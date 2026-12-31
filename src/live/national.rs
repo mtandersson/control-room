@@ -211,7 +211,7 @@ fn opem_day(xml: &str, day: NaiveDate) -> Option<Vec<Point>> {
 fn rate_of(day: NaiveDate, zone: Tz, per_euro: f64) -> Option<Point> {
     let (start, end) = bounds(day, zone)?;
     let usable = per_euro > 0.0 && per_euro.is_finite();
-    usable.then(|| (start, end, 1.0 / per_euro))
+    usable.then_some((start, end, 1.0 / per_euro))
 }
 
 /// One rate per calendar day.
