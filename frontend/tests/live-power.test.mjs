@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { blamed, latestMix, listed } from '../src/dashboard/live-power.ts';
+
+const T0 = Date.parse('2026-01-01T12:00:00Z'), HOUR = 3_600_000;
+const iso = ms => new Date(ms).toISOString();
+const made = (type, value, at = T0) => ({ type, points: [{ start: iso(at - HOUR), end: iso(at), value: 1 }, { start: iso(at), end: iso(at + HOUR / 4), value }] });
+const production = (...generation) => ({ zone: 'Z', generation });
+const range = (type, low, normal, high, at = T0, silent_since = null) => ({ type, silent_since, hours: [{ start: iso(at), low, normal, high }] });
+const usual = (...types) => ({ zone: 'Z', types });
+
+test('a value is compared with what is usual in its own hour', () => {
+  const mix = latestMix(production(made('nuclear', 900, T0 + HOUR / 2), made('fossil_gas', 400), made('waste', 100)),
+    usual(range('nuclear', 950, 1000, 1050), range('fossil_gas', 100, 200, 300), range('waste', 50, 100, 150, T0 - HOUR)));
+  assert.deepEqual(mix.rows.map(r => [r.name, r.level, r.usual?.normal]), [['Nuclear', 'below', 1000], ['Gas', 'above', 200], ['Waste', null, undefined]]);
+  assert.equal(mix.total, 1400);
+});
+test('a difference that is small in the whole is not pointed out', () => {
+  const mix = latestMix(production(made('nuclear', 1000), made('geothermal', 9)), usual(range('geothermal', 1, 2, 3)));
+  assert.equal(mix.rows[1].level, null);
+});
+test('what has gone silent is named, never counted as zero', () => {
+  const since = iso(T0 - 90 * HOUR);
+  const mix = latestMix(production(made('nuclear', 1000)), usual(range('solar', 0, 5, 9, T0, since), range('wind_onshore', 0, 50, 90, T0, since), range('nuclear', 0, 5, 9, T0, since)), T0);
+  assert.deepEqual(mix.silent.map(s => [s.name, s.since, s.usual.normal]), [['Wind', since, 50], ['Solar', since, 5]]);
+  assert.equal(mix.rows.length, 1);
+  assert.equal(listed(['a', 'b', 'c']), 'a, b and c');
+  assert.equal(listed(['a']), 'a');
+});
+test('a type from another time than most is marked', () => {
+  const mix = latestMix(production(made('nuclear', 9), made('biomass', 5, T0 - 5 * HOUR), made('waste', 1), made('solar', 1, T0 + HOUR), made('other', 0, T0 + 3 * HOUR)));
+  assert.equal(mix.at, iso(T0));
+  assert.deepEqual(mix.rows.map(r => r.apart), [false, true, false, false, true]);
+});
+test('another zone\'s figures are not used', () => {
+  const mix = latestMix(production(made('nuclear', 9)), { ...usual(range('nuclear', 1, 2, 3)), zone: 'Y' });
+  assert.equal(mix.rows[0].usual, null);
+});
+test('what is usual passes evenly from hour to hour', () => {
+  const hours = [0, 100].map((n, i) => ({ start: iso(T0 + i * HOUR), low: n, normal: n, high: n }));
+  const at = ms => latestMix(production(made('solar', 1, ms)), usual({ type: 'solar', silent_since: null, hours })).rows[0].usual?.normal;
+  // The middles of the quarters from 12:45 and 12:15.
+  assert.deepEqual([at(T0 + HOUR * 3 / 4), at(T0 + HOUR / 4), at(T0 + 3 * HOUR)], [37.5, 0, undefined]);
+});
+test('silent types are blamed only for what they can explain, and dated if they agree', () => {
+  const silent = (name, normal, since = 'x') => ({ type: name, name, since, usual: { low: 0, normal, high: 0 } });
+  assert.equal(blamed([silent('Oil', 5)], 1000), null);
+  assert.equal(blamed([silent('Wind', 500)], -1000), null);
+  assert.deepEqual(blamed([silent('Wind', 500)], 1000), { names: ['wind'], since: 'x' });
+  assert.equal(blamed([silent('Wind', 500), silent('Solar', 5, 'y')], 1000).since, null);
+});

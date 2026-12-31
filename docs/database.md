@@ -5,8 +5,10 @@ file, `data/control-room.sqlite` relative to the working directory. Nothing is
 deleted as it gets old. `CONTROL_ROOM_DATABASE` sets another path, and an empty
 value keeps everything in memory only.
 
-Expect roughly 0.3–0.8 GB a year. Much of the history cannot be read from its
-source again, so take copies of the file now and then:
+Expect roughly 0.3–0.8 GB a year. Each zone whose production somebody opens adds
+the same weeks of three earlier years: a few MB, and up to 10 for Germany, or
+some 80 if it is opened all year round. Much of the history cannot be read from
+its source again, so take copies of the file now and then:
 
 ```sh
 sqlite3 data/control-room.sqlite "VACUUM INTO 'control-room-copy.sqlite'"

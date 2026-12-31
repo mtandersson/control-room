@@ -51,7 +51,7 @@ test('the production mix takes each type\'s newest value', () => {
     { type: 'fossil_oil', points: [] }] });
   assert.deepEqual(mix.rows.map(r => r.name), ['Nuclear', 'Solar']);
   assert.equal(mix.total, 15);
-  assert.equal(mix.from, '2025-01-01T00:45:00Z');
+  assert.equal(mix.at, '2025-01-01T01:00:00Z');
 });
 test('an expired overview price is not shown as the present one', () => {
   const anchors = [{ id: 'FR', label: 'France', longitude: 2, latitude: 47 }];

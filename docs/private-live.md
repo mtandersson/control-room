@@ -251,6 +251,27 @@ zone can take most of the open tier's 20 series a minute, and further reads here
 and in the other views then fail for a minute or so. A
 production read that failed is tried again after five minutes.
 
+`GET /api/v1/live/usual?zone=SE3` tells what each type usually produces, for the
+line and the colours in "Production now". For each hour that the production
+route covers, `normal` is the median of the same hour of the Swedish day, within
+15 days of today's date, in up to three earlier years. Nine days in ten were between
+`low` and `high`. The page marks a value outside them, if it differs from normal
+by at least 1 % of the zone's production. Capacity that has been built or closed
+in those years is not adjusted for.
+
+- Each day counts once. With fewer than 30 days, or a single year, nothing is
+  given for the hour.
+- A type that reported at least three quarters of the time in the last month, but
+  has no value for the last 30 hours, has `silent_since`. The page names it and
+  shows no value. After a month without values it is no longer mentioned.
+- The page passes evenly from one hour's figures to the next.
+- What cannot be read is tried again after 15 minutes, one type at a time.
+- The first question about a zone starts the reading, in the background and after
+  what the map needs. It takes under a minute with `REBASE_GRID` and several
+  without. `reading` is true meanwhile. The values are kept in the database, and
+  a zone's earlier years are read again about every two weeks, as the date moves.
+- Great Britain has none, since its production is from Elexon.
+
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
 seconds, for each synchronous area. It is read at most once a minute, only when
 asked for, and is not stored.
@@ -275,8 +296,9 @@ above it, but for that hour.
 
 - What is left over is shown as "Not accounted for". It holds losses,
   measuring differences and production that the source does not report, such as
-  small solar plants. Germany reports no solar or wind here at times; above
-  15 % of the turnover the page says that something is probably missing.
+  small solar plants. Above 15 % of the turnover the page says that something is
+  probably missing, and names the types that have gone silent. For Germany that
+  happens to solar and wind when one of its four grid operators does not report.
 - In and out each have a sum when all parts are for the same hour.
 - A type or border that reports now and then does not hold back the hour. It is
   named when it has no value for the hour shown.
@@ -350,7 +372,8 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   first values are read, the wait is one to five seconds.
 - Production and frequency are read when the page asks, so for them it is the
   time until the server would read again: 15 minutes for production, five after
-  a failure, and one minute for frequency.
+  a failure, and one minute for frequency. What is usual is asked for again after
+  15 minutes, or five seconds while earlier years are being read.
 - The wait is a length of time, so the clock of the computer that shows the page
   need not agree with the server's. Without an answer the page asks again after
   a minute, or as soon as the network is back. After sleep it asks within

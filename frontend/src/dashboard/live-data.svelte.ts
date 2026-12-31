@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import { shortZone } from './price-scale';
 import { pastFrames } from './past-frames';
 import { netImport } from './balance';
-import type { Frequency, Production } from './live-power';
+import type { Frequency, Production, Usual } from './live-power';
 import { ENTSOE, europeMap, expired, orderedBorders } from './europe-model';
 import type { EuropeSnapshot } from './europe-model';
 import { QUARTER, getJson } from './model';
@@ -34,6 +34,7 @@ export class LiveData {
   frequency = $state<Frequency|null>(null);
   production = $state<Production|null>(null);
   productionError = $state('');
+  usual = $state<Usual|null>(null);
   // The earlier hour asked for; null follows the present.
   chosen = $state<number|null>(null);
   past = $state<EuropeSnapshot|null>(null);
@@ -104,7 +105,7 @@ export class LiveData {
     const watched = $derived(this.#watching() ? this.zoneId : null);
     $effect(() => {
       const zone = watched;
-      this.production = null; this.productionError = '';
+      this.production = null; this.productionError = ''; this.usual = null;
       if (zone) return this.#followProduction(zone);
     });
   }
@@ -162,6 +163,11 @@ export class LiveData {
       this.productionError = 'Production is unavailable for this zone.';
       if (this.production) this.production = { ...this.production, generation_status: 'stale' };
     });
-    return () => production.stop();
+    // Only an addition to the production, so a failure leaves what there is.
+    const usual = repeat(async signal => {
+      this.usual = await getJson<Usual>('/api/v1/live/usual', { zone }, signal);
+      return this.usual.next_change_ms;
+    }, () => {});
+    return () => { production.stop(); usual.stop(); };
   }
 }

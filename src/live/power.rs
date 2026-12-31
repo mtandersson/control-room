@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::Mutex;
 
-const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
+pub(super) const GENERATION: &str = "production.realised_output.actual_generation_per_type.";
 const REALISED_LOAD: &str = "consumption.realised_load.";
 /// What the zone uses: its load, which leaves out what storage takes in, and
 /// that part. Name in the Grid API, name served here.
@@ -42,7 +42,7 @@ const FREQUENCY_TTL: Duration = Duration::minutes(1);
 /// soon as it may.
 const PRODUCTION_RETRY: Duration = Duration::minutes(5);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
-const GENERATION_HOURS: i64 = 30;
+pub(super) const GENERATION_HOURS: i64 = 30;
 const SETTLED_DAYS: i64 = 10;
 /// Samples older than this are not shown.
 const FREQUENCY_MINUTES: i64 = 45;
@@ -161,6 +161,37 @@ fn days(kind: &str, points: &[Value]) -> Vec<Day> {
         .collect()
 }
 
+/// Generation, consumption and settlement series that the zone has.
+pub(super) async fn listing(fetch: &Fetch, entity: &str) -> Option<Vec<(String, String)>> {
+    #[derive(Deserialize)]
+    struct Listing {
+        id: String,
+        timeseries: Vec<Item>,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        name: String,
+        provider: String,
+    }
+    let body = fetch(url(&format!("{API}/entities/{entity}/timeseries"), &[])).await?;
+    let listing: Listing = serde_json::from_slice(&body).ok()?;
+    (listing.id == entity).then(|| {
+        listing
+            .timeseries
+            .into_iter()
+            .filter(|i| {
+                (i.provider == "entsoe"
+                    && (i.name.starts_with(GENERATION)
+                        || i.name
+                            .strip_prefix(REALISED_LOAD)
+                            .is_some_and(|name| CONSUMPTION.iter().any(|(grid, _)| *grid == name))))
+                    || (i.provider == "esett" && i.name.starts_with(SETTLED))
+            })
+            .map(|i| (i.name, i.provider))
+            .collect()
+    })
+}
+
 pub(super) struct Power {
     fetch: Fetch,
     post: Post,
@@ -181,37 +212,6 @@ impl Power {
             frequency: Default::default(),
             store,
         }
-    }
-
-    /// Generation, consumption and settlement series that the zone has.
-    async fn listing(&self, entity: &str) -> Option<Vec<(String, String)>> {
-        #[derive(Deserialize)]
-        struct Listing {
-            id: String,
-            timeseries: Vec<Item>,
-        }
-        #[derive(Deserialize)]
-        struct Item {
-            name: String,
-            provider: String,
-        }
-        let body = (self.fetch)(url(&format!("{API}/entities/{entity}/timeseries"), &[])).await?;
-        let listing: Listing = serde_json::from_slice(&body).ok()?;
-        (listing.id == entity).then(|| {
-            listing
-                .timeseries
-                .into_iter()
-                .filter(|i| {
-                    (i.provider == "entsoe"
-                        && (i.name.starts_with(GENERATION)
-                            || i.name.strip_prefix(REALISED_LOAD).is_some_and(|name| {
-                                CONSUMPTION.iter().any(|(grid, _)| *grid == name)
-                            })))
-                        || (i.provider == "esett" && i.name.starts_with(SETTLED))
-                })
-                .map(|i| (i.name, i.provider))
-                .collect()
-        })
     }
 
     /// Many series over one range in one request, following pages. Returns
@@ -334,7 +334,7 @@ impl Power {
         if due.is_empty() {
             return Ok(());
         }
-        let names = self.listing(entity).await;
+        let names = listing(&self.fetch, entity).await;
         for kind in due {
             let (source, series) = kind.rights();
             let today = now.with_timezone(&Stockholm).date_naive();

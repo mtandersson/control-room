@@ -2,8 +2,9 @@
   import { formatInstant, formatValue } from './model';
   import { incomplete, sums, zoneBalance } from './balance';
   import type { FlowSeries } from './balance';
-  import type { Production } from './live-power';
-  let { zone, production, flows, error }: { zone: string; production: Production|null; flows: FlowSeries[]|null; error: string } = $props();
+  import { blamed, latestMix, listed } from './live-power';
+  import type { Production, Usual } from './live-power';
+  let { zone, production, usual, flows, error }: { zone: string; production: Production|null; usual: Usual|null; flows: FlowSeries[]|null; error: string } = $props();
   let balance = $derived(production && flows ? zoneBalance(zone, production, flows) : null);
   let rows = $derived(balance ? [
     { name: 'Production', group: 'in', part: balance.production },
@@ -13,6 +14,7 @@
     { name: 'Export', group: 'out', part: balance.exports },
   ].filter(r => r.part || r.name !== 'Into storage') : []);
   let total = $derived(balance && sums(balance));
+  let blame = $derived(production && balance?.difference ? blamed(latestMix(production, usual).silent, -balance.difference) : null);
   // One scale for all bars, so that the two sums can be compared.
   let largest = $derived(Math.max(1, total?.in ?? 0, total?.out ?? 0, ...rows.map(r => r.part?.mw ?? 0)));
   const share = (mw: number) => `${Math.max(0, mw) / largest * 100}%`;
@@ -34,7 +36,8 @@
     {/each}
     {#if balance.difference !== null}
       <p class="difference"><span>Not accounted for (in − out)</span><strong>{signed(balance.difference)}</strong></p>
-      {#if incomplete(balance)}<p class="warn">The difference is large, so production, consumption or flows are probably incomplete at the source.</p>{/if}
+      {#if incomplete(balance) && blame}<p class="warn">Production is too low: the source has not reported {listed(blame.names)}{blame.since ? ` since ${formatInstant(blame.since)}` : ' for some time'}.</p>
+      {:else if incomplete(balance)}<p class="warn">The difference is large, so production, consumption or flows are probably incomplete at the source.</p>{/if}
     {:else}
       <p>{!balance.load ? 'No consumption values for this zone' : !balance.production ? 'No production values for this zone' : !balance.imports ? 'No flows read for this zone yet' : 'The parts have no hour in common'}, so in and out cannot be compared.</p>
     {/if}
