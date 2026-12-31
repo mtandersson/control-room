@@ -64,7 +64,7 @@
     {#if balance.loadLacks && balance.load}<p class="warn">Consumption is incomplete, without {balance.loadLacks}.</p>{/if}
     {#if balance.missing.length}<p>Not reported for the hour shown: {balance.missing.join(', ')}.</p>{/if}
   {:else}
-    <p>{error || (balance ? 'No values for this zone.' : 'Reading production and flows…')}</p>
+    <p>{error || (production?.generation_status === 'pending' || production?.consumption_status === 'pending' ? 'Awaiting the first power readings…' : balance ? 'No values for this zone.' : 'Reading production and flows…')}</p>
   {/if}
   {#if day}
     <div class="day"><h4>Last 24 hours</h4><span class="coverage" aria-hidden="true"><i style:width={`${day.hours / 24 * 100}%`}></i></span></div>

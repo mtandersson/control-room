@@ -555,7 +555,7 @@
       "get": {
         "tags": [],
         "summary": "Get a zone's production and consumption",
-        "description": "Average power per type for the last 30 hours, or 60 in zones that report\nlate, and settled production per day. Asking is what makes the server read\nthe sources, at most every 15 minutes, or five minutes after a failure, so\nan answer can take a while.",
+        "description": "Average power per type for the last 30 hours, or 60 in zones that report\nlate, and settled production per day. Returns stored values immediately;\ndue reads refresh independently, including while no page is open if\nbackground collection is enabled. A cold eligible source is pending;\nfailed reads keep earlier values. `next_change_ms` is a bounded polling delay.",
         "operationId": "getProduction",
         "parameters": [
           {

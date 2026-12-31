@@ -315,15 +315,17 @@ origins for every catalogued, non-off-grid bidding zone (51; Austria to Kosovo,
 including the existing British, Dutch, Turkish and Irish sources). This is
 eligibility, not a guarantee of observations: no data, partial and failed reads
 remain distinct. The unavailable Iceland and Malta zones are not polled. It
-does not activate new source grants or replace on-demand settled-generation
-queries.
+does not activate new source grants. The worker also collects the four Swedish
+zones' settled power, and German operator fallback where its national source
+is missing or late (with an ENTSO-E token).
 
 The worker gives the ordinary map/Svenska kraftnät collector an initial
 head start (two minutes with a Grid key or thirty without, or sooner once
 its first answers arrive). Each round is paced by the existing Rebase Grid
 budget; smaller batches first wait for idle turns, then may reserve one small
-turn after 25 seconds so repeated map failures cannot starve the worker. An interactive power request
-cancels the background origin read, rather than delaying that request. Only
+turn after 25 seconds so repeated map failures cannot starve the worker. A due selected-zone refresh can defer a different background origin, rather
+than delaying the page. A refresh already under way for the selected zone is
+left to finish. Only
 one origin is read at a time, with at least 15 seconds between attempts;
 successful reads use the existing persisted due state and background failures
 wait at least an hour (interactive retry rules are unchanged). Actual coverage
@@ -332,8 +334,9 @@ the open tier. Rebase's [published limits](https://github.com/rebase-energy/reba
 remain an upper bound; the worker uses the same conservative accounting as
 the map and at most two series per open-access batch. Direct Elexon reads use
 the existing provider-specific endpoints one at a time, never in parallel.
-Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause this worker;
-`CONTROL_ROOM_OFFLINE=1` still prevents all source contact.
+Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause unattended collection; a zone
+someone opens still schedules its due refresh independently of the response.
+`CONTROL_ROOM_OFFLINE=1` prevents all source contact, including selected zones.
 
 Two routes behind the zone panel and the Areas view, both from the Rebase Grid API.
 
@@ -355,9 +358,12 @@ type without values is left out, and one the API cannot read keeps its earlier
 values, marked stale. Repeated ENTSO-E points are read as described under
 [Europe](#europe).
 `consumption` holds the zone's `load` for the same hours and, per type, what
-storage took in, which ENTSO-E's load leaves out. A zone is read when
-asked for, at most every 15 minutes, in two to eight requests,
-and is kept in the database. Set `REBASE_GRID` for this route: without it one
+storage took in, which ENTSO-E's load leaves out. The response reads only the
+database without waiting for any network request or another zone's refresh.
+A cold eligible source is pending until its first read; earlier stored values
+remain visible. If an origin is due, a selected-zone refresh is scheduled at
+most once concurrently across all zones, independently of the page, with the
+usual refresh intervals and shared rate limit. Set `REBASE_GRID` for this route: without it one
 zone can take most of the open tier's 20 series a minute, and further reads here
 and in the other views then fail for a minute or so. A
 production read that failed is tried again after five minutes.
@@ -616,9 +622,10 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   server has read one of the shown sources next, or until the next quarter begins,
   whichever is first. While the first values are read, it is one to five seconds.
   An earlier hour on the time slider always goes by it while it is being filled in.
-- Production and frequency are read when the page asks, so there is nothing to
-  tell of. For them it is the time until the server would read again: 15 minutes
-  for production, five after a failure, and one minute for frequency. What is
+- Production returns stored values immediately and schedules due reads in the
+  background. The page polls in five seconds while a read is due, otherwise
+  when the next read is due (15 minutes after success, five after failure for
+  selected zones). Frequency is read when asked, at most once a minute. What is
   usual is asked for again after 15 minutes, or five seconds while earlier years
   are being read.
 - A connection that breaks, or is silent for 50 seconds, is opened again after a
@@ -637,11 +644,12 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   and is never silent for as long as the minute after which nginx gives up.
 - The server reads everything on the map, and the Swedish figures, as described
   above from the moment it starts, also when nobody has the page open.
-  Production, frequency and History are read only when asked for.
+  Production is also collected in the background. Frequency and History
+  have their own on-demand reads.
 - After a restart the saved values are reused, and each is read again when its
-  own age says so. Meanwhile the page shows the values from before. No request
-  waits for a source: with nothing saved the page fills in as they answer,
-  Sweden first.
+  own age says so. Meanwhile the page shows the values from before. Map and
+  zone production requests do not wait for sources: with nothing saved their
+  panels fill in as answers arrive, Sweden first on the map.
 - Prices, flows and consumption are read a week back the first time and then over
   the time the server was stopped, a week at most. JAO's own capacity is read 12
   hours back, and the rest is filled in from the Grid API, except for the

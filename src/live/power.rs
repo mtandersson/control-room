@@ -1,6 +1,5 @@
-//! Electricity production per type and grid frequency, read from the Rebase
-//! Grid API when somebody asks and then reused. Production is read per map
-//! zone: what the zone publishes first, then all of it in one call.
+//! Electricity production per type is served from storage while the selected
+//! zone refreshes in the background. Frequency remains an on-demand read.
 use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series};
@@ -18,7 +17,7 @@ use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Semaphore, watch};
 
 /// How far back a zone's hours are read and shown.
 pub(super) fn generation_hours(zone: &str) -> i64 {
@@ -34,6 +33,8 @@ const FREQUENCY_TTL: Duration = Duration::minutes(1);
 /// After a failure the next request may try again this soon. The page asks as
 /// soon as it may.
 const PRODUCTION_RETRY: Duration = Duration::minutes(5);
+/// Poll for a due or cold reading, never a zero-delay HTTP loop.
+const REFRESH_POLL: Duration = Duration::seconds(5);
 const FREQUENCY_RETRY: Duration = Duration::minutes(1);
 pub(super) const GENERATION_HOURS: i64 = 30;
 /// Albania and North Macedonia report a whole day at a time, during the next
@@ -116,6 +117,16 @@ struct Part {
     partial: Vec<Partial>,
 }
 impl Part {
+    fn status(&self, online: bool) -> Status {
+        let values = !self.data.is_empty() || !self.partial.is_empty();
+        match self.read {
+            Some(read) if read.failed && values => Status::Stale,
+            None if self.own && online => Status::Pending,
+            None if values => Status::Ok, // Another approved collector populated storage.
+            _ => Fetched::status(self.read),
+        }
+    }
+
     /// Adds the next origin and tells whether anything of it is used.
     fn add(&mut self, origin: &Origin, found: Dataset<TypeSeries>) -> bool {
         // One that follows stands for the state only when it is all there is.
@@ -259,6 +270,35 @@ pub(super) async fn listing(fetch: &Fetch, entity: &str) -> Option<Vec<(String, 
     (listing.id == entity).then(|| names.map(|i| (i.name, i.provider)).collect())
 }
 
+/// eSett is confirmed to publish settled power for the four Swedish zones.
+/// Keep existing on-demand coverage elsewhere, but do not probe unsupported
+/// settled datasets throughout Europe every background round.
+pub(super) fn unattended(zone: &str, kind: Kind) -> bool {
+    kind != Kind::Settled
+        || matches!(
+            zone,
+            "SE1" | "SE2" | "SE3" | "SE4" | "SE_1" | "SE_2" | "SE_3" | "SE_4"
+        )
+}
+
+fn refresh_range(zone: &str, kind: Kind, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    if kind == Kind::Settled {
+        let today = now.with_timezone(&Stockholm).date_naive();
+        (
+            midnight(today - Duration::days(SETTLED_DAYS)),
+            midnight(today),
+        )
+    } else {
+        (now - Duration::hours(generation_hours(zone)), now)
+    }
+}
+
+fn national(data: &[TypeSeries]) -> Vec<(&str, DateTime<Utc>)> {
+    data.iter()
+        .filter_map(|s| Some((s.kind.as_str(), s.points.last()?.end)))
+        .collect()
+}
+
 pub(super) struct Power {
     fetch: Fetch,
     post: Post,
@@ -266,6 +306,8 @@ pub(super) struct Power {
     /// read holds up only its own zone.
     reading: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     foreground: watch::Sender<usize>,
+    /// A bounded targeted refresh. Many browser requests cannot flood providers.
+    selected: Arc<Semaphore>,
     batch_limit: usize,
     /// One lock per area, so a hanging source holds up only its own.
     frequency: [Mutex<Samples>; AREAS.len()],
@@ -290,6 +332,7 @@ impl Power {
             post,
             reading: Arc::default(),
             foreground: watch::Sender::default(),
+            selected: Arc::new(Semaphore::new(1)),
             batch_limit: usize::MAX,
             frequency: Default::default(),
             store,
@@ -317,6 +360,7 @@ impl Power {
             post,
             reading: self.reading.clone(),
             foreground: self.foreground.clone(),
+            selected: self.selected.clone(),
             batch_limit: if keyed { 8 } else { 2 },
             frequency: Default::default(),
             store: self.store.clone(),
@@ -324,8 +368,8 @@ impl Power {
         }
     }
 
-    /// One eligible origin, no interactive response assembly or additional
-    /// German operator queries. Pacing deferral does not invalidate live data.
+    /// One eligible origin, no interactive response assembly. Pacing deferral
+    /// does not invalidate live data.
     pub(super) async fn background_origin(
         &self,
         entity: &str,
@@ -335,7 +379,7 @@ impl Power {
     ) -> Result<bool, sqlx::Error> {
         deferred.store(false, Ordering::Relaxed);
         if self.store.is_read_only()
-            || origin.kind == Kind::Settled
+            || !unattended(zone, origin.kind)
             || allowed(origin.source, origin.rights).is_none()
         {
             return Ok(false);
@@ -356,10 +400,10 @@ impl Power {
         if !Fetched::due(read, now, PRODUCTION_TTL, Duration::hours(1)) {
             return Ok(false);
         }
-        let from = now - Duration::hours(generation_hours(zone));
+        let (from, to) = refresh_range(zone, origin.kind, now);
         let answer = async {
             let mut listed = BTreeMap::new();
-            self.read_origin(entity, origin, &mut listed, from, now)
+            self.read_origin(entity, origin, &mut listed, from, to)
                 .await
         };
         let result = tokio::select! {
@@ -377,6 +421,14 @@ impl Power {
             return Ok(false);
         }
         self.keep(origin, zone, result, Utc::now()).await;
+        if zone == parts::ZONE && origin.kind == Kind::Generation {
+            // Operator fallback is also collected without an open panel.
+            tokio::select! {
+                biased;
+                _ = foreground.wait_for(|count| *count != 0) => {},
+                result = self.refresh_parts(zone, Utc::now()) => result?,
+            }
+        }
         Ok(true)
     }
 
@@ -496,8 +548,6 @@ impl Power {
     /// Reads the datasets of the zone that are due and stores the answers.
     async fn refresh(&self, entity: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
         let zone = zone_id(entity).unwrap_or(entity);
-        let from = now - Duration::hours(generation_hours(zone));
-        let today = now.with_timezone(&Stockholm).date_naive();
         let mut listed = BTreeMap::new();
         for origin in origins(zone) {
             let read = self.store.fetched(&origin.job(zone)).await?;
@@ -506,19 +556,63 @@ impl Power {
             {
                 continue;
             }
-            let (from, to) = match origin.kind {
-                Kind::Settled => (
-                    midnight(today - Duration::days(SETTLED_DAYS)),
-                    midnight(today),
-                ),
-                _ => (from, now),
-            };
+            let (from, to) = refresh_range(zone, origin.kind, now);
             let read = self
                 .read_origin(entity, origin, &mut listed, from, to)
                 .await;
             self.keep(origin, zone, read, now).await;
         }
         Ok(())
+    }
+
+    /// Compute the newest stored national values for the operator fallback.
+    async fn refresh_parts(&self, zone: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
+        if zone != parts::ZONE {
+            return Ok(());
+        }
+        let mut generation = Part::default();
+        let from = now - Duration::hours(generation_hours(zone));
+        for origin in origins(zone).iter().filter(|o| o.kind == Kind::Generation) {
+            let found = self.stored(origin, zone, from, now).await?;
+            generation.add(origin, found);
+        }
+        if generation.read.is_some_and(|r| r.succeeded.is_some()) || !generation.data.is_empty() {
+            self.parts.refresh(&national(&generation.data), now).await?;
+        }
+        Ok(())
+    }
+
+    /// At most one selected-zone refresh across all callers. No HTTP caller
+    /// joins it or waits for its zone's lock. With broad prefetch paused this
+    /// preserves targeted refresh of the zone that someone is viewing.
+    fn schedule_refresh(self: &Arc<Self>, entity: String) {
+        if self.store.is_read_only() {
+            return;
+        }
+        let Ok(permit) = self.selected.clone().try_acquire_owned() else {
+            return;
+        };
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _slot = permit;
+            let lock = service.zone_lock(&entity).await;
+            // Do not cancel a useful refresh already running for this zone;
+            // the next response will see its changes and pick up remaining work.
+            let Ok(_only) = lock.try_lock() else {
+                return;
+            };
+            let _foreground = service.foreground();
+            let now = Utc::now();
+            let result = async {
+                service.refresh(&entity, now).await?;
+                let zone = zone_id(&entity).unwrap_or(&entity);
+                service.refresh_parts(zone, Utc::now()).await
+            }
+            .await;
+            if let Err(error) = result {
+                eprintln!("Selected-zone refresh: cannot read local state: {error}");
+            }
+        });
     }
 
     async fn read_origin<'a>(
@@ -619,14 +713,15 @@ impl Power {
             return Ok(found);
         }
         found.read = self.store.fetched(&origin.job(zone)).await?;
-        // What other views have read of the load is there too.
-        if found.read.and_then(|r| r.succeeded).is_none() {
-            return Ok(found);
-        }
+        // Other approved jobs can have populated the same stored series before
+        // this origin's rolling-window job has ever succeeded.
         let area = origin.area(zone);
         for &measure in measures(origin.kind) {
             for mut series in self.store.read(measure, &area, from, now).await? {
-                series.values.retain(|v| v.start >= from);
+                series.values.retain(|v| {
+                    v.start >= from
+                        && (origin.kind == Kind::Settled || v.end - v.start <= Duration::hours(1))
+                });
                 if series.source == origin.source && !series.values.is_empty() {
                     found.data.push(TypeSeries {
                         kind: match measure {
@@ -647,11 +742,8 @@ impl Power {
         entity: String,
         timeline: bool,
     ) -> Result<Production, sqlx::Error> {
-        let _foreground = self.foreground();
-        let lock = self.zone_lock(&entity).await;
-        let _only = lock.lock().await;
         let now = Utc::now();
-        self.refresh(&entity, now).await?;
+        let online = !self.store.is_read_only();
 
         let zone = zone_id(&entity).unwrap_or(&entity);
         let hours = now
@@ -667,17 +759,20 @@ impl Power {
         let mut settled = Part::default();
         let (mut sources, mut waits) = (Vec::new(), Vec::new());
         for origin in origins(zone) {
+            if allowed(origin.source, origin.rights).is_none() {
+                continue;
+            }
             let (part, from) = match origin.kind {
                 Kind::Generation => (&mut generation, hours),
                 Kind::Consumption => (&mut consumption, hours),
                 Kind::Settled => (&mut settled, first),
             };
             let found = self.stored(origin, zone, from, now).await?;
-            // Asking is what starts a read, so not before it is due.
-            let wait = found
-                .read
-                .map(|r| r.left(now, PRODUCTION_TTL, PRODUCTION_RETRY));
-            waits.extend(wait);
+            if online {
+                waits.push(found.read.map_or(Duration::zero(), |r| {
+                    r.left(now, PRODUCTION_TTL, PRODUCTION_RETRY)
+                }));
+            }
             if part.add(origin, found) {
                 sources.extend(allowed(origin.source, origin.rights));
             }
@@ -689,23 +784,21 @@ impl Power {
             .collect();
         all.sort_by(|a, b| (a.date, &a.kind).cmp(&(b.date, &b.kind)));
         // Until it has been read, the national figure may still come.
-        let known = generation.read.is_some_and(|r| r.succeeded.is_some());
+        let known =
+            generation.read.is_some_and(|r| r.succeeded.is_some()) || !generation.data.is_empty();
         let parts::Sums {
             partial: mut sums,
             left: parts_left,
             credit,
         } = if zone == parts::ZONE && known {
-            let newest = |s: &TypeSeries| s.points.last().map(|p| p.end);
-            let national: Vec<_> = generation
-                .data
-                .iter()
-                .filter_map(|s| Some((s.kind.as_str(), newest(s)?)))
-                .collect();
-            self.parts.instead_of(&national, now).await?
+            self.parts
+                .instead_of(&national(&generation.data), now)
+                .await?
         } else {
             parts::Sums::default()
         };
         sources.extend(credit);
+        let generation_status = generation.status(online);
         sums.append(&mut generation.partial);
         let (generation_name, generation_note) = described(zone);
         Ok(Production {
@@ -716,16 +809,17 @@ impl Power {
                 .chain(parts_left)
                 .min()
                 .unwrap_or(PRODUCTION_RETRY)
+                .max(REFRESH_POLL)
                 .num_milliseconds(),
             zone: id,
             generation_name,
             generation_note,
-            generation_status: Fetched::status(generation.read),
+            generation_status,
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
             generation: shown(generation.data, sums),
-            consumption_status: Fetched::status(consumption.read),
+            consumption_status: consumption.status(online),
             consumption: shown(consumption.data, consumption.partial),
-            settled_status: Fetched::status(settled.read),
+            settled_status: settled.status(online),
             settled: all,
             sources,
         })
@@ -907,9 +1001,10 @@ struct Selection {
 /// Get a zone's production and consumption
 ///
 /// Average power per type for the last 30 hours, or 60 in zones that report
-/// late, and settled production per day. Asking is what makes the server read
-/// the sources, at most every 15 minutes, or five minutes after a failure, so
-/// an answer can take a while.
+/// late, and settled production per day. Returns stored values immediately;
+/// due reads refresh independently, including while no page is open if
+/// background collection is enabled. A cold eligible source is pending;
+/// failed reads keep earlier values. `next_change_ms` is a bounded polling delay.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/production",
@@ -933,9 +1028,13 @@ async fn production(
     let Some(entity) = grid_entity(&id) else {
         return Err(ApiError::ZONE);
     };
-    // A task of its own: a disconnecting client must not cancel the read.
-    let read = async move { service.production(id, entity, selection.timeline).await };
-    Ok(uncached(tokio::spawn(read).await??))
+    let cached = service
+        .production(id, entity.clone(), selection.timeline)
+        .await?;
+    if cached.next_change_ms <= REFRESH_POLL.num_milliseconds() {
+        service.schedule_refresh(entity);
+    }
+    Ok(uncached(cached))
 }
 
 /// Get the grid frequency
@@ -1084,6 +1183,23 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    async fn ready_request(app: &Router, path: &str) -> (StatusCode, Json_) {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let result = request(app, path, "localhost").await;
+                if result.1["next_change_ms"]
+                    .as_i64()
+                    .is_some_and(|delay| delay > REFRESH_POLL.num_milliseconds())
+                {
+                    return result;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("invented sources must finish")
     }
 
     const SE3: &str = "/api/v1/live/production?zone=SE3";
@@ -1341,15 +1457,160 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_and_warm_requests_do_not_wait_for_a_hanging_provider_or_zone_lock() {
+        use tokio::sync::Notify;
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hanging = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(Notify::new());
+        let gate = Arc::new(Notify::new());
+        let (fetch, post) = fake(calls.clone());
+        let counted = calls.clone();
+        let (flag, entered, release) = (hanging.clone(), started.clone(), gate.clone());
+        let fetch: Fetch = Arc::new(move |url| {
+            let (flag, entered, release, counted, fetch) = (
+                flag.clone(),
+                entered.clone(),
+                release.clone(),
+                counted.clone(),
+                fetch.clone(),
+            );
+            Box::pin(async move {
+                if flag.load(Ordering::SeqCst) {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    entered.notify_one();
+                    release.notified().await;
+                    return None;
+                }
+                fetch(url).await
+            })
+        });
+        let power = Arc::new(Power::new(fetch, post, store.clone(), false));
+        let app = router(power.clone());
+        let fast = async |path| {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                request(&app, path, "localhost"),
+            )
+            .await
+            .expect("HTTP reads must not wait for a provider")
+        };
+        hanging.store(true, Ordering::SeqCst);
+        let (code, cold) = fast(SE3).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(cold["generation_status"], "pending");
+        assert_eq!(cold["generation"], json!([]));
+        assert_eq!(cold["next_change_ms"], REFRESH_POLL.num_milliseconds());
+        started.notified().await;
+        for path in [SE3, SE3, "/api/v1/live/production?zone=FR"] {
+            assert_eq!(fast(path).await.1["generation_status"], "pending");
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "one bounded target and no duplicate in-flight read"
+        );
+        hanging.store(false, Ordering::SeqCst);
+        gate.notify_one();
+        let _finished = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            power.selected.clone().acquire_owned(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(_finished);
+        // Force a due refresh, then prime a known cached frame.
+        store.age(PRODUCTION_RETRY).await;
+        power.refresh("SE-SE3", Utc::now()).await.unwrap();
+        let (_, warm) = fast(SE3).await;
+        assert!(!warm["generation"].as_array().unwrap().is_empty());
+        assert!(!warm["settled"].as_array().unwrap().is_empty());
+        store.age(PRODUCTION_TTL).await;
+        hanging.store(true, Ordering::SeqCst);
+        let (_, due) = fast(SE3).await;
+        assert_eq!(due["generation"], warm["generation"]);
+        started.notified().await;
+        let (_, in_flight) = fast(SE3).await;
+        assert_eq!(in_flight["generation"], warm["generation"]);
+        assert_eq!(in_flight["settled"], warm["settled"]);
+        assert_eq!(in_flight["next_change_ms"], REFRESH_POLL.num_milliseconds());
+        // Same-zone provider remains hung and holds its network lock; read-only
+        // response must still return rows. Runtime drops the artificial task.
+    }
+
+    #[tokio::test]
+    async fn unattended_swedish_settlement_is_available_before_any_request() {
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let service = Power::new(fetch, post, store.clone(), false);
+        let settled = origins("SE3")
+            .iter()
+            .find(|o| o.kind == Kind::Settled)
+            .unwrap();
+        let deferred = AtomicBool::new(false);
+        assert!(
+            service
+                .background_origin("SE-SE3", "SE3", settled, &deferred)
+                .await
+                .unwrap()
+        );
+        let previous_calls = calls.load(Ordering::SeqCst);
+        assert!(
+            !service
+                .background_origin("FR", "FR", settled, &deferred)
+                .await
+                .unwrap()
+        );
+        let cached = service
+            .production("SE3".into(), "SE-SE3".into(), false)
+            .await
+            .unwrap();
+        assert_eq!(cached.settled.len(), SETTLED_DAYS as usize);
+        assert_eq!(cached.settled_status, Status::Ok);
+        assert_eq!(calls.load(Ordering::SeqCst), previous_calls);
+    }
+
+    #[tokio::test]
+    async fn cached_rows_from_another_approved_job_are_visible_without_a_provider() {
+        let store = Store::in_memory().await.unwrap();
+        let origin = origins("FR")
+            .iter()
+            .find(|o| o.kind == Kind::Generation)
+            .unwrap();
+        let end = DateTime::from_timestamp(Utc::now().timestamp() / 3600 * 3600, 0).unwrap();
+        let key = Key {
+            measure: Measure::Generation,
+            area: origin.area("FR"),
+            variant: "nuclear".into(),
+            source: origin.source,
+            unit: "MW",
+        };
+        store
+            .save(
+                Answer::new(
+                    "another-approved-job",
+                    vec![(key, vec![Value::new(end - Duration::hours(1), end, 42.)])],
+                ),
+                end,
+            )
+            .await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let app = router(Power::new(fetch, post, store.only_read(), false));
+        let (_, stored) = request(&app, "/api/v1/live/production?zone=FR", "localhost").await;
+        assert_eq!(stored["generation"][0]["points"][0]["value"], 42.);
+        assert_eq!(stored["generation_fetched_at"], Json_::Null);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn danish_zones_use_only_complete_energinet_samples_and_entsoe_load() {
         let app = app(Arc::default()).await;
         for zone in ["DK_1", "DK2"] {
-            let (_, body) = request(
-                &app,
-                &format!("/api/v1/live/production?zone={zone}"),
-                "localhost",
-            )
-            .await;
+            let (_, body) =
+                ready_request(&app, &format!("/api/v1/live/production?zone={zone}")).await;
             assert_eq!(body["generation_name"], described("DK2").0);
             let series = body["generation"].as_array().unwrap();
             assert_eq!(series.len(), 5);
@@ -1366,7 +1627,7 @@ mod tests {
     async fn production_is_read_once_per_zone_and_kept_apart_by_type() {
         let calls = Arc::new(AtomicUsize::new(0));
         let app = app(calls.clone()).await;
-        let (status, body) = request(&app, SE3, "localhost").await;
+        let (status, body) = ready_request(&app, SE3).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["generation_status"], "ok");
         // A type without values is left out, not shown as zero.
@@ -1396,7 +1657,7 @@ mod tests {
         let app = app(Arc::default()).await;
         for (zone, hours) in [("AL", 60), ("MK", 60), ("SE3", 30)] {
             let path = format!("/api/v1/live/production?zone={zone}");
-            let (_, body) = request(&app, &path, "localhost").await;
+            let (_, body) = ready_request(&app, &path).await;
             for kind in ["generation", "consumption"] {
                 let points = body[kind][0]["points"].as_array().unwrap();
                 // The first can begin just before the hours that are shown.
@@ -1461,6 +1722,7 @@ mod tests {
         let store = Store::in_memory().await.unwrap();
         let power = Power::new(answers.0, answers.1, store, false);
         let entity = grid_entity(zone).unwrap();
+        power.refresh(&entity, Utc::now()).await.unwrap();
         power.production(zone.into(), entity, false).await.unwrap()
     }
     /// Type, value, number of values and who is missing.
@@ -1622,6 +1884,7 @@ mod tests {
             })
         });
         let power = Power::new(fetch, post, Store::in_memory().await.unwrap(), false);
+        power.refresh("SE-SE3", Utc::now()).await.unwrap();
         let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
         let body = read.unwrap();
         for series in body.generation.iter().chain(&body.consumption) {
@@ -1639,7 +1902,7 @@ mod tests {
             let (fetch, post) = fake(calls.clone());
             router(Power::new(fetch, post, store.clone(), false))
         };
-        let (_, before) = request(&start(), SE3, "localhost").await;
+        let (_, before) = ready_request(&start(), SE3).await;
         let (_, after) = request(&start(), SE3, "localhost").await;
         assert_eq!(before["generation"], after["generation"]);
         assert_eq!(before["consumption"], after["consumption"]);
@@ -1668,6 +1931,7 @@ mod tests {
         });
         let power = Power::new(fetch, post, Store::in_memory().await.unwrap(), false);
         let read = async || {
+            power.refresh("SE-SE3", Utc::now()).await.unwrap();
             let read = power.production("SE3".into(), "SE-SE3".into(), false).await;
             read.unwrap()
         };
