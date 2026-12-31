@@ -16,7 +16,7 @@ concurrency: release-please
 jobs:
   release:
     if: github.repository == 'mtandersson/control-room' && github.ref == 'refs/heads/main' && vars.RELEASE_APP_ID != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       # CI on a release PR opened with GITHUB_TOKEN waits for manual approval.
       - id: app-token
