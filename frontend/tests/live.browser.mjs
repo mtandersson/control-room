@@ -97,6 +97,7 @@ const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }); });
 let id = 0;
 const replies = new Map(), requests = [], foreign = [], exceptions = [], unanswered = [];
+let holdWallZones = false, wallZoneRequest = null;
 ws.addEventListener('message', event => {
   const message = JSON.parse(event.data);
   if (message.id) { replies.get(message.id)?.(message); replies.delete(message.id); }
@@ -108,6 +109,13 @@ ws.addEventListener('message', event => {
 });
 async function answer({ requestId, request }) {
   const url = new URL(request.url);
+  // The actual zone catalogue normally passes through to the local server.
+  // The wall-view regression deliberately holds just this independent read.
+  if (url.pathname === '/api/v1/zones') {
+    if (holdWallZones) { wallZoneRequest = requestId; return; }
+    await call('Fetch.continueRequest', { requestId }).catch(() => {});
+    return;
+  }
   requests.push(url.pathname + url.search);
   const respond = answers[url.pathname];
   if (!respond) unanswered.push(url.pathname);
@@ -150,7 +158,7 @@ const theme = value => call('Emulation.setEmulatedMedia', { features: [{ name: '
 
 try {
   await call('Page.enable'); await call('Runtime.enable'); await call('Network.enable');
-  await call('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/live/*', requestStage: 'Request' }] });
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*/api/v1/live/*', requestStage: 'Request' }, { urlPattern: '*/api/v1/zones', requestStage: 'Request' }] });
   // The first useful map: at least one price and one flow on it.
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((_,o)=>{
     if([...document.querySelectorAll('.zone-marker span')].some(e=>/\\d/.test(e.textContent))&&document.querySelector('.flow-marker')){window.usefulAt=performance.now();o.disconnect();}
@@ -553,8 +561,20 @@ try {
   assert.ok(await evaluate(`(()=>{const links=[...document.querySelectorAll('[aria-labelledby=rates-title] a')];return links.length===2 && links[0].textContent==='Invented bank' && links[1].href==='https://example.invalid/terms' && links.every(a=>a.target==='_blank'&&a.rel==='noreferrer');})()`));
   // The same legend and utilization components preserve the wall's single
   // bar and scale (no map-only "no price" item) rather than a diverging bar.
+  // Capacity can arrive before the zone catalogue that supplies the prices
+  // and hence the relative scale. Force that ordering instead of relying on
+  // network timing; wait for both pieces before measuring their styles.
+  await call('Network.setCacheDisabled', { cacheDisabled: true });
+  holdWallZones = true;
   await open('/?view=wall');
   await until(`document.querySelector('.wall-panel .link .track i')!==null`);
+  assert.ok(wallZoneRequest, 'the independent zone catalogue request is held');
+  assert.equal(await evaluate(`document.querySelector('.wall-panel .scale i')===null`), true, 'the measured capacity can appear before the relative-price legend');
+  holdWallZones = false;
+  await call('Fetch.continueRequest', { requestId: wallZoneRequest });
+  wallZoneRequest = null;
+  await until(`document.querySelector('.wall-panel .link .track i')!==null && document.querySelector('.wall-panel .scale i')!==null`);
+  await call('Network.setCacheDisabled', { cacheDisabled: false });
   const wallBar=await evaluate(`(()=>{const track=document.querySelector('.wall-panel .link .track'), i=track.querySelector('i'), legend=document.querySelector('.wall-panel .scale');return {share:track.parentElement.querySelector('b').textContent,ratio:i.getBoundingClientRect().width/track.getBoundingClientRect().width,level:i.className,legend:legend.textContent,height:getComputedStyle(legend.querySelector('i')).height};})()`);
   assert.ok(Math.abs(wallBar.ratio-.95)<.01 && wallBar.level.includes('full') && !wallBar.legend.includes('no price') && Math.abs(parseFloat(wallBar.height)-10)<.1,JSON.stringify(wallBar));
 
