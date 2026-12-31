@@ -2,11 +2,17 @@
   import type { EuropeBorder } from '../api/generated/types.gen';
   import type { Snippet } from 'svelte';
   import { formatInstant, formatValue } from './model';
-  import { ENTSOE, capacityName, flowValue, isTradeLimit, maximumAlongFlow, outdatedCapacity, shareOfMaximum, type BorderColumn, type BorderOrder } from './europe-model';
-  import { provider } from './live-text';
+  import { ENTSOE, capacityName, flowValue, isTradeLimit, largestFlows, maximumAlongFlow, orderedBorders, outdatedCapacity, shareOfMaximum, type BorderColumn, type BorderOrder } from './europe-model';
+  import { note, provider } from './live-text';
   import { shortZone } from './price-scale';
   // `children` are more rows. A `long` table scrolls on its own.
-  let { borders, generatedAt, long = false, sorting, children }: { borders: EuropeBorder[]; generatedAt: string; long?: boolean; sorting?: { order: BorderOrder; sortBy: (column: BorderColumn) => void }; children?: Snippet } = $props();
+  let { borders, generatedAt, long = false, sortable = false, children }: { borders: EuropeBorder[]; generatedAt: string; long?: boolean; sortable?: boolean; children?: Snippet } = $props();
+  let order = $state<BorderOrder>(largestFlows);
+  function sortBy(column: BorderColumn) {
+    const ascending = order.column === column ? order.direction === 'descending' : column === 'connection';
+    order = { column, direction: ascending ? 'ascending' : 'descending' };
+  }
+  let rows = $derived(sortable ? orderedBorders(borders, null, order) : borders);
   const signed = new Intl.NumberFormat('en-GB', { signDisplay: 'exceptZero', maximumFractionDigits: 2 });
   const mw = (value: number|null|undefined) => value == null ? '—' : formatValue(Math.round(value));
   const headers: [BorderColumn, string, string][] = [
@@ -18,10 +24,10 @@
 
 <div class={['table-scroll', long && 'long']}><table class="live-table"><thead><tr>
   {#each headers as [column, label, unit] (column)}
-    {const direction = $derived(sorting?.order.column === column ? sorting.order.direction : undefined)}
+    {const direction = $derived(sortable && order.column === column ? order.direction : undefined)}
     <th scope="col" aria-sort={direction}>
-      {#if sorting}
-        <button type="button" class="sort-header" onclick={() => sorting?.sortBy(column)}>
+      {#if sortable}
+        <button type="button" class="sort-header" onclick={() => sortBy(column)}>
           {label} <span aria-hidden="true">{direction === 'ascending' ? '▴' : direction === 'descending' ? '▾' : '↕'}</span>
           {#if unit}<small>{unit}{column === 'latest' ? ' · sort by →' : ''}</small>{/if}
         </button>
@@ -29,10 +35,10 @@
     </th>
   {/each}
 </tr></thead>
-  <tbody>{#each borders as b (b.a + b.b)}
+  <tbody>{#each rows as b (b.a + b.b)}
     {const value = $derived(flowValue(b))}
     <tr><th scope="row">{shortZone(b.a)} – {shortZone(b.b)}</th>
-      <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw >= 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)} · {provider(b.flow.source ?? ENTSOE)}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
+      <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw === 0 ? `${shortZone(b.a)} ↔ ${shortZone(b.b)}` : b.flow.mw > 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)} · {provider(b.flow.source ?? ENTSOE)} {b.flow_status === 'stale' ? note('stale') : ''}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
       <td>{b.price_spread == null ? '—' : signed.format(b.price_spread)}</td>
       <td>{value == null ? '—' : signed.format(value)}</td>
       <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{:else if maximumAlongFlow(b) != null && isTradeLimit(b)}<small>limits trade, not the flow</small>{/if}</td>
@@ -40,6 +46,10 @@
   {/each}{@render children?.()}</tbody></table></div>
 
 <p class="notice">Price spread is the receiving zone’s price minus the sending zone’s price at the flow timestamp. Flow value multiplies this spread by the measured MW. Negative values mean power flows towards a cheaper zone. This estimate excludes losses and trading costs.</p>
+
+{#if sortable}
+  <p class="notice">The capacity measures are not comparable. Flow-based maximum is what one connection could carry on its own; the values cannot all be reached at once and must not be added. NTC is what the grid operators state can be traded across the border day-ahead. Offered day-ahead is what was given to the auction on borders without an NTC. Physical flow can exceed any of them, for example through transit flows.</p>
+{/if}
 
 <style>
   .long { overflow: auto; max-height: 560px; }

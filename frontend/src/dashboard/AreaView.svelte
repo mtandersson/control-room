@@ -1,14 +1,14 @@
 <script lang="ts">
+  import ConnectionTable from './ConnectionTable.svelte';
   import NetLine from './NetLine.svelte';
   import PriceChart from './PriceChart.svelte';
   import PriceTable from './PriceTable.svelte';
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
-  import { shortZone } from './price-scale';
   import type { PriceScale } from './price-scale';
   import type { Theme } from './theme';
   import { formatInstant, formatValue, zoneChoices } from './model';
-  import { ENTSOE, shareOfMaximum } from './europe-model';
+  import { ENTSOE } from './europe-model';
   import { at, latest, spotValuePerHour } from './live-model';
   import { note, provider, readings, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
@@ -39,14 +39,12 @@
     {#if data.swedish && latest(data.swedish.load)}
       <p class="notice">Consumption · {rounded(latest(data.swedish.load)?.value)} MW · {formatInstant(latest(data.swedish.load)!.start)} {note(data.swedish.load.status)}</p>
     {/if}
-    <h3>Physical flows · MW</h3>
-    {#each data.connections as b (b.a + b.b)}
-      <div class="connection">
-        <span>{shortZone(b.flow && b.flow.mw < 0 ? b.b : b.a)} {b.flow?.mw ? '→' : '↔'} {shortZone(b.flow && b.flow.mw < 0 ? b.a : b.b)}</span>
-        <strong>{b.flow ? rounded(Math.abs(b.flow.mw)) : '—'}{#if shareOfMaximum(b) != null}<em>{shareOfMaximum(b)} %</em>{/if}</strong>
-        {#if b.flow}<small>{provider(b.flow.source ?? ENTSOE)} · {formatInstant(b.flow.at)} {b.flow_status === 'stale' ? note('stale') : ''}</small>{/if}
+    <h3 id="area-flows-title">Physical flows and transfer capacity</h3>
+    {#if data.europe && data.connections.length}
+      <div class="area-flows" aria-labelledby="area-flows-title" role="region">
+        <ConnectionTable sortable borders={data.connections} generatedAt={data.europe.generated_at}/>
       </div>
-    {:else}<p class="notice">No connections for this zone.</p>{/each}
+    {:else}<p class="notice">No connections for this zone.</p>{/if}
     <NetLine {data}/>
   {/if}
 </aside>
@@ -75,9 +73,6 @@
 <style>
   .inspector { margin: 14px 0; }
   .inspector select { min-width: 0; max-width: 75%; }
-  .connection { display: grid; grid-template-columns: 1fr auto; padding: 10px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-  .connection em { font-style: normal; font-weight: 500; color: var(--muted); margin-left: 8px; }
-  .connection small { grid-column: 1 / -1; color: var(--muted); margin-top: 4px; }
   section { margin-bottom: 14px; }
   .live-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; }
   .chart-scale { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 8px 0 0; }
