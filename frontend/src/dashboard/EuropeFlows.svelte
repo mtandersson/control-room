@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EuropeSnapshot } from './api';
+  import type { EuropeSnapshot } from '../api/generated/types.gen';
   import ConnectionTable from './ConnectionTable.svelte';
   import { orderedBorders } from './europe-model';
   import { flag, recall, remember } from './remember';

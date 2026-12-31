@@ -1,5 +1,5 @@
 /** The values of the production and frequency routes, as the panels show them. */
-import type { Credit, Production, Usual } from './api';
+import type { Credit, Production, Usual } from '../api/generated/types.gen';
 
 const NAMES: Record<string, string> = {
   offshore_wind: 'Offshore wind', onshore_wind: 'Onshore wind', plants_ge_100mw: 'Plants ≥ 100 MW', plants_lt_100mw: 'Plants < 100 MW',

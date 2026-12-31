@@ -1,5 +1,7 @@
 <script lang="ts">
-  import type { Production } from './api';
+  import { dashboardData } from '../api/client';
+  import { getProduction } from '../api/generated/sdk.gen';
+  import type { Production } from '../api/generated/types.gen';
   import type { Snippet } from 'svelte';
   import { onMount, untrack } from 'svelte';
   import * as maplibregl from 'maplibre-gl';
@@ -9,7 +11,7 @@
   import { zones, isGeometryZone, zoneById } from './geometry';
   import { after, FALLBACK_MS, waitOf } from './repeat';
   import { localNet, localNetSeries } from './balance';
-  import { direction, formatInstant, formatTime, formatValue, getJson } from './model';
+  import { direction, formatInstant, formatTime, formatValue } from './model';
   import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
@@ -165,7 +167,7 @@
         let value: ReturnType<typeof localNetSeries>|null = null;
         let wait = FALLBACK_MS;
         try {
-          const result = await getJson<Production>('/api/v1/live/production', {zone, timeline:'true'}, request.signal);
+          const result = await dashboardData(request.signal, signal => getProduction({ query: {zone, timeline:true}, signal }));
           if (result.zone === zone) { value = localNetSeries(result); wait = waitOf(result.next_change_ms); }
         } catch { /* Leave the compact price tag in place. */ }
         if (request.signal.aborted) return;

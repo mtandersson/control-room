@@ -1,5 +1,5 @@
 /** Production per type and month, grouped for the chart and its table. */
-import type { MixMonth as ReportedMonth } from './api';
+import type { MixMonth as ReportedMonth } from '../api/generated/types.gen';
 
 /** `missing` names types and groups that one of several summed areas lacks. */
 export type MixMonth = ReportedMonth & { missing?: Set<string> };

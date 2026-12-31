@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { FlowSeries, Production, Usual } from './api';
+  import type { FlowSeries, Production, Usual } from '../api/generated/types.gen';
   import { formatInstant, formatValue } from './model';
   import { MIN_DAY_HOURS, incomplete, sums, zoneBalance } from './balance';
   import { blamed, latestMix, listed } from './live-power';

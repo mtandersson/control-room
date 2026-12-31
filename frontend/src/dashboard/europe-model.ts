@@ -1,4 +1,4 @@
-import type { CapacityKind, EuropeBorder, EuropeSnapshot, EuropeZone, ZoneAnchor } from './api';
+import type { CapacityKind, EuropeBorder, EuropeSnapshot, EuropeZone, ZoneAnchor } from '../api/generated/types.gen';
 import type { Capacity, MapSnapshot } from './model';
 import { gridArea } from './price-scale.ts';
 

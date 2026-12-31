@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Frequency } from './api';
+  import type { Frequency } from '../api/generated/types.gen';
   import { formatTime } from './model';
   let { frequency, area }: { frequency: Frequency|null; area: string } = $props();
   const NAMES: Record<string, string> = { NSA: 'Nordic grid', CESA: 'Continental grid', GBSA: 'British grid', ISA: 'Irish grid' };

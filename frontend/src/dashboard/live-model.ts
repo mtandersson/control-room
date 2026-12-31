@@ -1,4 +1,4 @@
-import type { LiveSeries, LiveSnapshot } from './api';
+import type { LiveSeries, LiveSnapshot } from '../api/generated/types.gen';
 
 export const at = (series: LiveSeries, ms: number) =>
   series.points.find(p => Date.parse(p.start) <= ms && ms < Date.parse(p.end)) ?? null;

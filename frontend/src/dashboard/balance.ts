@@ -1,4 +1,4 @@
-import type { FlowSeries, Interval, Production } from './api';
+import type { FlowSeries, Interval, Production } from '../api/generated/types.gen';
 import { generationOf, lacking, listed, typeName } from './live-power.ts';
 import { shortZone } from './price-scale.ts';
 

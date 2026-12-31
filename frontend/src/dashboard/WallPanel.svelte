@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Frequency, LiveSnapshot } from './api';
+  import type { Frequency, LiveSnapshot } from '../api/generated/types.gen';
   import { onMount } from 'svelte';
   import FrequencyChip from './FrequencyChip.svelte';
   import { dayStart, formatDay, formatTime, formatValue, iso } from './model';

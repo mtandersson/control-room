@@ -1,4 +1,4 @@
-import type { LiveSeries } from './api';
+import type { LiveSeries } from '../api/generated/types.gen';
 import { formatValue } from './model';
 
 const sourceNames: Record<string, string> = {

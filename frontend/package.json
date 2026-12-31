@@ -11,6 +11,7 @@
     "build": "vite build"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
     "svelte": "^5.43.0",
     "svelte-check": "^4.3.0",
