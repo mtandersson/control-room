@@ -123,3 +123,26 @@ on a local development machine took roughly 0.8 seconds to build the index;
 the file grew from 31.9 MB to 57.9 MB. Twelve indexed lookups took about
 0.13 ms around the current time, or 3.6 ms near the first day of that sample.
 Actual cost depends on retained history and the distribution of readings.
+
+### Grid delivery interval resolution
+
+Rebase Grid rows are retained at the resolution declared by each response.
+Null slots stay present while pages or adjacent requested ranges are
+validated, then are left out of the stored measured values. A repeated
+boundary slot must agree in both duration and value; contradictory or
+overlapping data is not accepted. Measured zero remains a value.
+
+A series labelled as quarters with hourly timestamps is ambiguous: it may
+be an hourly series with an incorrect label, or a quarter-hour series with
+gaps. We no longer turn neighbouring timestamps alone into longer measured
+intervals. A provider with authoritative native hourly resolution or mixed
+resolutions across pages is still represented at those declared durations.
+Where the label is wrong but there is no evidence of the actual duration,
+coverage remains incomplete rather than implying a measured hour.
+
+Older stored rows do not record the original Grid slot and label; previously
+inferred longer intervals cannot safely be distinguished from actual hourly
+measurements. This change does not delete or rewrite historical storage or
+reset backfill jobs. Any corrective historical reread must use bounded source
+requests, preserve a backup, verify the original delivery coverage, and
+reconcile the affected rows and backfill markers explicitly.

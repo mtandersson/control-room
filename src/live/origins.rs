@@ -1,7 +1,8 @@
 //! Where each zone's production and consumption are read. Most have both from
 //! ENTSO-E. A zone where that lacks much has a source of its own first, and what
 //! that source does not know is named.
-use super::grid::{self, Series};
+#[cfg(test)]
+use super::grid::Series;
 use crate::store::{Area, Value};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::BTreeMap;
@@ -289,8 +290,9 @@ impl Origin {
         known.then_some(kind)
     }
     /// The page's values in MW, or `None` if it is not what was asked for.
+    #[cfg(test)]
     pub(super) fn values(&self, series: &Series) -> Option<Vec<Value>> {
-        Some(self.in_mw(series.values(self.unit)?))
+        Some(self.in_mw(series.slots(self.unit)?.values()?))
     }
     pub(super) fn in_mw(&self, mut values: Vec<Value>) -> Vec<Value> {
         let mwh = match self.unit {
@@ -350,12 +352,6 @@ impl Origin {
             });
             read.series = ours.collect();
             return Some(read);
-        }
-        // Energy already has the length that it was divided by.
-        if self.unit == "MW" {
-            for series in &mut read.series {
-                series.points = grid::timed(std::mem::take(&mut series.points));
-            }
         }
         Some(read)
     }
