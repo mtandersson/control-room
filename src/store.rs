@@ -236,6 +236,9 @@ fn tidy(mut values: Vec<Value>) -> Vec<Value> {
 }
 
 impl Store {
+    pub(crate) fn reader_pool(&self) -> &SqlitePool {
+        &self.readers
+    }
     /// Opens the file, creating it or bringing its tables up to date.
     pub async fn open(path: &Path) -> Result<Self, OpenError> {
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {

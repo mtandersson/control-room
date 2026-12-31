@@ -6,6 +6,7 @@ mod collect;
 mod entsoe;
 mod epias;
 mod europe;
+mod explorer;
 mod gb;
 mod grid;
 mod mix;
@@ -112,13 +113,14 @@ pub async fn router(
     let collector = Arc::new(collector.restored().await);
     let mix = mix::Mix::new(fetch.clone(), store.clone());
     let trend = trend::Trend::new(fetch.clone(), store.clone());
-    let power = power::Power::new(fetch, post, store);
+    let power = power::Power::new(fetch, post, store.clone());
     if !offline {
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);
         tokio::spawn(collector.clone().collect());
     }
     Ok(europe::router(collector.clone())
+        .merge(explorer::router(store))
         .merge(sweden::router(collector))
         .merge(power::router(power))
         .merge(mix::router(mix))
