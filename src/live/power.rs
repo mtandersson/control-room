@@ -60,14 +60,18 @@ fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, provider, series)
 }
 
-/// Energy of one complete market day.
+/// Net production of one type over one complete day.
 #[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = ProductionDay))]
 struct Day {
+    /// The market day, in Swedish time.
     date: NaiveDate,
+    /// Type of production, such as `hydro` or `wind`, in the source's own
+    /// division.
     #[serde(rename = "type")]
     kind: String,
+    /// Net production over the day in GWh.
     gwh: f64,
 }
 
@@ -158,22 +162,28 @@ impl Part {
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = TypeSeries))]
 struct Shown {
+    /// Type of production, such as `nuclear` or `wind_onshore`. For consumption
+    /// `load`, or the storage that took power in.
     #[serde(rename = "type")]
     kind: String,
-    /// Average power in MW.
+    /// Average power in MW, oldest first. An interval that is not reported is
+    /// left out, never zero.
     points: Vec<Interval>,
-    /// Set where some of them are from a second source or lack someone.
+    /// Set where some of the values are from a second source or lack someone.
+    /// Omitted when all are the zone's own and complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = Rest))]
     partial: Option<Rest>,
 }
+/// From when a series is from a second source or lacks someone.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = PartialFrom))]
 struct Rest {
-    /// The first of those values.
+    /// The first of the values it is about. All that follow are the same.
     from: DateTime<Utc>,
-    /// Who they leave out. Empty when they are all there is.
+    /// Whose production or consumption the values leave out. Empty when nobody
+    /// is known to be missing.
     missing: Vec<&'static str>,
 }
 
@@ -661,59 +671,86 @@ impl Power {
     }
 }
 
+/// Production and consumption of a zone.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Production {
     #[cfg_attr(test, schema(schema_with = super::api::private_live_production))]
     mode: &'static str,
+    /// When the answer was put together.
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
+    /// The zone as named in the request.
     zone: String,
+    /// Where the production is from, for people.
     generation_name: &'static str,
-    /// What to know of the figures.
+    /// What to know of the figures, for people. Null when there is nothing.
     #[cfg_attr(test, schema(required = true))]
     generation_note: Option<&'static str>,
+    /// How the reads of production are doing.
     generation_status: Status,
+    /// When the source last answered. Null when it never has.
     #[cfg_attr(test, schema(required = true))]
     generation_fetched_at: Option<DateTime<Utc>>,
-    /// Actual generation per type; types may end at different times.
+    /// Actual production per type. Types can end at different times. A type
+    /// that the zone does not report is left out.
     generation: Vec<Shown>,
+    /// How the reads of consumption are doing.
     consumption_status: Status,
     /// `load`, and what storage took in per type, which `load` leaves out.
+    /// Positive numbers.
     consumption: Vec<Shown>,
+    /// How the reads of settled production are doing. In a zone without
+    /// settlement it can be `ok` or `unavailable`, and `settled` is empty.
     settled_status: Status,
-    /// Settled net production per type and complete day; trails by days.
+    /// Settled net production per type and complete day, at most 10 days back.
+    /// It trails by days. Empty where there is no settlement.
     settled: Vec<Day>,
+    /// Who is to be credited for the values in the answer. The same can occur
+    /// more than once.
     sources: Vec<Credit>,
 }
+/// Grid frequency at a moment.
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = FrequencySample))]
 struct Sample {
+    /// When it was measured.
     at: DateTime<Utc>,
+    /// Frequency in Hz; 50 is nominal.
     hz: f64,
 }
+/// Grid frequency of one synchronous area.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = FrequencyArea))]
 struct Area {
-    /// Synchronous area code.
+    /// Synchronous area: `NSA` the Nordic one, `CESA` Continental Europe,
+    /// `GBSA` Great Britain, `ISA` the island of Ireland.
     id: &'static str,
+    /// What there is to show. `unavailable` when no sample is recent enough.
     status: Status,
+    /// The newest of `samples`. Null when there are none.
     #[cfg_attr(test, schema(required = true))]
     latest: Option<Sample>,
+    /// At most one sample per 10 seconds from the last 45 minutes, oldest
+    /// first.
     samples: Vec<Sample>,
 }
+/// Grid frequency of the synchronous areas.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Frequency {
     #[cfg_attr(test, schema(schema_with = super::api::private_live_frequency))]
     mode: &'static str,
+    /// When the answer was put together.
     generated_at: DateTime<Utc>,
     /// When to ask again, in milliseconds from now.
     next_change_ms: i64,
+    /// Always the same four areas, also those without samples.
     areas: Vec<Area>,
+    /// Who is to be credited for the values in the answer, each once.
     sources: Vec<Credit>,
 }
 
@@ -721,11 +758,20 @@ pub(super) struct Frequency {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    /// Zone name as in `/api/v1/zones`.
     zone: String,
+    /// Gives what is stored of the last seven days, for the time slider,
+    /// instead of the last 30 hours, or 60 in zones that report late.
     #[serde(default)]
     timeline: bool,
 }
 
+/// Get a zone's production and consumption
+///
+/// Average power per type for the last 30 hours, or 60 in zones that report
+/// late, and settled production per day. Asking is what makes the server read
+/// the sources, at most every 15 minutes, or five minutes after a failure, so
+/// an answer can take a while.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/production",
@@ -754,6 +800,10 @@ async fn production(
     Ok(uncached(tokio::spawn(read).await??))
 }
 
+/// Get the grid frequency
+///
+/// The last 45 minutes in four synchronous areas. Asking is what makes the
+/// server read the sources, at most once a minute.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/frequency",

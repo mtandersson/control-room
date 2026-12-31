@@ -94,13 +94,16 @@ impl Permissions {
     }
 }
 
-/// Information reviewed as safe for publication, never derived from provider
-/// responses. Supply the published licence/terms and any required attribution.
+/// A source that values are to be credited to, as its published terms require.
+/// Reviewed as safe to publish, and never taken from what a source answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub struct Credit {
+    /// The text to show where the values are shown.
     pub attribution: &'static str,
+    /// The licence or the terms the values are used under.
     pub terms: &'static str,
+    /// Web address of the source.
     pub source: &'static str,
 }
 

@@ -212,11 +212,14 @@ pub fn energinet(bytes: &[u8]) -> Result<Flows, Invalid> {
     Ok(flows)
 }
 
+/// Settled consumption of one complete day.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = SettledDay))]
 pub struct Day {
+    /// The market day, in Swedish time.
     pub date: NaiveDate,
+    /// Consumption over the day in GWh, a positive number.
     pub gwh: f64,
 }
 
@@ -309,9 +312,10 @@ pub fn jao(bytes: &[u8]) -> Result<BTreeMap<DateTime<Utc>, BTreeMap<String, f64>
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = MonthlyUse))]
 pub struct Monthly {
-    /// `YYYYMmm`, oldest first.
+    /// Months as `YYYYMmm`, such as `2025M11`, oldest first.
     pub months: Vec<String>,
-    /// GWh per zone SE1–SE4, aligned with `months`; `None` is unpublished.
+    /// GWh for SE1, SE2, SE3 and SE4 in that order, each with one value per
+    /// month in `months`. Null is not published.
     #[cfg_attr(test, schema(min_items = 4, max_items = 4))]
     pub gwh: [Vec<Option<f64>>; 4],
 }

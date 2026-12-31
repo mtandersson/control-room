@@ -67,17 +67,21 @@ fn country(entity: &str) -> &str {
     }
 }
 
+/// What the statistics are about.
+///
+/// - `zone`: the bidding zone itself.
+/// - `country`: the country it belongs to. For `DE_LU` that is Germany without
+///   Luxembourg, and for `IE_SEM` Ireland without Northern Ireland.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(test, schema(as = MixLevel))]
 enum Level {
-    /// The bidding zone itself.
     Zone,
-    /// The whole country.
     Country,
 }
 
+/// Production of one calendar month.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = MixMonth))]
@@ -86,7 +90,11 @@ struct Month {
     month: String,
     /// The source marks at least one value as estimated or provisional.
     estimated: bool,
-    /// Per type. A type the source does not report is left out, never zero.
+    /// Net production in GWh per type, such as `hydro` or `wind`. A type that
+    /// is not reported, or that is zero throughout, is left out. `thermal` is
+    /// what was burned that no fuel accounts for, or all of it where fuels are
+    /// not told apart, and `unspecified` the part of the total that no type
+    /// accounts for.
     gwh: BTreeMap<String, f64>,
 }
 impl Month {
@@ -457,32 +465,43 @@ impl Mix {
     }
 }
 
+/// Where the months are from.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = MixSource))]
 struct SourceView {
+    /// `esett` for a zone, `eurostat` for a country.
     provider: &'static str,
     #[serde(flatten)]
     credit: Credit,
 }
+/// A zone's or a country's production per month and type.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = Mix))]
 pub(super) struct Body {
     #[cfg_attr(test, schema(schema_with = super::api::private_live_mix))]
     mode: &'static str,
+    /// When the answer was put together.
     generated_at: DateTime<Utc>,
+    /// The zone as named in the request.
     zone: String,
+    /// What `months` is about: the one asked for, or the most detailed there
+    /// is.
     level: Level,
     /// What can be asked for with this zone.
     levels: Vec<Level>,
-    /// Eurostat country code.
+    /// Eurostat's code for the zone's country, also when `level` is `zone`.
+    /// Greece is `EL` and the United Kingdom `UK`.
     country: String,
+    /// How the reads are doing.
     status: Status,
+    /// When the source last answered. Null when it never has.
     #[cfg_attr(test, schema(required = true))]
     fetched_at: Option<DateTime<Utc>>,
-    /// Whole months only, oldest first.
+    /// Whole months only, oldest first. Empty when none has been read.
     months: Vec<Month>,
+    /// Who is to be credited. Null when `months` is empty.
     #[cfg_attr(test, schema(required = true))]
     source: Option<SourceView>,
 }
@@ -491,10 +510,18 @@ pub(super) struct Body {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
+    /// Zone name as in `/api/v1/zones`.
     zone: String,
+    /// Zone or whole country. Without it the zone if it has statistics of its
+    /// own, otherwise the country.
     level: Option<Level>,
 }
 
+/// Get production per month
+///
+/// Energy per type and calendar month: settlement from eSett for the Swedish,
+/// Norwegian and Finnish zones, and official statistics from Eurostat for whole
+/// countries. The first answer for an area can take half a minute.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/mix",

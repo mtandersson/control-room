@@ -104,12 +104,17 @@ pub struct Key {
     pub unit: &'static str,
 }
 
+/// A value and the time it applies to, `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = Interval))]
 pub struct Value {
+    /// The first moment that the value applies to.
     pub start: DateTime<Utc>,
+    /// The first moment after `start` that it does not apply to.
     pub end: DateTime<Utc>,
+    /// In the unit that the field holding the interval states. Zero is a real
+    /// value; an interval that lacks a value is left out.
     pub value: f64,
     #[serde(skip)]
     pub estimated: bool,
@@ -135,18 +140,25 @@ impl Value {
     }
 }
 
-/// What there is to show of something.
+/// What there is to show of something. Values can be missing for a time also
+/// when it is `ok`.
+///
+/// - `ok`: the last read succeeded.
+/// - `stale`: the last read failed, wholly or in part, so some of what is shown
+///   can be from an earlier one.
+/// - `pending`: not read yet, or being read again for a missing value, so it is
+///   worth waiting for.
+/// - `unavailable`: no values, as the reads have failed or gave none, or none
+///   that applies now.
+/// - `none`: no source that is read has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
-    /// The last read failed, so what is shown is from an earlier one.
     Stale,
-    /// Not read yet.
     Pending,
     Unavailable,
-    /// None of the sources that are read has it.
     None,
 }
 

@@ -29,13 +29,14 @@ const SPACING: Duration = Duration::from_secs(5);
 const ALIVE: Duration = Duration::from_secs(20);
 
 /// An answer that is worth asking for again.
+///
+/// - `europe`: `/api/v1/live/europe`
+/// - `sweden`: `/api/v1/live/se`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Changed {
-    /// `/api/v1/live/europe`
     Europe,
-    /// `/api/v1/live/se`
     Sweden,
 }
 const ALL: [Changed; 2] = [Changed::Europe, Changed::Sweden];
@@ -143,6 +144,12 @@ struct Service {
     closing: watch::Receiver<bool>,
 }
 
+/// Follow what changes
+///
+/// A stream of Server-Sent Events that tells which answers are worth asking for
+/// again; it holds no values itself. An empty list comes at once, and then at
+/// least every 20 seconds as a sign of life. What changes while nobody listens
+/// is not told afterwards, so read everything again after a break.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/changes",

@@ -26,14 +26,15 @@ pub(super) fn credits(entry: Option<&Entry>, group: Group) -> Vec<Used> {
     sources.iter().map(credit).collect()
 }
 
-/// A value in a series.
+/// A value in a series, in the unit of the series.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = LivePoint))]
 pub(super) struct Point {
     #[serde(flatten)]
     pub value: Interval,
-    /// Set where it is not from the source of the series.
+    /// Provider of this value, set only where it is not from the source of the
+    /// series.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schema(value_type = String))]
     pub source: Option<&'static str>,
@@ -382,15 +383,18 @@ impl Capacity {
     }
 }
 
-/// Maximum exchange. Not simultaneously achievable across borders and not
-/// additive.
+/// Maximum exchange in MW per direction. The values of several borders cannot
+/// all be reached at once and must not be added together.
 #[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct Maximum {
     /// The time the values apply to.
     pub at: DateTime<Utc>,
+    /// MW from `a` to `b`. Null is not known, zero is closed.
     #[cfg_attr(test, schema(required = true))]
     pub a_to_b: Option<f64>,
+    /// MW from `b` to `a`, also a positive number. Null is not known, zero is
+    /// closed.
     #[cfg_attr(test, schema(required = true))]
     pub b_to_a: Option<f64>,
 }

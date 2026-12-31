@@ -22,18 +22,29 @@ pub(super) fn router(store: Store) -> Router {
 fn check_rights() -> Result<(), ApiError> {
     can_cache_live().then_some(()).ok_or(ApiError::NO_RIGHTS)
 }
+/// A stored series: a measure in an area, from one source and in one unit.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredSeries))]
 pub(super) struct Series {
+    /// Names the series in the other requests. It can differ in another
+    /// database.
     id: i64,
+    /// What is measured, such as `physical_flow`, `load`, `generation` or
+    /// `day_ahead_price`.
     measure: String,
+    /// `zone`, `border`, `country` or `currency`.
     area_kind: String,
+    /// The area. For a border the zone that positive flow leaves.
     area: String,
-    /// Empty unless it is between two areas.
+    /// For a border the zone that positive flow enters, otherwise an empty
+    /// text.
     to_area: String,
+    /// Type of production or measure of capacity, otherwise an empty text.
     variant: String,
+    /// Provider that the values are from.
     source: String,
+    /// Unit of the values, such as `MW`, `GWh`, `EUR/MWh` or `EUR/GBP`.
     unit: String,
 }
 /// Series, start, end, value, whether it is estimated and when it was stored.
@@ -61,7 +72,7 @@ impl utoipa::PartialSchema for Observation {
             ]))
             .build();
         ArrayBuilder::new()
-            .description(Some("Series ID, start epoch seconds, end epoch seconds, value, estimated (integer), stored epoch seconds. Last three null for gaps."))
+            .description(Some("A stored value, as six items: the series' `id`, start and end in Unix seconds, the value in the unit of the series, 1 if it is estimated and otherwise 0, and when it was stored in Unix seconds. The last three are null for a time without a value; zero is a value."))
             .prefix_items::<_, Schema>([integer().into(), integer().into(), integer().into(), nullable_number.into(), nullable_integer().into(), nullable_integer().into()])
             .items(ArrayItems::False)
             .min_items(Some(6))
@@ -77,22 +88,30 @@ impl utoipa::ToSchema for Observation {}
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredSummary))]
 pub(super) struct Summary {
-    /// Seconds with a value, summed over the series.
+    /// Seconds with a value inside the window, summed over the series.
     covered: i64,
+    /// Stored values that touch the window.
     count: i64,
-    /// Empty where there are too many to draw.
+    /// The values, by series and then time. Empty when more than 8 series were
+    /// asked for or `count` is over 5,000, as there are too many to draw.
     points: Vec<Observation>,
 }
+/// Some of the stored values in a window of time.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredPage))]
 pub(super) struct Page {
+    /// At most 100, or 50,000 with `export`. A span without a value is a row
+    /// too.
     rows: Vec<Observation>,
-    /// Where the next page begins.
+    /// Where the next page begins: send it as `after`. Null on the last page.
     #[cfg_attr(test, schema(required = true))]
     next: Option<Cursor>,
 }
 
+/// List what is stored
+///
+/// Every series in the database, without its values. No source is contacted.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/live/data",
@@ -126,13 +145,20 @@ async fn catalog(_: Local, State(store): State<Store>) -> Result<Response, ApiEr
     Ok(uncached(series))
 }
 
+/// Which series, and what time. A value that only partly falls in the window
+/// counts.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredWindow))]
 struct Window {
+    /// 1 to 4096 series, by the `id` in `GET /api/v1/live/data`. One that does
+    /// not exist is ignored.
     #[cfg_attr(test, schema(min_items = 1, max_items = 4096))]
     ids: Vec<i64>,
+    /// The beginning of the window, in Unix seconds.
     from: i64,
+    /// The end of the window, in Unix seconds, not included. At most 24 hours
+    /// after `from`.
     to: i64,
 }
 impl Window {
@@ -157,11 +183,16 @@ stored AS (
  WHERE o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<?2),?2)
  AND o.start_s<?3 AND o.end_s>?2
 )";
+/// Summarise stored values
+///
+/// How many values the chosen series have in a window of at most 24 hours, how
+/// much of it they cover, and the values themselves if there are few enough to
+/// draw. No source is contacted.
 #[cfg_attr(test, utoipa::path(
     post,
     path = "/api/v1/live/data/chart",
     operation_id = "getStoredSummary",
-    request_body = Window,
+    request_body(content = Window, description = "Which series, and what time."),
     responses(
         (status = 200, description = "Successful response", body = Summary, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
         crate::error::responses::NoRights,
@@ -218,6 +249,15 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
     })
 }
 
+/// What the rows are ordered by. Ties are in series and time order.
+///
+/// - `start`: when the value begins to apply.
+/// - `area`: the area, or both zones of a border.
+/// - `source`: the provider.
+/// - `variant`: type of production or measure of capacity.
+/// - `value`: the value.
+/// - `status`: `Estimated`, `Missing` or `Recorded`.
+/// - `written`: when the value was stored.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredSort))]
@@ -244,35 +284,58 @@ impl Sort {
         }
     }
 }
+/// The last row of a page, which the next one continues after.
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct Cursor {
     #[cfg_attr(test, schema(schema_with = super::api::cursor_key))]
     key: Value,
+    /// Series of the last row.
     series_id: i64,
+    /// Beginning of the last row, in Unix seconds.
     start_s: i64,
 }
+/// A window, and how to filter and order what is in it.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredRequest))]
 struct Request {
     #[serde(flatten)]
     window: Window,
+    /// What to order the rows by. Rows that have no such value come last.
     sort: Sort,
+    /// Largest or latest first.
     desc: bool,
+    /// Up to 50,000 rows in one page instead of 100.
     #[serde(default)]
     export: bool,
+    /// `next` from the page before, asked for with the same filters and order.
+    /// Null or omitted gives the first page.
     after: Option<Cursor>,
+    /// Only rows that are `Recorded`, `Estimated` or `Missing`. Null or omitted
+    /// gives all.
     status: Option<String>,
+    /// Only values of at least this, in the unit of the series. Leaves out
+    /// missing ones. Null or omitted is no limit.
     min: Option<f64>,
+    /// Only values of at most this, in the unit of the series. Leaves out
+    /// missing ones. Null or omitted is no limit.
     max: Option<f64>,
+    /// Only rows with this text in the area, source, variant or value, in any
+    /// case. At most 512 bytes. Null or omitted gives all.
     search: Option<String>,
 }
+/// Read stored values page by page
+///
+/// The chosen series in a window of at most 24 hours, filtered and in order.
+/// Time without a value has rows of its own with the status `Missing`. It is a
+/// POST as the list of series can be long; nothing is changed, and no source is
+/// contacted.
 #[cfg_attr(test, utoipa::path(
     post,
     path = "/api/v1/live/data",
     operation_id = "getStoredPage",
-    request_body = Request,
+    request_body(content = Request, description = "Which values, and in what order."),
     responses(
         (status = 200, description = "Successful response", body = Page, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
         crate::error::responses::NoRights,

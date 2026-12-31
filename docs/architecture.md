@@ -57,6 +57,11 @@ verified 44 bidirectional TypeScript assignability assertions covering every leg
 retiring the old generator. The real HTTP/schema parity tests and typed request
 and response checks remain active.
 
+The descriptions in it are the doc comments of the handlers, the types and their
+fields: the first line above a handler is its summary. Say which unit a number
+has, and what null, an omitted field, an empty list and zero mean where they can
+occur. A test fails when something has no description.
+
 After changing a route or an answer type, regenerate the contracts with `just types`.
 Run `just check-types` to verify them. On a fresh checkout, first install the locked
 frontend dependencies and build the bundled assets:

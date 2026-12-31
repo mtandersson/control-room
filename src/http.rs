@@ -32,6 +32,11 @@ pub fn router_with_basemap(basemap: Basemap) -> Router {
         .fallback(static_asset)
 }
 
+/// List the bidding zones
+///
+/// Every zone on the map with its name and where its label stands. The list is
+/// fixed in the program, and the first zone of a country can stand for all of
+/// it.
 #[cfg_attr(test, utoipa::path(
     get,
     path = "/api/v1/zones",

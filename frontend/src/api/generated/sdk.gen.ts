@@ -18,12 +18,39 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
 
+/**
+ * Tell which background maps there are
+ *
+ * The map works without any. This contacts nobody: an online map is only
+ * fetched by the page, once the user has chosen it.
+ */
 export const getBasemap = <ThrowOnError extends boolean = false>(options?: Options<GetBasemapData, ThrowOnError>): RequestResult<GetBasemapResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetBasemapResponses, unknown, ThrowOnError>({ url: '/api/v1/basemap', ...options });
 
+/**
+ * Follow what changes
+ *
+ * A stream of Server-Sent Events that tells which answers are worth asking for
+ * again; it holds no values itself. An empty list comes at once, and then at
+ * least every 20 seconds as a sign of life. What changes while nobody listens
+ * is not told afterwards, so read everything again after a break.
+ */
 export const subscribeChanges = <ThrowOnError extends boolean = false>(options?: Options<SubscribeChangesData, ThrowOnError, SubscribeChangesResponse>): Promise<ServerSentEventsResult<SubscribeChangesResponses>> => (options?.client ?? client).sse.get<SubscribeChangesResponses, SubscribeChangesErrors, ThrowOnError>({ url: '/api/v1/live/changes', ...options });
 
+/**
+ * List what is stored
+ *
+ * Every series in the database, without its values. No source is contacted.
+ */
 export const getStoredSeries = <ThrowOnError extends boolean = false>(options?: Options<GetStoredSeriesData, ThrowOnError>): RequestResult<GetStoredSeriesResponses, GetStoredSeriesErrors, ThrowOnError> => (options?.client ?? client).get<GetStoredSeriesResponses, GetStoredSeriesErrors, ThrowOnError>({ url: '/api/v1/live/data', ...options });
 
+/**
+ * Read stored values page by page
+ *
+ * The chosen series in a window of at most 24 hours, filtered and in order.
+ * Time without a value has rows of its own with the status `Missing`. It is a
+ * POST as the list of series can be long; nothing is changed, and no source is
+ * contacted.
+ */
 export const getStoredPage = <ThrowOnError extends boolean = false>(options: Options<GetStoredPageData, ThrowOnError>): RequestResult<GetStoredPageResponses, GetStoredPageErrors, ThrowOnError> => (options.client ?? client).post<GetStoredPageResponses, GetStoredPageErrors, ThrowOnError>({
     url: '/api/v1/live/data',
     ...options,
@@ -33,6 +60,13 @@ export const getStoredPage = <ThrowOnError extends boolean = false>(options: Opt
     }
 });
 
+/**
+ * Summarise stored values
+ *
+ * How many values the chosen series have in a window of at most 24 hours, how
+ * much of it they cover, and the values themselves if there are few enough to
+ * draw. No source is contacted.
+ */
 export const getStoredSummary = <ThrowOnError extends boolean = false>(options: Options<GetStoredSummaryData, ThrowOnError>): RequestResult<GetStoredSummaryResponses, GetStoredSummaryErrors, ThrowOnError> => (options.client ?? client).post<GetStoredSummaryResponses, GetStoredSummaryErrors, ThrowOnError>({
     url: '/api/v1/live/data/chart',
     ...options,
@@ -42,18 +76,78 @@ export const getStoredSummary = <ThrowOnError extends boolean = false>(options: 
     }
 });
 
+/**
+ * Get the map of Europe
+ *
+ * Price of every zone, and flow and transfer capacity of every border, now or
+ * at an earlier time. An earlier time shows only values that cover it: a gap
+ * stays a gap. The answer is what has already been collected, so it is quick
+ * and an empty part has a status that says why.
+ */
 export const getEurope = <ThrowOnError extends boolean = false>(options?: Options<GetEuropeData, ThrowOnError>): RequestResult<GetEuropeResponses, GetEuropeErrors, ThrowOnError> => (options?.client ?? client).get<GetEuropeResponses, GetEuropeErrors, ThrowOnError>({ url: '/api/v1/live/europe', ...options });
 
+/**
+ * Get the grid frequency
+ *
+ * The last 45 minutes in four synchronous areas. Asking is what makes the
+ * server read the sources, at most once a minute.
+ */
 export const getFrequency = <ThrowOnError extends boolean = false>(options?: Options<GetFrequencyData, ThrowOnError>): RequestResult<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError> => (options?.client ?? client).get<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError>({ url: '/api/v1/live/frequency', ...options });
 
+/**
+ * Get production per month
+ *
+ * Energy per type and calendar month: settlement from eSett for the Swedish,
+ * Norwegian and Finnish zones, and official statistics from Eurostat for whole
+ * countries. The first answer for an area can take half a minute.
+ */
 export const getMix = <ThrowOnError extends boolean = false>(options: Options<GetMixData, ThrowOnError>): RequestResult<GetMixResponses, GetMixErrors, ThrowOnError> => (options.client ?? client).get<GetMixResponses, GetMixErrors, ThrowOnError>({ url: '/api/v1/live/mix', ...options });
 
+/**
+ * Get a zone's production and consumption
+ *
+ * Average power per type for the last 30 hours, or 60 in zones that report
+ * late, and settled production per day. Asking is what makes the server read
+ * the sources, at most every 15 minutes, or five minutes after a failure, so
+ * an answer can take a while.
+ */
 export const getProduction = <ThrowOnError extends boolean = false>(options: Options<GetProductionData, ThrowOnError>): RequestResult<GetProductionResponses, GetProductionErrors, ThrowOnError> => (options.client ?? client).get<GetProductionResponses, GetProductionErrors, ThrowOnError>({ url: '/api/v1/live/production', ...options });
 
+/**
+ * Get Sweden in more detail
+ *
+ * Price and consumption of SE1–SE4 today and yesterday, and tomorrow's prices
+ * once published, settled and monthly consumption, and how each Swedish source
+ * is doing. The answer is what has already been collected, so it is quick and
+ * an empty part has a status that says why.
+ */
 export const getSweden = <ThrowOnError extends boolean = false>(options?: Options<GetSwedenData, ThrowOnError>): RequestResult<GetSwedenResponses, GetSwedenErrors, ThrowOnError> => (options?.client ?? client).get<GetSwedenResponses, GetSwedenErrors, ThrowOnError>({ url: '/api/v1/live/se', ...options });
 
+/**
+ * Get a year of prices and consumption per day
+ *
+ * The first answer for a zone can take a minute or two, as the year is read
+ * from the sources. After that the latest days are read again on a new day and
+ * at most every six hours, or five minutes after a failure. Prices that were
+ * not set in EUR, and those only ENTSO-E itself has, are what the server has
+ * collected so far, which can be less than a year.
+ */
 export const getTrend = <ThrowOnError extends boolean = false>(options: Options<GetTrendData, ThrowOnError>): RequestResult<GetTrendResponses, GetTrendErrors, ThrowOnError> => (options.client ?? client).get<GetTrendResponses, GetTrendErrors, ThrowOnError>({ url: '/api/v1/live/trend', ...options });
 
+/**
+ * Get what production is usual
+ *
+ * Per type and hour, for the same hours as `/api/v1/live/production` has, to
+ * compare with. Earlier years are read in the background the first time, so
+ * `reading` can be true and more come later.
+ */
 export const getUsual = <ThrowOnError extends boolean = false>(options: Options<GetUsualData, ThrowOnError>): RequestResult<GetUsualResponses, GetUsualErrors, ThrowOnError> => (options.client ?? client).get<GetUsualResponses, GetUsualErrors, ThrowOnError>({ url: '/api/v1/live/usual', ...options });
 
+/**
+ * List the bidding zones
+ *
+ * Every zone on the map with its name and where its label stands. The list is
+ * fixed in the program, and the first zone of a country can stand for all of
+ * it.
+ */
 export const getZones = <ThrowOnError extends boolean = false>(options?: Options<GetZonesData, ThrowOnError>): RequestResult<GetZonesResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetZonesResponses, unknown, ThrowOnError>({ url: '/api/v1/zones', ...options });

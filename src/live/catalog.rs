@@ -64,18 +64,21 @@ impl CatalogCapacity {
     }
 }
 /// Which capacity measure a border has. They are not comparable.
+///
+/// - `nordic`: JAO flow-based maximum bilateral exchange, Nordic region.
+/// - `core`: the same for the Core region.
+/// - `ntc`: day-ahead net transfer capacity, from ENTSO-E or, on Lithuania's
+///   borders with Latvia and Poland, from Litgrid.
+/// - `offered`: capacity offered to the day-ahead auction, published on ENTSO-E
+///   only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(test, schema(as = CapacityKind))]
 pub(super) enum Kind {
-    /// JAO flow-based maximum bilateral exchange, Nordic region.
     Nordic,
-    /// The same for the Core region.
     Core,
-    /// ENTSO-E day-ahead net transfer capacity.
     Ntc,
-    /// Capacity offered to the day-ahead auction, published on ENTSO-E only.
     Offered,
 }
 impl Kind {
