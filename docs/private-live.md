@@ -169,10 +169,13 @@ October 2024 and are not used; capacity comes from JAO.
 
 A source that fails three times in a row is named in the log with the kind of
 failure, such as `HTTP 503` or `no answer in time`, and again when it answers.
-`/health/ready` counts those that are failing in `failing_sources`. It still
-answers 200, since restarting the server does not bring a source back. An answer
-that arrives but cannot be understood is not counted there; its values are
-marked stale.
+Both `GET /health/live` and `GET /health/ready` return HTTP 200 with the
+same JSON object: `status: "ok"`, `mode: "private-live"`, and
+`failing_sources` (a non-negative integer counting sources that are failing).
+They still answer 200 with failures present, since restarting the server does
+not bring a source back. An answer that arrives but cannot be understood is
+not counted there; its values are marked stale. These unversioned probes are
+separate from the dashboard's versioned OpenAPI contract.
 
 ## Europe
 
