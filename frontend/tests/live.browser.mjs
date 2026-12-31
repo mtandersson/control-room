@@ -287,6 +287,38 @@ try {
   // was an import. Storage belongs to the outflow, not the exchange.
   const balance = '[aria-label="Energy balance"]';
   assert.match(await text(balance + ' .exchange'), /Net exchange\s*\+20\s*MW\s*Net exporter/);
+  // The shared KPI retains its full signed amount and explicit status, rather
+  // than using color alone. Verify the computed theme token and actual right
+  // edge, not just a class name. The balance residual is a different quantity.
+  const exchangeVisual = async (selector, direction, amount, status) => {
+    const card = await evaluate(`(()=>{
+      const e=document.querySelector(${JSON.stringify(selector)}), net=e.querySelector('.net'), state=e.querySelector('.net-status'), residual=e.querySelector('.residual strong');
+      const probe=document.createElement('span'); e.append(probe);
+      const token=name=>{probe.style.color=name;return getComputedStyle(probe).color;};
+      const color=getComputedStyle(net).color;
+      const right=node=>{const r=document.createRange();r.selectNodeContents(node);return r.getBoundingClientRect().right;};
+      const edge=net.getBoundingClientRect().right;
+      const result={direction:e.dataset.direction, amount:net.textContent.trim(),status:state.textContent.trim(),color,
+        stateColor:getComputedStyle(state).color,importColor:token('var(--map-full)'),exportColor:token('var(--map-positive,var(--accent))'),neutral:token('var(--normal)'),muted:token('var(--muted)'),
+        aligned:getComputedStyle(net).textAlign==='right'&&Math.abs(edge-right(net))<2,
+        tabular:getComputedStyle(net).fontVariantNumeric.includes('tabular-nums'),
+        residualAligned:!residual||(getComputedStyle(residual).textAlign==='right'&&Math.abs(edge-right(residual))<2),
+        residualColor:residual?getComputedStyle(residual).color:null,
+        overflow:e.scrollWidth>e.clientWidth+1,label:e.getAttribute('aria-label')};
+      probe.remove();return result;
+    })()`);
+    assert.equal(card.direction,direction);
+    assert.match(card.amount,amount);
+    assert.equal(card.status,status);
+    assert.equal(card.color,({import:card.importColor,export:card.exportColor,balanced:card.neutral,missing:card.muted})[direction]);
+    assert.equal(card.stateColor,card.color);
+    assert.equal(card.label,'Net exchange');
+    assert.ok(card.aligned&&card.tabular&&card.residualAligned&&!card.overflow,JSON.stringify(card));
+    if(card.residualColor!==null)assert.equal(card.residualColor,card.neutral);
+    assert.notEqual(card.importColor,card.exportColor);
+    return card;
+  };
+  const darkExport = await exchangeVisual(balance+' .exchange','export',/^\+20\s*MW$/,'Net exporter');
   assert.match(await text(balance + ' .totals'), /Into storage\s*10/);
 
   // The other views, reached by button and by address.
@@ -324,6 +356,8 @@ try {
   assert.equal(phoneBalance.overflow, false);
   assert.notEqual(phoneBalance.fill, wideBalance.fill);
   assert.match(await text(balance), /24\/24 complete hours compared/);
+  const lightExport = await exchangeVisual(balance+' .exchange','export',/^\+20\s*MW$/,'Net exporter');
+  assert.notEqual(lightExport.color,darkExport.color);
   await screen(1440, 900); await theme('dark');
   await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await evaluate(`(()=>{const s=document.querySelector('.inspector select');s.value='SE_2';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -536,10 +570,10 @@ try {
       const start = Date.parse(at)-(24-i)*HOUR;
       const other = zone==='SE4'?'SE3':'SE4';
       return {start:iso(start),end:iso(start+HOUR),comparable:complete,
-        generation:complete?[{...storedReading('solar',off===0?888:zone==='SE4'?120:300,[],i===23),source:i===0?olderNed:storedCredit}]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
-        load:complete?storedReading('load',90):storedReading('load',90,['invented omitted region']),
+        generation:complete?[{...storedReading('solar',off===0?888:off===5||zone==='SE4'?120:300,[],i===23),source:i===0?olderNed:storedCredit}]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
+        load:complete?storedReading('load',off===5?172.796:90):storedReading('load',90,['invented omitted region']),
         storage:complete?[storedReading('battery',10)]:[],
-        flows:complete?[storedFlow('FI',zone,20),storedFlow(zone,other,i===0?10:30)]:[storedFlow('FI',zone,null),storedFlow(zone,other,0)],
+        flows:complete?[storedFlow('FI',zone,off===5?82.789:20),storedFlow(zone,other,off===5||off===6?20:off===7?20.0004:off===8?19.9996:i===0?10:30)]:[storedFlow('FI',zone,null),storedFlow(zone,other,0)],
         missing:complete?[]:['wind', 'FI flow']};
     }),
   });
@@ -576,6 +610,8 @@ try {
   assert.equal(maxHistoryActive,1);
   assert.match(await text('.history-details'), /Completed hour:.*end exclusive.*24\/24 comparable hours/s);
   assert.match(await text('.history-details .residual'), /\+10 MW/);
+  const historicExchange='.history-details .exchange';
+  await exchangeVisual(historicExchange,'export',/^\+10\s*MW$/,'Net exporter');
   await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
   assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
@@ -607,6 +643,7 @@ try {
   assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
   assert.match(await text('.history-details'), /Incomplete flow readings.*Not accounted for.*Unavailable/s);
   assert.match(await text('.history-details'), /Not enough comparable hours for a daily estimate/);
+  await exchangeVisual(historicExchange,'missing',/^—\s*MW$/,'Incomplete flow readings');
   await earlier();
   await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
   assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('120 MW')`));
@@ -627,7 +664,32 @@ try {
   await until(`document.querySelector('.zone-panel').getBoundingClientRect().width<390`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
   assert.match(await text('.history-details'), /24\/24 comparable hours/);
+  await exchangeVisual(historicExchange,'export',/^\+10\s*MW$/,'Net exporter');
+  // Exercise an exact fractional import and a real measured zero at phone
+  // width. The residual's sign is unrelated to exchange direction.
+  await earlier();
+  await until(`document.querySelector('.history-details .exchange')?.dataset.direction==='missing'`);
+  await exchangeVisual(historicExchange,'missing',/^—\s*MW$/,'Incomplete flow readings');
+  await earlier();
+  await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
+  await earlier();
+  await until(`document.querySelector('.history-details .net')?.textContent.includes('-62.789')`);
+  const lightImport=await exchangeVisual(historicExchange,'import',/^-62\.789\s*MW$/,'Net importer');
+  assert.match(await text('.history-details .residual'), /-0\.007 MW/);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth<=document.querySelector('.zone-panel').clientWidth+1`));
   await screen(1440,900); await theme('dark');
+  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
+  const darkImport=await exchangeVisual(historicExchange,'import',/^-62\.789\s*MW$/,'Net importer');
+  assert.notEqual(lightImport.color,darkImport.color);
+  await earlier();
+  await until(`document.querySelector('.history-details .exchange')?.dataset.direction==='balanced'`);
+  await exchangeVisual(historicExchange,'balanced',/^0\s*MW$/,'Balanced exchange');
+  await earlier();
+  await until(`document.querySelector('.history-details .net')?.textContent.includes('+<0.001')`);
+  await exchangeVisual(historicExchange,'export',/^\+<0\.001\s*MW$/,'Net exporter');
+  await earlier();
+  await until(`document.querySelector('.history-details .net')?.textContent.includes('-<0.001')`);
+  await exchangeVisual(historicExchange,'import',/^-<0\.001\s*MW$/,'Net importer');
   await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await click('.time-bar button','Now');
   await until(`document.querySelector('.history-details')===null && document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
