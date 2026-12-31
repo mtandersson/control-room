@@ -578,10 +578,15 @@ impl Collector {
     /// Tells the open pages that the series has changed, or how far its reads
     /// have come (`progress`), which the map shows for every series.
     fn tell(&self, spec: &Spec, progress: bool) {
-        self.changes.send_modify(|counts| {
-            counts.europe += u64::from(progress || on_map(spec));
-            counts.sweden += u64::from(in_sweden(spec));
-        });
+        let europe = progress || on_map(spec);
+        let sweden = in_sweden(spec);
+        // A series that affects neither answer need not wake any listener.
+        if europe || sweden {
+            self.changes.send_modify(|counts| {
+                counts.europe += u64::from(europe);
+                counts.sweden += u64::from(sweden);
+            });
+        }
     }
 
     /// Prioritise the first map/Sweden reads. A sustained outage must not keep
@@ -1048,6 +1053,74 @@ pub(super) mod tests {
         cache.entries.get_mut(&flow.id).unwrap().awaited = true;
         drop(cache);
         assert_eq!(told(flow).await, (true, false));
+    }
+
+    #[tokio::test]
+    async fn committed_collector_update_reaches_an_open_http_event_stream() {
+        use axum::{body::Body, http::Request};
+        use futures_util::StreamExt;
+        use tower::ServiceExt;
+
+        let service = Arc::new(service(fake(Arc::default())).await);
+        let (closing, rx) = watch::channel(false);
+        let response = super::super::changes::router(service.clone(), rx)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/live/changes")
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut events = response.into_body().into_data_stream();
+        assert_eq!(events.next().await.unwrap().unwrap(), "data: []\n\n");
+
+        let spec = service
+            .specs
+            .iter()
+            .find(|s| s.id.entity == "FR" && s.id.name == PRICE)
+            .unwrap();
+        service.refresh(spec).await;
+        // Read the committed values from SQLite, not just the collector cache.
+        let stored = service.stored(spec, Utc::now()).await.unwrap();
+        assert!(!stored.values().is_empty());
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), events.next())
+            .await
+            .expect("a committed answer is pushed before the next heartbeat")
+            .unwrap()
+            .unwrap();
+        let event = std::str::from_utf8(&event).unwrap();
+        let answers: Vec<String> =
+            serde_json::from_str(event.trim().strip_prefix("data: ").unwrap()).unwrap();
+        assert!(answers.iter().any(|answer| answer == "europe"));
+        closing.send_replace(true);
+        assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn unrelated_values_do_not_wake_live_stream_listeners() {
+        let mut service = service(fake(Arc::default())).await;
+        let index = service
+            .specs
+            .iter()
+            .position(|spec| spec.group == Group::Load)
+            .unwrap();
+        // All configured collector series currently affect at least one of
+        // these answers. Model a future non-Swedish load series for this guard.
+        service.specs[index].first = false;
+        service.specs[index].own = None;
+        let spec = &service.specs[index];
+        assert!(!on_map(spec) && !in_sweden(spec));
+        let mut listener = service.changes.subscribe();
+        service.tell(spec, false);
+        assert!(!listener.has_changed().unwrap());
+        // Progress still affects the overview, regardless of the series.
+        service.tell(spec, true);
+        assert!(listener.has_changed().unwrap());
+        assert_eq!(listener.borrow_and_update().europe, 1);
+        assert_eq!(listener.borrow().sweden, 0);
     }
 
     #[tokio::test]
