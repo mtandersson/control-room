@@ -323,9 +323,9 @@ The worker gives the ordinary map/Svenska kraftnät collector an initial
 head start (two minutes with a Grid key or thirty without, or sooner once
 its first answers arrive). Each round is paced by the existing Rebase Grid
 budget; smaller batches first wait for idle turns, then may reserve one small
-turn after 25 seconds so repeated map failures cannot starve the worker. A due selected-zone refresh can defer a different background origin, rather
-than delaying the page. A refresh already under way for the selected zone is
-left to finish. Only
+turn after 25 seconds so repeated map failures cannot starve the worker. Selected-zone work has the ordinary interactive Grid pacing priority without
+canceling other zones' unattended work. A refresh already under way for the
+selected zone is left to finish. Only
 one origin is read at a time, with at least 15 seconds between attempts;
 successful reads use the existing persisted due state and background failures
 wait at least an hour (interactive retry rules are unchanged). Actual coverage

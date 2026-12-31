@@ -21,6 +21,7 @@ const TTL: Duration = Duration::minutes(15);
 const RETRY: Duration = Duration::minutes(5);
 /// ENTSO-E often takes tens of seconds.
 const AT_ONCE: usize = 4;
+const OPERATOR_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// An operator this far behind the first is taken as not reporting, or it would
 /// hold the sum back.
 const BEHIND: Duration = Duration::hours(3);
@@ -122,44 +123,84 @@ impl Parts {
         }
     }
 
-    /// Collect the missing or late national types independently of HTTP reads.
-    /// A single batch is in flight, with at most AT_ONCE operator requests.
+    /// Collect all due operator groups once for the unattended worker.
     pub(super) async fn refresh(
         &self,
         national: &[(&str, DateTime<Utc>)],
         now: DateTime<Utc>,
     ) -> Result<(), sqlx::Error> {
+        self.refresh_groups(national, now, false).await?;
+        Ok(())
+    }
+
+    /// Collect at most one fuel's operator group in a selected-zone turn.
+    pub(super) async fn refresh_one(
+        &self,
+        national: &[(&str, DateTime<Utc>)],
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        self.refresh_groups(national, now, true).await
+    }
+
+    /// Group results are kept together so an unqueried operator is never said
+    /// missing. Do not retry a slow group again within the same pass.
+    async fn refresh_groups(
+        &self,
+        national: &[(&str, DateTime<Utc>)],
+        now: DateTime<Utc>,
+        one: bool,
+    ) -> Result<bool, sqlx::Error> {
         if !self.keyed || self.store.is_read_only() || credit().is_none() {
-            return Ok(());
+            return Ok(false);
         }
         {
             let mut reading = self.reading.lock().expect("never held across a panic");
             if *reading {
-                return Ok(());
+                return Ok(false);
             }
             *reading = true;
         }
         let _done = Done(self);
-        let mut due = Vec::new();
+        let mut did_read = false;
         for &(kind, code, operators) in lacking(national, now) {
+            let mut due = Vec::new();
             for &(_, area, eic) in operators {
                 let read = self.store.fetched(&job(kind, area)).await?;
-                if crate::store::Fetched::due(read, now, TTL, RETRY) {
+                if crate::store::Fetched::due(read, Utc::now(), TTL, RETRY) {
                     due.push((kind, code, area, eic));
                 }
             }
+            if due.is_empty() {
+                continue;
+            }
+            let reads: Vec<_> = due
+                .iter()
+                .copied()
+                .map(|(kind, code, area, eic)| self.read(kind, code, area, eic, now))
+                .collect();
+            let reads: Vec<_> = tokio::time::timeout(
+                OPERATOR_LIMIT,
+                stream::iter(reads).buffered(AT_ONCE).collect(),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                due.into_iter()
+                    .map(|(kind, _, area, _)| (kind, area, None))
+                    .collect()
+            });
+            if credit().is_none() {
+                return Ok(false);
+            }
+            let completed = Utc::now();
+            for (kind, area, points) in reads {
+                self.keep(kind, area, points, completed).await;
+            }
+            did_read = true;
+            if one {
+                break;
+            }
         }
-        let reads: Vec<_> = due
-            .into_iter()
-            .map(|(kind, code, area, eic)| self.read(kind, code, area, eic, now))
-            .collect();
-        let reads: Vec<_> = stream::iter(reads).buffered(AT_ONCE).collect().await;
-        // Together, or an operator that has only not been read yet would be
-        // told to be missing. Cancellation before this point writes nothing.
-        for (kind, area, points) in reads {
-            self.keep(kind, area, points, now).await;
-        }
-        Ok(())
+        Ok(did_read)
     }
 
     /// Assemble only saved operator data. Never take the network lock or read
@@ -256,7 +297,7 @@ impl Parts {
         (kind, area, points)
     }
 
-    /// `now` is when the reading began, so that it is due with the page's next ask.
+    /// `now` is the completion time, so slow failures still get the retry interval.
     async fn keep(&self, kind: &str, area: &str, points: Option<Points>, now: DateTime<Utc>) {
         let job = job(kind, area);
         let Some(points) = points else {
