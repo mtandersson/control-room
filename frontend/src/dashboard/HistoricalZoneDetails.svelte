@@ -130,7 +130,7 @@
       <section aria-label="Other historical statistics">
         <h3>Other historical statistics</h3>
         <dl>
-          <HistoricalReadingRow label="Grid frequency / stations" reading={null} absent="No stored historical frequency or station readings in this view."/>
+          <HistoricalReadingRow label="Station readings" reading={null} absent="No stored historical station readings in this view."/>
           <HistoricalReadingRow label="Usual production" reading={null} absent="Live baseline is not valid for this historical hour."/>
           <HistoricalReadingRow label="Monthly and settled statistics" reading={null} absent="Different reporting periods; not substituted for this hour."/>
         </dl>

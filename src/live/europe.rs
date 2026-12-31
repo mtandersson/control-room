@@ -3,6 +3,7 @@
 use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, on_map, reviewed};
+use super::frequency_history::{self, HistoricalFrequency};
 use super::net::{Local, uncached};
 use super::observed::{self, ObservedPeak};
 use super::power::generation_hours;
@@ -63,6 +64,19 @@ async fn snapshot(
                         frame.sources.push(credit);
                     }
                 }
+            }
+        }
+    }
+    if let Some(at) = at {
+        let (history, credits) = frequency_history::at(&collector.store, at).await;
+        frame.historical_frequency = Some(history);
+        for credit in credits {
+            if !frame
+                .sources
+                .iter()
+                .any(|c| c.attribution == credit.attribution)
+            {
+                frame.sources.push(credit);
             }
         }
     }
@@ -243,6 +257,7 @@ fn view(
         flow_series,
         sources: credited(used),
         rates: rates(collector, cache, now),
+        historical_frequency: None,
     }
 }
 
@@ -404,6 +419,10 @@ pub(super) struct Snapshot {
     sources: Vec<Credit>,
     /// Exchange rates in use, whether or not a shown price needs them.
     rates: Vec<RateView>,
+    /// Actual stored synchronous-area frequency samples at the selected
+    /// historical instant, omitted for a live snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    historical_frequency: Option<HistoricalFrequency>,
 }
 /// The latest exchange rate of a currency that prices are converted from.
 #[derive(Serialize)]
@@ -525,6 +544,40 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn earlier_map_frame_reads_frequency_only_at_requested_instant() {
+        let collector = service(fake(Arc::default())).await;
+        let at = Utc::now() - Duration::hours(2);
+        let measured = at - Duration::seconds(5);
+        frequency_history::save(
+            &collector.store,
+            "NSA",
+            "rebase-svk",
+            &[Value::new(measured, measured + Duration::seconds(1), 50.03)],
+            at,
+        )
+        .await;
+        let live =
+            serde_json::to_value(snapshot(&collector, Some("SE3"), None).await.unwrap()).unwrap();
+        assert!(live.get("historical_frequency").is_none());
+        let frame =
+            serde_json::to_value(snapshot(&collector, Some("SE3"), Some(at)).await.unwrap())
+                .unwrap();
+        let sample = &frame["historical_frequency"]["areas"][0]["sample"];
+        assert_eq!(sample["hz"], 50.03);
+        assert_eq!(
+            serde_json::from_value::<DateTime<Utc>>(sample["at"].clone()).unwrap(),
+            measured
+        );
+        let missing = serde_json::to_value(
+            snapshot(&collector, Some("SE3"), Some(at - Duration::hours(1)))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(missing["historical_frequency"]["areas"][0]["sample"].is_null());
     }
 
     #[tokio::test]

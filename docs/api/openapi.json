@@ -1615,6 +1615,17 @@
             "format": "date-time",
             "description": "When the answer was put together."
           },
+          "historical_frequency": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistoricalFrequency",
+                "description": "Actual stored synchronous-area frequency samples at the selected\nhistorical instant, omitted for a live snapshot."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "mode": {
             "type": "string",
             "description": "Names the kind of answer. Always the same.",
@@ -1911,6 +1922,78 @@
             "type": "number",
             "format": "double",
             "description": "Frequency in Hz; 50 is nominal."
+          }
+        }
+      },
+      "HistoricalFrequency": {
+        "type": "object",
+        "description": "Stored frequency at one historical instant, with every area represented.",
+        "required": [
+          "at",
+          "areas"
+        ],
+        "properties": {
+          "areas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoricalFrequencyArea"
+            },
+            "description": "The four supported synchronous areas, never filled from another area."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The selected map instant."
+          }
+        }
+      },
+      "HistoricalFrequencyArea": {
+        "type": "object",
+        "description": "One of the synchronous areas at the selected instant.",
+        "required": [
+          "id",
+          "sample"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Synchronous area identifier (NSA, CESA, GBSA or ISA)."
+          },
+          "sample": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistoricalFrequencySample",
+                "description": "Null when no permitted stored sample within the preceding minute."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "HistoricalFrequencySample": {
+        "type": "object",
+        "description": "One actual frequency measurement, not an interpolation or hourly mean.",
+        "required": [
+          "at",
+          "hz",
+          "source"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Actual measurement timestamp, at or before the requested map instant."
+          },
+          "hz": {
+            "type": "number",
+            "format": "double",
+            "description": "Measured frequency in Hz."
+          },
+          "source": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Credit of the source of this measurement."
           }
         }
       },

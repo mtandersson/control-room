@@ -91,7 +91,10 @@ try {
   await click('[...document.querySelectorAll("nav button")].find(b=>b.textContent==="Map")');
   await until('document.querySelector(".coverage-view")===null');
   await until('performance.getEntriesByType("resource").some(e=>e.name.includes("/api/v1/live/europe"))');
+  await click(`document.querySelector('[aria-label="One hour earlier"]')`);
+  await until('document.querySelector(".topbar .historical-frequency")!==null');
   await evaluate('history.back()');await until('document.querySelector(".coverage-view .matrix")!==null');
+  assert.equal(await evaluate('document.querySelector(".topbar .historical-frequency, .topbar .hz")===null'),true,'audit suppresses frequency even when map time is historical');
   assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
   console.log('NOTE Real empty coverage API, populated fixture, drill-down, refresh/filter/navigation and mobile layout passed.');
 } finally { ws.close(); }

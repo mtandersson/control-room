@@ -622,7 +622,7 @@ try {
   // Hold the first request while dragging: only the newest selection may show.
   const historyCalls = [], storedCredit = credit('fixture','Invented stored source');
   const olderNed = {attribution:'Invented earlier NED contribution',source:'https://ned.nl/',terms:'https://ned.nl/terms'};
-  let firstHistoryAt, releaseHistory, historyActive=0, maxHistoryActive=0;
+  let firstHistoryAt, firstFrequencyAt, releaseHistory, historyActive=0, maxHistoryActive=0;
   const heldHistory = new Promise(resolve=>releaseHistory=resolve);
   const storedReading = (type,mw,missing=[],estimated=false)=>({type,mw,missing,estimated,source:mw===null?null:storedCredit});
   const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:storedCredit,estimated:false});
@@ -644,7 +644,11 @@ try {
     '/api/v1/live/europe':query=>{
       const body=europe(query.get('zone')),at=query.get('at');
       if(!at)return {body};
-      return {body:{...body,at,zones:body.zones.map(z=>({...z,price:z.price&&{...z.price,start:at,end:iso(Date.parse(at)+HOUR)}})),borders:body.borders.map(b=>({...b,flow:b.flow&&{...b.flow,at}}))}};
+      firstFrequencyAt??=Date.parse(at);
+      const offset=Math.round((firstFrequencyAt-Date.parse(at))/HOUR);
+      const measured=offset===2?{at:iso(Date.parse(at)-5000),hz:50.06,source:storedCredit}:offset===3?{at:iso(Date.parse(at)+1000),hz:51.99,source:storedCredit}:null;
+      const historical_frequency={at,areas:[{id:'NSA',sample:measured},{id:'CESA',sample:{at:iso(Date.parse(at)-3000),hz:49.91,source:storedCredit}},{id:'GBSA',sample:null},{id:'ISA',sample:null}]};
+      return {body:{...body,at,historical_frequency,zones:body.zones.map(z=>({...z,price:z.price&&{...z.price,start:at,end:iso(Date.parse(at)+HOUR)}})),borders:body.borders.map(b=>({...b,flow:b.flow&&{...b.flow,at}}))}};
     },
     '/api/v1/live/zone-history':async query=>{
       const at=query.get('at'),zone=query.get('zone'),first=firstHistoryAt===undefined;
@@ -678,7 +682,23 @@ try {
   await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
   assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
   assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
-  assert.match(await text('.zone-panel .frequency-unavailable'), /Grid frequency not stored for this hour/);
+  await until("document.querySelector('.zone-panel .historical-frequency')?.textContent.includes('50.06 Hz')");
+  assert.match(await text('.zone-panel .historical-frequency'),/Nordic grid.*50.06 Hz.*Measured.*Invented stored source/s);
+  assert.match(await text('.topbar .historical-frequency'),/50.06 Hz.*then/s);
+  await evaluate("document.querySelector('.topbar details.historical-frequency summary').focus()");
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  assert.ok(await evaluate("document.querySelector('.topbar details.historical-frequency').open"));
+  assert.match(await evaluate("document.querySelector('.topbar details.historical-frequency summary').getAttribute('aria-label')"),/50.06 Hz measured/);
+  assert.match(await text('.topbar .frequency-popover'),/Invented stored source.*terms/s);
+  assert.ok(await evaluate("document.querySelector('.topbar .frequency-popover a[href=\"https://example.invalid/terms\"]').rel==='noreferrer'"));
+  await screen(320,800,true);
+  await until("document.documentElement.scrollWidth<=document.documentElement.clientWidth");
+  assert.ok(await evaluate("document.querySelector('.frequency-popover').getBoundingClientRect().left>=0"));
+  await screen(1440,900);
+  await evaluate("document.querySelector('.topbar details.historical-frequency summary').click()");
+
+  assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz|50.02 Hz/);
   const extraHistory = '.history-details .more-history';
   const extraConnections = '[aria-label="Historical physical connections"]';
   const noExtras = () => evaluate(`(()=>{const d=document.querySelector(${JSON.stringify(extraHistory)});return d && !d.open && !d.querySelector('section') && document.querySelectorAll('.zone-panel .connections').length===1 && document.querySelector('[aria-label="Historical energy balance"]')!==null && document.querySelector('[aria-label="Historical production by type"]')!==null})()`);
@@ -698,7 +718,7 @@ try {
   assert.match(await text(extraConnections), /From FI.*20 MW.*Invented stored source.*terms.*To SE3.*30 MW/s);
   assert.ok(await evaluate(`document.querySelector(${JSON.stringify(extraConnections)}+' a[href="https://example.invalid/terms"]')!==null`));
   assert.match(await text(extraConnections), /Capacity shares at an instant are not substituted/);
-  assert.match(await text('.history-details'), /Grid frequency \/ stations.*No stored historical frequency/s);
+  assert.match(await text('.history-details'), /Station readings.*No stored historical station readings/s);
   const balanceCredit = '[aria-label="Comparable-hour sources"]';
   const plottedCredit = '[aria-label="Plotted sources"]';
   const completedCredit = '[aria-label="Completed-hour balance sources"]';
@@ -722,6 +742,8 @@ try {
   await click('.history-details summary','Hourly values as a table');
 
   await earlier();
+  await until("document.querySelector('.zone-panel .historical-frequency .frequency-unavailable')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/51.99 Hz|49.91 Hz|50.02 Hz/);
   await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
   assert.match(await text('.history-details'), /Solar.*0 MW.*Wind.*No stored wind interval/s);
   assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
@@ -1102,6 +1124,18 @@ try {
   await setScale('mw');
   await until("document.querySelector('.scale-note').textContent.includes('Shared scale')");
   assert.equal((await connectionRows())['to CH'].side,'right');
+
+  // Sardinia has its own synchronous grid; even a known continental sample
+  // cannot be reassigned to the island in a historical zone drawer.
+  answers={...normal,'/api/v1/live/europe':q=>{
+    const body=europe(q.get('zone')),at=q.get('at');
+    return {body:at?{...body,at,historical_frequency:{at,areas:[{id:'CESA',sample:{at:iso(Date.parse(at)-3000),hz:49.91,source:storedCredit}}]}}:body};
+  },'/api/v1/live/zone-history':q=>({body:storedFrame(q.get('zone'),q.get('at'),3)})};
+  await open('/?zone=IT_SARD');
+  await until("document.querySelector('.zone-panel')!==null");
+  await earlier();
+  await until("document.querySelector('.zone-panel .frequency-unavailable')?.textContent.includes('unavailable for this synchronous area') && document.querySelector('.history-details .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz/);
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');

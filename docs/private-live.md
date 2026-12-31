@@ -58,9 +58,14 @@ map instant, the completed-hour balance and production by type. The optional
 **More historical details** disclosure contains individual completed-hour
 borders, a chart and accessible table of the window's production, consumption
 and net exchange, and component breakdowns with their sources. Refreshing
-stored readings does not issue provider requests. Historical frequency, the
-live usual baseline and statistics for other reporting periods are not
-substituted.
+stored readings does not issue provider requests. Frequency at an historical
+map instant uses the newest permitted stored actual measurement from its
+synchronous area at or before that instant, no more than one minute old.
+The header remains Nordic; the zone drawer uses its own area. It is not a
+completed-hour average, and never substituted from another time/area. The
+existing live frequency reads start retaining one sample per minute; earlier
+history and intervals without reads remain missing. The live usual baseline
+and statistics for other reporting periods are not substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
 flow history first. It shows the 24 hours ending at the displayed map time
@@ -489,7 +494,11 @@ in those years is not adjusted for.
 
 `GET /api/v1/live/frequency` returns the last 45 minutes, one sample per ten
 seconds, for each synchronous area. It is read at most once a minute, only when
-asked for, and is not stored.
+asked for. The newest actual sample per UTC minute is also retained in the
+local database for historical map instants; no extra provider calls are made.
+Sardinia, Iceland and Cyprus have no supported synchronous-area sample and
+are not assigned the frequency of a different grid. Sardinia’s mainland
+connections are DC, as described by [Terna](https://www.terna.it/en/projects/tyrrhenian-link).
 
 | Area | Source | Terms |
 | --- | --- | --- |

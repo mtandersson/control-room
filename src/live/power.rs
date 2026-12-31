@@ -57,13 +57,7 @@ const FREQUENCY_MINUTES: i64 = 45;
 const SAMPLE_SECONDS: i64 = 10;
 const PAGES: usize = 5;
 
-/// Synchronous area, Grid provider, rights provider.
-const AREAS: [(&str, &str, &str); 4] = [
-    ("NSA", "svk", "rebase-svk"),
-    ("CESA", "mavir", "rebase-mavir"),
-    ("GBSA", "bmrs", "rebase-bmrs"),
-    ("ISA", "smartgriddashboard", "rebase-eirgrid"),
-];
+use super::frequency_history::{self, AREAS};
 
 fn allowed(provider: &str, series: &str) -> Option<Credit> {
     allowed_in(PRIVATE_LIVE_POWER_SCOPE, provider, series)
@@ -84,7 +78,7 @@ struct Day {
     gwh: f64,
 }
 
-/// The latest samples of one area's frequency, which are only kept in memory.
+/// Full recent samples for the live view; one point per minute is also stored.
 #[derive(Default)]
 struct Samples {
     data: Vec<Value>,
@@ -1008,7 +1002,14 @@ impl Power {
         let from = now - Duration::minutes(FREQUENCY_MINUTES);
         let values = grid::samples(&self.fetch, wanted, from, now).await?;
         let mut steps = BTreeMap::new();
-        for value in values {
+        for value in values.into_iter().filter(|v| {
+            v.start >= from
+                && v.start <= now
+                && v.value > 0.0
+                && v.value < 1000.0
+                && v.end > v.start
+                && v.end - v.start <= Duration::minutes(1)
+        }) {
             steps.insert(value.start.timestamp().div_euclid(SAMPLE_SECONDS), value);
         }
         Some(steps.into_values().collect())
@@ -1033,6 +1034,7 @@ impl Power {
                 covered: None,
             });
             if let Some(samples) = result {
+                frequency_history::save(&self.store, id, rights, &samples, now).await;
                 slot.data = samples;
             }
         }
@@ -2379,6 +2381,24 @@ mod tests {
         assert_eq!(body["areas"][0]["samples"][0]["hz"], 50.0);
         assert_eq!(body["areas"][0]["latest"]["hz"], 50.1);
         request(&app, "/api/v1/live/frequency", "127.0.0.1").await;
+        assert_eq!(calls.load(Ordering::SeqCst), AREAS.len());
+    }
+
+    #[tokio::test]
+    async fn live_frequency_read_retains_actual_latest_measurement_without_extra_fetch() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (fetch, post) = fake(calls.clone());
+        let store = Store::in_memory().await.unwrap();
+        let service = Power::new(fetch, post, store.clone(), true);
+        let result = service.frequency().await;
+        let last = result.areas[0].latest.unwrap();
+        assert_eq!(
+            store
+                .frequency_at("NSA", "rebase-svk", last.at)
+                .await
+                .unwrap(),
+            Some((last.at, last.hz))
+        );
         assert_eq!(calls.load(Ordering::SeqCst), AREAS.len());
     }
 

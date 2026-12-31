@@ -1,6 +1,6 @@
 import { townLabels } from '../src/dashboard/place-labels.ts';
 import assert from 'node:assert/strict';
-import { isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
+import { gridArea, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
@@ -123,4 +123,14 @@ test('zoom progressively reveals smaller flows and finally zeroes and gaps', () 
   for (const [zoom, count] of [[4.49, 2], [4.5, 4], [5.3, 5], [6, 8]]) {
     assert.deepEqual(visible(zoom), flows.slice(0, count));
   }
+});
+
+test('frequency uses its actual synchronous area, not mainland data for isolated grids',()=>{
+  for(const id of ['SE_1','SE_2','SE3','SE4','DK2','FI','NO_2']) assert.equal(gridArea(id),'NSA');
+  assert.equal(gridArea('DK_1'),'CESA');
+  assert.equal(gridArea('FR'),'CESA');
+  assert.equal(gridArea('IT_SICI'),'CESA');
+  assert.equal(gridArea('GB'),'GBSA');
+  assert.equal(gridArea('IE_SEM'),'ISA');
+  for(const id of ['IS','CY','IT_SARD']) assert.equal(gridArea(id),null);
 });
