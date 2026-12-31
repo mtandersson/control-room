@@ -1,12 +1,12 @@
 import { townLabels } from '../src/dashboard/place-labels.ts';
 import assert from 'node:assert/strict';
-import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
+import { isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
 import { europeMap, orderedBorders, shareOfMaximum } from '../src/dashboard/europe-model.ts';
 
-const border = (a, b, mw) => ({ a, b, flow: mw === null ? null : { at: '2025-01-01T00:00:00Z', mw }, flow_status: 'ok', capacity_kind: 'ntc', capacity_now: null, capacity_at_flow: { a_to_b: 100, b_to_a: 200 } });
+const border = (a, b, mw) => ({ a, b, flow: mw === null ? null : { at: '2025-01-01T00:00:00Z', mw }, flow_status: 'ok', capacity_kind: 'nordic', capacity_now: null, capacity_at_flow: { a_to_b: 100, b_to_a: 200 } });
 
 test('share of capacity follows the flow direction', () => {
   assert.equal(shareOfMaximum(border('A', 'B', 50)), 50);
@@ -28,11 +28,17 @@ test('price colours follow the prices on screen and never guess', () => {
   assert.equal(priceScale([7, 7, 7]).bins.length, 1);
   assert.equal(priceScale([7, 7, 7, 7, 7, 7, 90]).bins.length, 2);
 });
-test('capacity share is absent without a maximum and may exceed 100 %', () => {
-  assert.equal(capacityOf({ mw: -150 }, 100, 'ntc').share, 150);
-  assert.equal(capacityOf({ mw: 5 }, null, 'ntc'), undefined);
-  assert.equal(capacityOf({ mw: 5 }, 0, 'ntc'), undefined);
-  assert.equal(capacityOf(null, 100, 'ntc'), undefined);
+test('capacity is absent without a maximum, and its share may exceed 100 %', () => {
+  const capacity = (mw, a_to_b, kind = 'nordic', a = 'SE3', b = 'DK_1') =>
+    europeMap([], { zones: [], borders: [{ ...border(a, b, mw), capacity_kind: kind, capacity_at_flow: { a_to_b, b_to_a: 100 } }] }).borders[0].capacity;
+  assert.deepEqual(capacity(-150, null), { mw: 100, kind: 'nordic', share: 150 });
+  assert.equal(capacity(5, null), undefined);
+  assert.equal(capacity(5, 0), undefined);
+  assert.equal(capacity(5, -5), undefined);
+  // Only trade is limited where the current goes its own way.
+  assert.deepEqual(capacity(-233, 50, 'ntc', 'CH', 'DE_LU'), { mw: 100, kind: 'ntc' });
+  assert.deepEqual(capacity(40, 50, 'offered', 'EE', 'LV'), { mw: 50, kind: 'offered' });
+  for (const [a, b] of [['FR', 'GB'], ['GB', 'IE_SEM'], ['GR', 'IT_SUD'], ['IT_CSUD', 'IT_SARD'], ['IT_CSUD', 'ME']]) assert.equal(capacity(40, 50, 'ntc', a, b).share, 80);
 });
 
 test('arrow colour and overview follow the share of capacity', () => {

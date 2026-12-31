@@ -53,8 +53,13 @@
             <strong>{direction(link)}</strong>
             <span class="amount">{link.flow.value === null ? 'No reading' : `${rounded(Math.abs(link.flow.value))} MW`}</span>
             {#if link.capacity}
-              <span>{link.capacity.share} % of {rounded(link.capacity.mw)} MW</span>
-              <small>{capacityName[link.capacity.kind]}</small>
+              {#if link.capacity.share === undefined}
+                <span>Trading limit {rounded(link.capacity.mw)} MW</span>
+                <small>{capacityName[link.capacity.kind]}. Power passing through can take the flow above it.</small>
+              {:else}
+                <span>{link.capacity.share} % of {rounded(link.capacity.mw)} MW</span>
+                <small>{capacityName[link.capacity.kind]}</small>
+              {/if}
             {:else}<small>No capacity for this time</small>{/if}
             {#if link.flow.start}<small>{formatInstant(link.flow.start)}</small>{/if}
           </div>
@@ -114,7 +119,7 @@
   .legend .keys button { margin-left: auto; font-size: 11px; }
   .legend p { margin: 4px 0 0; color: var(--muted); }
   .legend p.error { color: var(--map-full); }
-  .link-card { left: 10px; top: 60px; display: grid; gap: 2px; min-width: 200px; max-width: calc(100% - 20px); padding: 12px 40px 12px 14px; border-radius: 10px; font-size: 12px; }
+  .link-card { left: 10px; top: 60px; display: grid; gap: 2px; min-width: 200px; max-width: min(260px, calc(100% - 20px)); padding: 12px 40px 12px 14px; border-radius: 10px; font-size: 12px; }
   .link-card .amount { font-size: 22px; font-weight: 700; }
   .link-card small { color: var(--muted); }
   .link-card .close { position: absolute; top: 6px; right: 6px; padding: 2px 9px; }

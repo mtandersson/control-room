@@ -213,13 +213,13 @@
   function createFlowMarker(currentMap:GLMap,border:Border,link:ProjectedLink,activeSeries:string|undefined,focused:string|null,shift:Coordinate=[0,0]) {
     const reading=border.flow.value;
     const wrapper=document.createElement(onSelectBorder?'button':'div');wrapper.className='flow-marker';wrapper.dataset.border=border.id;wrapper.dataset.placement=link.placement;
-    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',`${direction(border)}${reading===null?'':`, ${Math.round(Math.abs(reading))} MW`}${border.capacity?`, ${border.capacity.share} % of capacity`:''}`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
+    if(wrapper instanceof HTMLButtonElement){wrapper.type='button';wrapper.classList.add('selectable-flow');wrapper.setAttribute('aria-label',`${direction(border)}${reading===null?'':`, ${Math.round(Math.abs(reading))} MW`}${border.capacity?.share===undefined?'':`, ${border.capacity.share} % of capacity`}`);wrapper.setAttribute('aria-pressed',String(border.id===activeSeries));wrapper.addEventListener('click',event=>{event.stopPropagation();onSelectBorder?.(border.id);});}else wrapper.setAttribute('aria-hidden','true');
     const label=document.createElement('span');label.className='flow-label';
     // The figure sits on the line: MW, and under it the share of capacity.
     label.textContent=reading===null?'–':Math.round(Math.abs(reading)).toLocaleString('en-GB');
     const level=loadLevel(border.capacity?.share);
     if(border.capacity&&level!=='normal'){const share=document.createElement('b');share.textContent=`${border.capacity.share} %`;share.className=level;label.append(share);}
-    wrapper.title=`${border.a} ↔ ${border.b} · ${direction(border)}${border.capacity?` · ${border.capacity.share}% of ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})`:''} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
+    wrapper.title=`${border.a} ↔ ${border.b} · ${direction(border)}${border.capacity?` · ${border.capacity.share===undefined?'trading limit':`${border.capacity.share}% of`} ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})`:''} · schematic ${link.placement==='boundary'?'boundary':'gap'} indicator`;wrapper.append(label);
     markers.push(new maplibregl.Marker({element:wrapper,anchor:'center',offset:shift}).setLngLat(link.midpoint).addTo(currentMap));
     if(focused===border.id)wrapper.focus({preventScroll:true});
   }

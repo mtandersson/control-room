@@ -1,4 +1,3 @@
-import type { Capacity } from './model';
 import { DARK } from './theme.ts';
 import type { Theme } from './theme.ts';
 
@@ -39,13 +38,6 @@ function stepped(limits: number[], colors: string[], noPrice: string): PriceScal
   return { color, bins: colors.map((c, i) => ({ color: c, label: label(i) })) };
 }
 
-/** Flow against the maximum in its own direction. Undefined when either is
- * missing, so no share is ever guessed. It can exceed 100 %. */
-export function capacityOf(flow: { mw: number }|null, maximum: number|null, kind: Capacity['kind']): Capacity|undefined {
-  return flow && maximum != null && maximum > 0
-    ? { mw: maximum, kind, share: Math.round(Math.abs(flow.mw) / maximum * 100) }
-    : undefined;
-}
 /** How full a connection is: the arrow takes its colour from this. */
 export const loadLevel = (share: number|undefined): 'normal'|'warn'|'full' =>
   share === undefined || share < 70 ? 'normal' : share < 90 ? 'warn' : 'full';
