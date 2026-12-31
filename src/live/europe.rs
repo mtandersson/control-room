@@ -20,7 +20,6 @@ use axum::{
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use ts_rs::TS;
 
 async fn snapshot(
     collector: &Collector,
@@ -250,9 +249,8 @@ fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Vec<RateVi
     specs.filter_map(view).collect()
 }
 
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "EuropeZone")]
 #[cfg_attr(test, schema(as = EuropeZone))]
 struct ZoneView {
     id: &'static str,
@@ -265,31 +263,26 @@ struct ZoneView {
     price: Option<Interval>,
     /// Set where the price is not the day-ahead price from ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     source: Option<&'static str>,
     /// Which measure it is and how it was converted to EUR.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     note: Option<String>,
 }
-#[derive(Clone, Copy, Serialize, TS)]
+#[derive(Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "FlowReading")]
 #[cfg_attr(test, schema(as = FlowReading))]
 struct Reading {
     at: DateTime<Utc>,
     mw: f64,
     /// Set for a grid operator's own reading; the others are from ENTSO-E.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     source: Option<&'static str>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "EuropeBorder")]
 #[cfg_attr(test, schema(as = EuropeBorder))]
 struct BorderView {
     /// Receiving minus sending price in EUR/MWh at the flow timestamp.
@@ -307,12 +300,10 @@ struct BorderView {
     #[cfg_attr(test, schema(required = true))]
     capacity_at_flow: Option<Maximum>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "EuropeSnapshot")]
 #[cfg_attr(test, schema(as = EuropeSnapshot))]
 pub(super) struct Snapshot {
-    #[ts(type = "'private-live-europe'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_europe))]
     mode: &'static str,
     generated_at: DateTime<Utc>,
@@ -331,7 +322,6 @@ pub(super) struct Snapshot {
     /// differ from the zone's `source`, which is that of the shown price.
     /// Values that only fill in name their own source.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     #[cfg_attr(test, schema(value_type = String))]
     series_source: Option<&'static str>,
     series: Vec<Point>,
@@ -341,9 +331,8 @@ pub(super) struct Snapshot {
     rates: Vec<RateView>,
 }
 /// The latest exchange rate of a currency that prices are converted from.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "ExchangeRate")]
 #[cfg_attr(test, schema(as = ExchangeRate))]
 struct RateView {
     currency: String,
@@ -353,7 +342,7 @@ struct RateView {
     source: Credit,
 }
 /// Positive is `a` → `b`.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct FlowSeries {
     a: &'static str,

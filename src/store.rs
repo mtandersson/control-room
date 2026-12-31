@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
-use ts_rs::TS;
 
 /// Marks a file as this application's: "CtlR".
 const APPLICATION_ID: i64 = 0x4374_6c52;
@@ -105,9 +104,8 @@ pub struct Key {
     pub unit: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "Interval")]
 #[cfg_attr(test, schema(as = Interval))]
 pub struct Value {
     pub start: DateTime<Utc>,
@@ -138,7 +136,7 @@ impl Value {
 }
 
 /// What there is to show of something.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Status {

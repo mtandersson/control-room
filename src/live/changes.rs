@@ -20,7 +20,6 @@ use tokio::{
     sync::watch,
     time::{Duration, Instant, sleep_until},
 };
-use ts_rs::TS;
 
 /// Values that arrive together are told of together, and a page is not made to
 /// read again more often than this.
@@ -31,7 +30,7 @@ const SPACING: Duration = Duration::from_secs(5);
 const ALIVE: Duration = Duration::from_secs(20);
 
 /// An answer that is worth asking for again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Changed {

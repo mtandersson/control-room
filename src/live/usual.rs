@@ -24,7 +24,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
-use ts_rs::TS;
 
 const SOURCE: &str = "rebase-entsoe";
 /// How many years back to look, and how far to each side of today's date.
@@ -47,9 +46,8 @@ const AT_ONCE: usize = 4;
 const READING_WAIT: Duration = Duration::seconds(5);
 const WAIT: Duration = Duration::minutes(15);
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "UsualRange")]
 #[cfg_attr(test, schema(as = UsualRange))]
 struct Usual {
     low: f64,
@@ -414,18 +412,16 @@ impl Drop for Done<'_> {
 }
 
 /// MW. Nine days in ten were between `low` and `high`.
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "UsualHour")]
 #[cfg_attr(test, schema(as = UsualHour))]
 struct Hour {
     start: DateTime<Utc>,
     #[serde(flatten)]
     usual: Usual,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "UsualType")]
 #[cfg_attr(test, schema(as = UsualType))]
 struct Type {
     #[serde(rename = "type")]
@@ -438,12 +434,10 @@ struct Type {
     #[cfg_attr(test, schema(required = true))]
     silent_since: Option<DateTime<Utc>>,
 }
-#[derive(Serialize, TS)]
+#[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
-#[ts(rename = "Usual")]
 #[cfg_attr(test, schema(as = Usual))]
 pub(super) struct Body {
-    #[ts(type = "'private-live-usual'")]
     #[cfg_attr(test, schema(schema_with = super::api::private_live_usual))]
     mode: &'static str,
     /// When to ask again, in milliseconds from now.
