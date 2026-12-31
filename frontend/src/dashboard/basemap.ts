@@ -1,7 +1,11 @@
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import type { LayerSpecification, Map as GLMap } from 'maplibre-gl';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { fetchOnlineTile, fetchOnlineTileJson } from './online-map';
 import type { OnlineTiles } from './online-map';
+
+// MapLibre cannot find its worker by itself once Vite has bundled it.
+maplibregl.setWorkerUrl(workerUrl);
 
 // Two independently documented vector schemas, one muted geographic palette.
 // No externally supplied styles, glyphs, sprites, gazetteers or HTML.

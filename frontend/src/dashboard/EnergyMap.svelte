@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { onMount, untrack } from 'svelte';
-  import maplibregl from 'maplibre-gl';
+  import * as maplibregl from 'maplibre-gl';
   import type { GeoJSONSource, Map as GLMap, Marker, StyleSpecification } from 'maplibre-gl';
   import type { FeatureCollection, LineString, Point as GeoPoint } from 'geojson';
   import 'maplibre-gl/dist/maplibre-gl.css';
