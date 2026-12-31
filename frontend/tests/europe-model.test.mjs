@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { capacityOf, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
-import { DARK, LIGHT, nextMode, themeFor } from '../src/dashboard/theme.ts';
+import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
 import { orderedBorders, shareOfMaximum, withEurope, zoneConnections } from '../src/dashboard/europe-model.ts';
@@ -81,12 +81,9 @@ test('an expired overview price is not shown as the present one', () => {
   assert.equal(withEurope(map, europe, Date.parse('2026-01-01T03:59:00Z')).zones[0].price.value, 4);
   assert.equal(withEurope(map, europe, Date.parse('2026-01-01T04:00:00Z')).zones[0].price, undefined);
 });
-test('the theme button starts from auto and its first press changes the look', () => {
-  assert.equal(themeFor('auto', LIGHT), LIGHT);
-  for (const system of [DARK, LIGHT]) {
-    const first = nextMode('auto', system), second = nextMode(first, system);
-    assert.notEqual(themeFor(first, system), system);
-    assert.equal(themeFor(second, system), system);
-    assert.equal(nextMode(second, system), 'auto');
-  }
+test('the theme follows the device until the button chooses one', () => {
+  assert.equal(themeFor(null, LIGHT), LIGHT);
+  assert.equal(themeFor(null, DARK), DARK);
+  assert.equal(themeFor('light', DARK), LIGHT);
+  assert.equal(themeFor('dark', LIGHT), DARK);
 });
