@@ -7,7 +7,7 @@
   import { formatInstant, formatValue, iso, period } from './model';
   import { historyFrames } from './history-frames';
   import type { HistoryKey, HistoryState } from './history-frames';
-  import { checkedHistory, historicalBalance, historicalReadings, borderNet } from './history-model';
+  import { checkedHistory, historicalBalance, historicalReadings, borderNet, uniqueCredits } from './history-model';
   import type { HistoryMetric } from './history-model';
   import { MIN_DAY_HOURS } from './balance';
   import { shortZone } from './price-scale';
@@ -15,6 +15,7 @@
   import BalanceOperator from './BalanceOperator.svelte';
   import HistoricalReadingRow from './HistoricalReadingRow.svelte';
   import PriceChart from './PriceChart.svelte';
+  import HistoricalCredits from './HistoricalCredits.svelte';
 
   let { zone, at, theme }: {zone:string; at:number; theme:Theme} = $props();
   let responseState = $state<{key:HistoryKey; answer:HistoryState<ZoneHistory>}|null>(null);
@@ -35,6 +36,7 @@
   let metric = $state<HistoryMetric>('generation');
   const metrics = [['generation','Production'],['load','Consumption'],['exchange','Net exchange']] as const;
   let readings = $derived(frame ? historicalReadings(frame,metric) : []);
+  let chartSources = $derived(uniqueCredits(readings.flatMap(r=>r.sources)));
   const signed = (value:number|null) => value === null ? '—' : (value>0 ? '+' : '')+formatValue(value);
   let from = $derived(at-24*3_600_000);
   let start = $derived(at-3_600_000);
@@ -72,6 +74,7 @@
       {#if facts.hour.missing.length}<p class="warn">Missing or incomplete: {facts.hour.missing.join('; ')}.</p>{/if}
       {#if facts.estimated}<p class="notice">Includes stored estimated or provisional readings.</p>{/if}
       <p class="notice">A comparable hour covers all known expected components without disclosed gaps; this does not prove that the sources report all physical production or use.</p>
+      <HistoricalCredits label="Completed-hour balance sources" sources={facts.selectedSources}/>
       <div class="coverage-head"><h4>Last 24 completed hours</h4><span class="coverage" aria-hidden="true"><i style:width={`${facts.day.hours/24*100}%`}></i></span></div>
       <p>{facts.day.hours}/24 comparable hours, window ending {formatInstant(iso(at))}.{#if facts.day.last!==null && facts.day.last+3_600_000<at} Latest comparable hour started {formatInstant(iso(facts.day.last))}.{/if}</p>
       {#if facts.day.hours<MIN_DAY_HOURS}<p>Not enough comparable hours for a daily estimate.</p>
@@ -81,6 +84,7 @@
           {#if facts.day.estimate}Reported {facts.day.estimate} may be too low. Other differences in flows, storage, losses or reporting could explain the gap.{:else}No persistent gap detected.{/if}</p>
         {#if facts.dayEstimated}<p>Some comparable hours include estimated or provisional readings.</p>{/if}
       {/if}
+      <HistoricalCredits label="Comparable-hour sources" sources={facts.dailySources}/>
     {:else}
       <dl>{#each ['In','Out','Production','Import','Consumption','Into storage','Export','Net exchange','Not accounted for (in − out)'] as label (label)}
         <HistoricalReadingRow {label} reading={null} absent={unavailable}/>
@@ -97,13 +101,14 @@
     {#if frame && readings.some(r=>r.value!==null)}
       <PriceChart {readings} from={iso(from)} to={iso(at)} reference={iso(at)} referenceLabel="Shown" ink={theme} height={160}/>
     {:else}<p class="empty">{frame ? 'No comparable readings for this measure.' : unavailable}</p>{/if}
+    <HistoricalCredits label="Plotted sources" sources={chartSources}/>
     <p class="notice">{metric==='exchange'?'Positive export, negative import. Complete incident border coverage required.':'Totals of known reported components; incomplete generation or load scope remains a gap.'} Missing intervals are not zero.</p>
     {#if frame}
       <details class="history-table"><summary>Hourly values as a table (24)</summary>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
         <div class="scroll" role="region" aria-label="Historical hourly values" tabindex="0"><table>
-          <thead><tr><th scope="col">Interval, Swedish time</th><th scope="col">MW</th><th scope="col">Status</th></tr></thead>
-          <tbody>{#each readings as r (r.start)}<tr><th scope="row">{period(r)}</th><td>{r.value===null?'—':metric==='exchange'?signed(r.value):formatValue(r.value)}</td><td>{r.value===null?'Unavailable':r.quality==='estimated'?'Estimated':'Reported'}</td></tr>{/each}</tbody>
+          <thead><tr><th scope="col">Interval, Swedish time</th><th scope="col">MW</th><th scope="col">Status</th><th scope="col">Sources</th></tr></thead>
+          <tbody>{#each readings as r (r.start)}<tr><th scope="row">{period(r)}</th><td>{r.value===null?'—':metric==='exchange'?signed(r.value):formatValue(r.value)}</td><td>{r.value===null?'Unavailable':r.quality==='estimated'?'Estimated':'Reported'}</td><td>{#if r.value!==null && !r.sources.length}Not stated{:else}<HistoricalCredits sources={r.sources} compact/>{/if}</td></tr>{/each}</tbody>
         </table></div>
       </details>
     {/if}

@@ -524,6 +524,7 @@ try {
   // The historical zone drawer uses only the stored completed-hour route.
   // Hold the first request while dragging: only the newest selection may show.
   const historyCalls = [], storedCredit = credit('fixture','Invented stored source');
+  const olderNed = {attribution:'Invented earlier NED contribution',source:'https://ned.nl/',terms:'https://ned.nl/terms'};
   let firstHistoryAt, releaseHistory, historyActive=0, maxHistoryActive=0;
   const heldHistory = new Promise(resolve=>releaseHistory=resolve);
   const storedReading = (type,mw,missing=[],estimated=false)=>({type,mw,missing,estimated,source:mw===null?null:storedCredit});
@@ -535,7 +536,7 @@ try {
       const start = Date.parse(at)-(24-i)*HOUR;
       const other = zone==='SE4'?'SE3':'SE4';
       return {start:iso(start),end:iso(start+HOUR),comparable:complete,
-        generation:complete?[storedReading('solar',off===0?888:zone==='SE4'?120:300,[],i===23)]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
+        generation:complete?[{...storedReading('solar',off===0?888:zone==='SE4'?120:300,[],i===23),source:i===0?olderNed:storedCredit}]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
         load:complete?storedReading('load',90):storedReading('load',90,['invented omitted region']),
         storage:complete?[storedReading('battery',10)]:[],
         flows:complete?[storedFlow('FI',zone,20),storedFlow(zone,other,i===0?10:30)]:[storedFlow('FI',zone,null),storedFlow(zone,other,0)],
@@ -579,7 +580,23 @@ try {
   assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
   assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
   assert.match(await text('.history-details'), /Grid frequency \/ stations.*No stored historical frequency/s);
+  const balanceCredit = '[aria-label="Comparable-hour sources"]';
+  const plottedCredit = '[aria-label="Plotted sources"]';
+  const completedCredit = '[aria-label="Completed-hour balance sources"]';
+  assert.match(await text(balanceCredit), /Invented earlier NED contribution/);
+  assert.match(await text(plottedCredit), /Invented earlier NED contribution/);
+  assert.doesNotMatch(await text(completedCredit), /Invented earlier NED contribution/);
+  for(const scope of [balanceCredit,plottedCredit]) {
+    assert.ok(await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(scope)}); const logo=root.querySelector('img[alt="Nationaal Energie Dashboard"]'); return !!logo && logo.complete && logo.naturalWidth>0 && (logo.src.startsWith(location.origin)||logo.src.startsWith('data:')) && root.querySelector('a[href="https://ned.nl/terms"]')!==null})()`));
+  }
+  await click('.history-details summary','Hourly values as a table');
+  assert.match(await text('.history-details .history-table tbody tr:first-child'), /Invented earlier NED contribution/);
+  assert.doesNotMatch(await text('.history-details .history-table tbody tr:last-child'), /Invented earlier NED contribution/);
+  await click('.history-details summary','Hourly values as a table');
   await click('.history-details .choices button','Net exchange');
+  assert.doesNotMatch(await text(plottedCredit), /Invented earlier NED contribution/);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="Plotted sources"] img')!==null`),false);
+  assert.match(await text(balanceCredit), /Invented earlier NED contribution/);
   await click('.history-details summary','Hourly values as a table');
   assert.match(await text('.history-details .history-table'), /-10.*\+10/s);
   await click('.history-details summary','Hourly values as a table');

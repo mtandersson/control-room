@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkedHistory, historicalBalance, historicalHour, historicalReadings } from '../src/dashboard/history-model.ts';
+import { checkedHistory, historicalBalance, historicalHour, historicalReadings, uniqueCredits } from '../src/dashboard/history-model.ts';
 import { stepPoints } from '../src/dashboard/model.ts';
 
 const h=3_600_000, at=Date.UTC(2026,0,1,12), zone='SE3';
@@ -77,4 +77,25 @@ test('24h chart preserves reversal and estimated readings; incomplete hours are 
   assert.equal(historicalBalance(f).day.hours,17);
   assert.equal(historicalBalance(f).day.percent,null);
   assert.equal(historicalBalance(f).dayEstimated,true);
+});
+
+
+test('historical attribution follows measured contributors per metric and comparable hour', () => {
+  const older={attribution:'Older NED generation',source:'https://ned.nl/',terms:'https://ned.nl/terms'};
+  const omitted={attribution:'Not measured',source:'https://example.invalid/omitted',terms:'https://example.invalid/terms'};
+  const alternative={...source,terms:'https://example.invalid/other-terms'};
+  const f=frame(i=>i===0?hour(i,{generation:[{...read('solar',0),source:older}],load:{...read('load',90),source:alternative}}):
+    i===1?hour(i,{comparable:false,missing:['solar'],generation:[{...read('solar',null),source:omitted}]}):hour(i));
+  const generation=historicalReadings(f,'generation');
+  assert.deepEqual(generation[0].sources,[older]);
+  assert.equal(generation[0].source,older.attribution);
+  assert.deepEqual(generation[1].sources,[]);
+  assert.equal(generation[1].value,null);
+  assert.deepEqual(uniqueCredits(generation.flatMap(r=>r.sources)),[older,source]);
+  assert.deepEqual(uniqueCredits(historicalReadings(f,'load').flatMap(r=>r.sources)),[alternative,source]);
+  assert.deepEqual(uniqueCredits(historicalReadings(f,'exchange').flatMap(r=>r.sources)),[source]);
+  const result=historicalBalance(f);
+  assert.deepEqual(result.selectedSources,[source]);
+  assert.deepEqual(result.dailySources,[older,source,alternative]);
+  assert.equal(result.day.hours,23);
 });
