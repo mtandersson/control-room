@@ -39,8 +39,16 @@ earlier hour shows the price and the measured flows that cover it, from the
 Europe series only. A missing flow brings that border forward in the normal
 collection queue. The map retries while it is being read. If the source has
 no value, the gap remains and the same range waits five minutes before retry.
-The full energy balance, production breakdown and frequency are shown for the
-present only.
+The historical zone drawer also reads the stored 24 completed hours ending at
+the selected map instant. Its latest hourly production, load, storage and
+physical exchange (export minus import) come from that stored window, not
+from live samples or a later hour. Map prices and connection readings still
+describe the selected instant. A balance or daily comparison is only shown
+for comparable known components; unavailable or scope-incomplete readings
+remain stated as such. The drawer has a chart and accessible table of the
+window's production, consumption and net exchange, and a refresh of stored
+readings without provider requests. Historical frequency, the live usual
+baseline and statistics for other reporting periods are not substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
 flow history first. It shows the 24 hours ending at the displayed map time
