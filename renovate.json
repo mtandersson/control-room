@@ -1,0 +1,16 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": true,
+  "automerge": true,
+  "platformAutomerge": false,
+  "automergeStrategy": "rebase",
+  "minimumReleaseAge": "3 days",
+  "packageRules": [
+    {
+      "description": "Major versions of the Svelte plugin require a matching major version of Vite",
+      "matchPackageNames": ["vite", "@sveltejs/vite-plugin-svelte"],
+      "groupName": "vite"
+    }
+  ]
+}
