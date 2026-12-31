@@ -2,13 +2,13 @@
   import type { Reading } from './model';
   import { formatValue, period, withGaps } from './model';
   /** The chart's values as text, with missing intervals stated. */
-  let { readings, from, to, provider, name = 'Price', unit = '€/MWh' }: { readings: Reading[]; from: string; to: string; provider: (id: string) => string; name?: string; unit?: string } = $props();
+  let { readings, from, to, provider, name = 'Price', unit = '€/MWh', periodLabel = 'Delivery' }: { readings: Reading[]; from: string; to: string; provider: (id: string) => string; name?: string; unit?: string; periodLabel?: string } = $props();
   let rows = $derived(withGaps(readings, from, to));
 </script>
 <details class="value-table"><summary>{name} values as a table ({readings.length})</summary>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->
   <div class="scroll" role="region" aria-label={`${name} values`} tabindex="0"><table>
-    <thead><tr><th scope="col">Delivery, Swedish time</th><th scope="col">{unit}</th><th scope="col">Source</th></tr></thead>
+    <thead><tr><th scope="col">{periodLabel}, Swedish time</th><th scope="col">{unit}</th><th scope="col">Source</th></tr></thead>
     <tbody>{#each rows as r (r.start)}<tr><th scope="row">{period(r)}</th><td>{r.value === null ? 'No value' : formatValue(r.value)}</td><td>{r.source ? provider(r.source) : '—'}</td></tr>{/each}</tbody>
   </table></div>
 </details>

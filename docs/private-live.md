@@ -42,6 +42,18 @@ no value, the gap remains and the same range waits five minutes before retry.
 The full energy balance, production breakdown and frequency are shown for the
 present only.
 
+Selecting a connection opens the same portrait drawer as a zone, with measured
+flow history first. It shows the 24 hours ending at the displayed map time
+(the Europe response supplies 30 hours of flow history, or 60 for zones with
+daily production sources; the seven-day map slider is not a seven-day chart).
+Positive history values follow the displayed connection's first zone to its
+second, negative ones the reverse. Gaps remain unknown and the table retains
+measured zeros. The reading, directional maximum and comparable share refer
+to the flow timestamp, while directional capacity states its own applicable
+time and kind. Price spread and estimated flow value refer to the measured
+direction and time, not the current price in another interval. Moving the
+slider does not substitute a different hour's readings while it loads.
+
 Selecting a zone opens a panel with prices for today or, once the auction has
 published them, tomorrow, also as a table where missing intervals are stated.
 It also shows the zone's connections and net import, its energy balance,

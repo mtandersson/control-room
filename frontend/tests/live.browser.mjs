@@ -38,12 +38,17 @@ const flow = (a, b, mw, max, kind = 'nordic', source = 'svk') => ({ a, b, flow: 
 const hourNow = Math.floor(quarter / HOUR) * HOUR;
 const measured = value => Array.from({ length: 24 }, (_, i) => hourNow + (i - 24) * HOUR)
   .map(start => ({ start: iso(start), end: iso(start + HOUR), value }));
+const linkHistory = end => [
+  { start: iso(end - 5*HOUR), end: iso(end - 4*HOUR), value: -250 },
+  { start: iso(end - 4*HOUR), end: iso(end - 3*HOUR), value: 0 },
+  { start: iso(end - 2*HOUR), end: iso(end - HOUR), value: 2000 },
+];
 const europe = zone => ({
   mode: 'private-live-europe', generated_at: iso(quarter), next_change_ms: 60_000, at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
-  borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), flow('SE3', 'SE4', 3800, 4000), flow('FI', 'SE3', -120, 1200),
+  borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), { ...flow('SE3', 'SE4', 3800, 4000), price_spread: 15 }, flow('FI', 'SE3', -120, 1200),
     flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
-  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
+  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20) }] : ['SE3','SE4'].includes(zone) ? [{ a: 'SE3', b: 'SE4', points: linkHistory(hourNow) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
   rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
 // What the server sends when some sources have not answered yet.
@@ -175,15 +180,87 @@ try {
   await click('.flow-choice button', 'Largest flows');
   await until(`document.querySelector('.flow-marker[data-border=FI-SE3]')===null`);
 
-  // A flow opens its card, a zone its panel, and Escape closes either.
-  await click('.flow-marker[data-border=SE3-SE4]');
-  await until(`document.querySelector('.link-card')?.textContent.includes('95 % of 4,000 MW')`);
-  assert.match(await text('.link-card'), /Flow-based max, Nordic/);
+  // A flow opens a history-first drawer, a zone its matching drawer, and Escape closes either.
+  await evaluate(`document.querySelector('.flow-marker[data-border=SE3-SE4]').focus()`);
+  await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await call('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await until(`document.querySelector('.link-panel')?.textContent.includes('95 % of 4,000 MW')`);
+  assert.match(await text('.link-panel'), /Flow-based max, Nordic/);
+  assert.match(await text('.link-panel h2'), /SE3 ↔ SE4/);
+  await until(`document.activeElement === document.querySelector('.link-panel h2') && document.querySelector('.link-panel .history svg') !== null`);
+  assert.equal(await evaluate(`document.querySelector('.zone-panel')===null`), true);
+  assert.match(await text('.link-panel .reading'), /\+3,800\s*MW\s*SE3 → SE4/);
+  assert.match(await text('.link-panel .market'), /\+15 €\/MWh.*\+57,000 €\/h/);
+  const panelRect = selector => evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height,getComputedStyle(e).backgroundColor]})()`);
+  const linkDesktop = await panelRect('.link-panel');
+  await click('.link-panel summary', 'Flow values as a table');
+  assert.match(await text('.link-panel table'), /-250.*0.*No value.*2,000/s);
+  await click('.link-panel summary', 'Flow values as a table');
+
+  // The scrubber changes the measured hour, not just the caption; a missing
+  // historical flow preserves the drawer without substituting the latest value.
+  let firstPastAt;
+  answers = { ...normal, '/api/v1/live/europe': async query => {
+    const body = europe(query.get('zone')), at = query.get('at');
+    if (!at) return {body};
+    firstPastAt ??= Date.parse(at);
+    await new Promise(resolve => setTimeout(resolve,250));
+    const read = Math.round((firstPastAt-Date.parse(at))/HOUR);
+    const updated = read === 0 ? { ...flow('SE3','SE4',-500,4000), flow: {mw:-500,at,source:'svk'},
+      capacity_at_flow: {...maximum(4000),at}, flow_status:'stale', price_spread: -2 }
+      : read === 1 ? { ...flow('SE3','SE4',0,4000), flow:null, capacity_at_flow:null, flow_status:'unavailable', price_spread:null }
+        : { ...flow('SE3','SE4',0,4000), flow:{mw:0,at,source:'svk'}, capacity_at_flow:{...maximum(4000),at}, price_spread:null };
+    return {body:{ ...body,at,borders:body.borders.map(b=>b.a==='SE3'&&b.b==='SE4'?{...updated,capacity_now:{...maximum(4000),at}}:b),
+      flow_series: [{a:'SE3',b:'SE4',points:linkHistory(Date.parse(at))}] }};
+  }};
+  await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
+  await until(`document.querySelector('.link-panel .reading')?.textContent.includes('SE4 → SE3')`);
+  assert.match(await text('.link-panel .reading'), /-500\s*MW.*SE4 → SE3/);
+  assert.match(await text('.link-panel'), /Last refresh failed; showing earlier values/);
+  await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
+  await until(`document.querySelector('.link-panel .reading')?.textContent.includes('Physical flow unavailable for this time')`);
+  assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
+  assert.equal(await text('.link-panel h2'),'SE3 ↔ SE4');
+  await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
+  await until(`document.querySelector('.link-panel .reading')?.textContent.includes('No net physical flow')`);
+  assert.match(await text('.link-panel .reading'), /0\s*MW\s*No net physical flow/);
+  assert.match(await text('.link-panel .reading'), /unavailable \(no flow direction\)/);
+  assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
+  answers = {...normal};
+  await click('.time-bar button','Now');
+  await until(`document.querySelector('.link-panel .reading')?.textContent.includes('+3,800')`);
+
+  // Same drawer on a phone, with the system theme and no horizontal overflow.
+  await screen(390,844,true); await theme('light');
+  await until(`document.querySelector('main.live')?.dataset.theme==='light'`);
+  await until(`document.querySelector('.link-panel').getBoundingClientRect().width<390`);
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')!==null`);
+  const linkMobile = await panelRect('.link-panel');
+  assert.notEqual(linkMobile[4],linkDesktop[4]);
+  assert.ok(linkMobile[3] < 844 && linkMobile[2] > 300);
+  assert.ok(await evaluate(`document.querySelector('.link-panel').scrollWidth <= document.querySelector('.link-panel').clientWidth+1`));
+  await screen(1440,900); await theme('dark');
+  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   const escape = () => evaluate(`dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))`);
-  await escape(); await until(`document.querySelector('.link-card')===null`);
+  await escape(); await until(`document.querySelector('.link-panel')===null`);
+  await until(`document.activeElement?.dataset.border==='SE3-SE4' || document.activeElement?.tagName==='CANVAS'`);
+
+  // A link unrelated to the remembered area selects its own series only.
+  const linkStart = requests.length;
+  await click('.map-buttons button','Nordics');
+  await click('.flow-choice button','All flows');
+  await until(`document.querySelector('.flow-marker[data-border=SE_1-SE_2]')!==null`);
+  await click('.flow-marker[data-border=SE_1-SE_2]');
+  await until(`document.querySelector('.link-panel h2')?.textContent==='SE1 ↔ SE2'`);
+  for(let tries=0; tries<100&&!requests.slice(linkStart).includes('/api/v1/live/europe?zone=SE_1');tries++) await new Promise(r=>setTimeout(r,50));
+  assert.ok(requests.slice(linkStart).includes('/api/v1/live/europe?zone=SE_1'));
+  await click('.link-panel button','×'); await until(`document.querySelector('.link-panel')===null`);
+  await click('.flow-choice button','Largest flows');
   await click('.zone-marker[data-zone=SE4]');
   await until(`document.querySelector('.zone-panel')?.textContent.includes('Nuclear') && document.querySelector('.zone-panel svg')!==null`);
   assert.equal(await query('zone'), 'SE4');
+  const areaDesktop = await panelRect('.zone-panel');
+  assert.deepEqual(areaDesktop.slice(0,4).map(Math.round),linkDesktop.slice(0,4).map(Math.round));
   assert.match(await text('.zone-panel .now'), /^84 /);
   assert.match(await text('.zone-panel .connections'), /from SE3\s*3,800\s*95 %/);
   assert.ok(requests.includes('/api/v1/live/production?zone=SE4'));
@@ -521,7 +598,7 @@ try {
   assert.ok(moved(still, await places()) > 5, 'ArrowRight pans the map');
   const mouse = async ([x, y]) => { for (const type of ['mousePressed', 'mouseReleased']) await call('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
   await mouse(await placeOf('.flow-marker[data-border=SE3-SE4]'));
-  await until(`document.querySelector('.link-card')?.textContent.includes('95 % of 4,000 MW')`);
+  await until(`document.querySelector('.link-panel')?.textContent.includes('95 % of 4,000 MW')`);
   await escape();
   // Beside its tag, the area itself opens too.
   const [x, y] = await placeOf('[data-zone=SE_1]');
