@@ -21,6 +21,7 @@ flowchart LR
 | `live` | Real values for the owner: reading the sources, keeping them and serving them. See [private live view](private-live.md) |
 | `store` | The one [database](database.md): tables, migrations, and writing and reading values |
 | `rights` | Which source and series may be used, by whom and until when. See [provider rights](provider-rights.md) |
+| `error` | The one form that the API's errors have |
 | `basemap` | An optional local map archive. See [local basemap](local-basemap.md) |
 
 The application is private. There is no mode that shows real values to others;
@@ -82,6 +83,27 @@ UI or additional server endpoint is needed to use it; it lives in the repository
 Live notifications remain Server-Sent Events: the `changed` message indicates which
 answers to fetch again. OpenAPI describes the stream, and the frontend's existing
 `EventSource` implementation handles reconnecting and delivery.
+
+## Errors
+
+Every error of the API, also for an unknown address, is the same JSON object,
+`ApiError` in the OpenAPI document and `src/error.rs`:
+
+```json
+{ "code": "unknown_zone", "message": "There are no such figures for this zone." }
+```
+
+`code` is for programs. `message` is a sentence that the page shows as it is, so
+it says nothing about files, statements or keys. A handler returns
+`Result<_, ApiError>` and takes `Query` and `Body` from `src/error.rs`, not from
+Axum, whose own errors are plain text. `Local` comes first among a private
+route's arguments, so that nothing is told to a request from another host. The
+page turns a failure into words with `reasonOf` in `frontend/src/api/client.ts`,
+also one without an answer from the server.
+
+A source that does not answer is not an error of the API: the answer then has
+the values there are, and a `status`. The map archive is outside the contract, and
+its own errors are a status code only.
 
 ## Tests
 

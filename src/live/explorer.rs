@@ -1,11 +1,11 @@
 //! Owner-only inspection. Neither endpoint contacts providers or schedules reads.
-use super::net::loopback_host;
+use super::net::{Local, uncached};
+use crate::error::{ApiError, Body};
 use crate::{rights::private_live::can_cache_live, store::Store};
 use axum::{
-    Json, Router,
+    Router,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
@@ -19,14 +19,8 @@ pub(super) fn router(store: Store) -> Router {
         .with_state(store)
 }
 
-fn allowed(headers: &HeaderMap) -> bool {
-    loopback_host(headers) && can_cache_live()
-}
-fn reply(result: Result<impl Serialize, sqlx::Error>) -> Response {
-    match result {
-        Ok(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
+fn check_rights() -> Result<(), ApiError> {
+    can_cache_live().then_some(()).ok_or(ApiError::NO_RIGHTS)
 }
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -105,33 +99,31 @@ pub(super) struct Page {
     operation_id = "getStoredSeries",
     responses(
         (status = 200, description = "Successful response", body = Vec<Series>, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 403, description = "Private live access denied"),
-        (status = 503, description = "Stored data temporarily unavailable"),
+        crate::error::responses::NoRights,
+        crate::error::responses::Database,
     )
 ))]
-async fn catalog(State(store): State<Store>, headers: HeaderMap) -> Response {
-    if !allowed(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+async fn catalog(_: Local, State(store): State<Store>) -> Result<Response, ApiError> {
+    check_rights()?;
     let rows=sqlx::query_as::<_,(i64,String,String,String,String,String,String,String)>(
         "SELECT id,measure,area_kind,area,to_area,variant,source,unit FROM series ORDER BY measure,area,to_area,source,variant")
         .fetch_all(store.reader_pool()).await;
-    reply(rows.map(|rows| {
-        rows.into_iter()
-            .map(
-                |(id, measure, area_kind, area, to_area, variant, source, unit)| Series {
-                    id,
-                    measure,
-                    area_kind,
-                    area,
-                    to_area,
-                    variant,
-                    source,
-                    unit,
-                },
-            )
-            .collect::<Vec<_>>()
-    }))
+    let series: Vec<_> = rows?
+        .into_iter()
+        .map(
+            |(id, measure, area_kind, area, to_area, variant, source, unit)| Series {
+                id,
+                measure,
+                area_kind,
+                area,
+                to_area,
+                variant,
+                source,
+                unit,
+            },
+        )
+        .collect();
+    Ok(uncached(series))
 }
 
 #[derive(Deserialize)]
@@ -144,12 +136,16 @@ struct Window {
     to: i64,
 }
 impl Window {
-    fn valid(&self) -> bool {
-        !self.ids.is_empty()
-            && self.ids.len() <= 4096
-            && self.from >= 0
+    fn check(&self) -> Result<(), ApiError> {
+        if self.ids.is_empty() || self.ids.len() > 4096 {
+            return Err(ApiError::invalid("Choose 1 to 4096 series."));
+        }
+        let in_range = self.from >= 0
             && self.to <= 253402300799
-            && (1..=86400).contains(&(self.to - self.from))
+            && (1..=86400).contains(&(self.to - self.from));
+        in_range
+            .then_some(())
+            .ok_or(ApiError::invalid("Choose a time span of at most 24 hours."))
     }
 }
 // Include an overlapping interval even if it started before this UTC day.
@@ -168,22 +164,20 @@ stored AS (
     request_body = Window,
     responses(
         (status = 200, description = "Successful response", body = Summary, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 413, description = "Request body exceeds Axum body limit", body = String, content_type = "text/plain"),
-        (status = 415, description = "Content-Type must be application/json", body = String, content_type = "text/plain"),
-        (status = 422, description = "JSON body does not match request schema", body = String, content_type = "text/plain"),
-        (status = 503, description = "Stored data temporarily unavailable"),
+        crate::error::responses::NoRights,
+        crate::error::responses::Invalid,
+        crate::error::responses::InvalidBody,
+        crate::error::responses::Database,
     )
 ))]
-async fn chart(State(store): State<Store>, headers: HeaderMap, Json(w): Json<Window>) -> Response {
-    if !allowed(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !w.valid() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    reply(summary(&store, &w).await)
+async fn chart(
+    _: Local,
+    State(store): State<Store>,
+    Body(w): Body<Window>,
+) -> Result<Response, ApiError> {
+    check_rights()?;
+    w.check()?;
+    Ok(uncached(summary(&store, &w).await?))
 }
 async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
     let ids = json!(w.ids).to_string();
@@ -281,22 +275,23 @@ struct Request {
     request_body = Request,
     responses(
         (status = 200, description = "Successful response", body = Page, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 413, description = "Request body exceeds Axum body limit", body = String, content_type = "text/plain"),
-        (status = 415, description = "Content-Type must be application/json", body = String, content_type = "text/plain"),
-        (status = 422, description = "JSON body does not match request schema", body = String, content_type = "text/plain"),
-        (status = 503, description = "Stored data temporarily unavailable"),
+        crate::error::responses::NoRights,
+        crate::error::responses::Invalid,
+        crate::error::responses::InvalidBody,
+        crate::error::responses::Database,
     )
 ))]
-async fn page(State(store): State<Store>, headers: HeaderMap, Json(q): Json<Request>) -> Response {
-    if !allowed(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
+async fn page(
+    _: Local,
+    State(store): State<Store>,
+    Body(q): Body<Request>,
+) -> Result<Response, ApiError> {
+    check_rights()?;
+    q.window.check()?;
+    if q.search.as_ref().is_some_and(|s| s.len() > 512) {
+        return Err(ApiError::invalid("The search text is over 512 bytes."));
     }
-    if !q.window.valid() || q.search.as_ref().is_some_and(|s| s.len() > 512) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    reply(observations(&store, &q).await)
+    Ok(uncached(observations(&store, &q).await?))
 }
 
 // The sentinel closes the last gap, including a completely empty window.
@@ -390,6 +385,7 @@ pub(super) fn openapi() -> utoipa::openapi::OpenApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{StatusCode, header};
     use axum::{body::Body, http::Request as Http};
     use tower::ServiceExt;
     // As the page gets them.
@@ -516,12 +512,13 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert!(
-            !Window {
+            Window {
                 ids: vec![1],
                 from: 0,
                 to: 86401
             }
-            .valid()
+            .check()
+            .is_err()
         );
     }
 }

@@ -41,7 +41,7 @@ test('explorer preserves a caller abort and does not display a non-JSON denial',
   controller.abort();
   await assert.rejects(pending, {name:'AbortError'});
   t.mock.method(globalThis, 'fetch', async () => new Response('private', {status:403}));
-  await assert.rejects(readCatalog(new AbortController().signal), {message:'Data unavailable'});
+  await assert.rejects(readCatalog(new AbortController().signal), {message:'Data unavailable (403).'});
 });
 
 test('basemap is never cached, preserves caller abort, and only enables explicit booleans', async t => {

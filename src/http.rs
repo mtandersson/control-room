@@ -10,6 +10,7 @@ use rust_embed::Embed;
 use serde_json::{Value, json};
 
 use crate::basemap::Basemap;
+use crate::error::ApiError;
 use crate::live;
 use crate::places::ZONES;
 
@@ -27,6 +28,7 @@ pub fn router_with_basemap(basemap: Basemap) -> Router {
         .route("/health/ready", get(health))
         .route("/api/v1/zones", get(zones))
         .merge(crate::basemap::router(basemap))
+        .method_not_allowed_fallback(|| async { ApiError::METHOD })
         .fallback(static_asset)
 }
 
@@ -45,7 +47,7 @@ async fn zones() -> Json<&'static [crate::places::Zone]> {
 #[cfg(test)]
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     #[derive(utoipa::OpenApi)]
-    #[openapi(paths(zones))]
+    #[openapi(paths(zones), components(schemas(ApiError)))]
     struct Api;
     <Api as utoipa::OpenApi>::openapi()
 }
@@ -61,6 +63,9 @@ async fn health() -> Json<Value> {
 }
 
 async fn static_asset(method: Method, uri: Uri, headers: HeaderMap) -> Response {
+    if uri.path().starts_with("/api/") {
+        return ApiError::NOT_FOUND.into_response();
+    }
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }

@@ -4,20 +4,15 @@
 use super::catalog::{grid_entity, zone_id};
 use super::gb;
 use super::grid::{self, API, Series};
-use super::net::{Fetch, Post, allowed_in, iso, loopback_host, midnight, url};
+use super::net::{Fetch, Local, Post, allowed_in, iso, midnight, uncached, url};
 use super::origins::{CONSUMPTION, Kind, Origin, Read, TypeSeries, described, origins};
 use super::parts::{self, Partial, Parts};
+use crate::error::{ApiError, Query};
 use crate::rights::Credit;
 use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::Value as Interval;
 use crate::store::{Answer, Fetched, Key, Measure, Status, Store, Value};
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::{Deserialize, Serialize};
@@ -726,14 +721,9 @@ pub(super) struct Frequency {
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
-    #[cfg_attr(test, param(required = true, value_type = String))]
-    zone: Option<String>,
+    zone: String,
     #[serde(default)]
     timeline: bool,
-}
-
-fn reply<T: Serialize>(body: T) -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 #[cfg_attr(test, utoipa::path(
@@ -743,33 +733,25 @@ fn reply<T: Serialize>(body: T) -> Response {
     params(Selection),
     responses(
         (status = 200, description = "Successful response", body = Production, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 400, description = "Invalid request parameters or body constraints; semantic rejections may have an empty body", body = String, content_type = "text/plain"),
-        (status = 403, description = "Private live access denied"),
-        (status = 404, description = "Unknown or unsupported bidding zone"),
-        (status = 500, description = "Could not complete read"),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::UnknownZone,
+        crate::error::responses::Internal,
+        crate::error::responses::Database,
     )
 ))]
 async fn production(
+    _: Local,
     State(service): State<Arc<Power>>,
     Query(selection): Query<Selection>,
-    headers: HeaderMap,
-) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let Some(id) = selection.zone else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+) -> Result<Response, ApiError> {
+    let id = selection.zone;
     let Some(entity) = grid_entity(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Err(ApiError::ZONE);
     };
     // A task of its own: a disconnecting client must not cancel the read.
-    match tokio::spawn(async move { service.production(id, entity, selection.timeline).await })
-        .await
-    {
-        Ok(Ok(body)) => reply(body),
-        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+    let read = async move { service.production(id, entity, selection.timeline).await };
+    Ok(uncached(tokio::spawn(read).await??))
 }
 
 #[cfg_attr(test, utoipa::path(
@@ -778,18 +760,13 @@ async fn production(
     operation_id = "getFrequency",
     responses(
         (status = 200, description = "Successful response", body = Frequency, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 403, description = "Private live access denied"),
-        (status = 500, description = "Could not complete read"),
+        crate::error::responses::Denied,
+        crate::error::responses::Internal,
     )
 ))]
-async fn frequency(State(service): State<Arc<Power>>, headers: HeaderMap) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    match tokio::spawn(async move { service.frequency().await }).await {
-        Ok(body) => reply(body),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
+async fn frequency(_: Local, State(service): State<Arc<Power>>) -> Result<Response, ApiError> {
+    let read = tokio::spawn(async move { service.frequency().await });
+    Ok(uncached(read.await?))
 }
 
 pub(super) fn router(service: Power) -> Router {
@@ -813,6 +790,7 @@ mod tests {
         DANISH_CLASSES, DANISH_GENERATION, GENERATION, REALISED_LOAD, SETTLED,
     };
     use super::*;
+    use axum::http::{StatusCode, header};
     use axum::{body::Body, http::Request};
     use serde_json::{Value as Json_, json};
     use std::sync::atomic::{AtomicUsize, Ordering};

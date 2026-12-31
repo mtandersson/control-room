@@ -4,6 +4,39 @@ export type ClientOptions = {
     baseUrl: `${string}://${string}` | (string & {});
 };
 
+/**
+ * The body of every answer that is not a success.
+ */
+export type ApiError = {
+    /**
+     * What kind of error it is.
+     */
+    code: ApiErrorCode;
+    /**
+     * What went wrong in a sentence or two of English that can be shown to
+     * the user. It can change; programs go by `code`.
+     */
+    message: string;
+};
+
+/**
+ * What went wrong, for a program. The status code follows from it.
+ *
+ * - `access_denied` (403): the request was not made to `localhost`, or the
+ * right to show stored values has run out.
+ * - `invalid_request` (400, 413, 415 or 422): a parameter or the body is
+ * missing, malformed or out of range.
+ * - `unknown_zone` (404): no such zone, or no figures of this kind for it.
+ * - `unknown_level` (404): the zone has no statistics of its own, only its
+ * country has.
+ * - `not_found` (404): the API has no such address.
+ * - `method_not_allowed` (405): the address does not take this method.
+ * - `internal` (500): a fault in the server.
+ * - `database_unavailable` (503): the database could not be read. It is worth
+ * trying again.
+ */
+export type ApiErrorCode = 'access_denied' | 'invalid_request' | 'unknown_zone' | 'unknown_level' | 'not_found' | 'method_not_allowed' | 'internal' | 'database_unavailable';
+
 export type BasemapAvailability = {
     available: boolean;
     online_available?: boolean;
@@ -571,10 +604,12 @@ export type SubscribeChangesData = {
 
 export type SubscribeChangesErrors = {
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
 };
+
+export type SubscribeChangesError = SubscribeChangesErrors[keyof SubscribeChangesErrors];
 
 export type SubscribeChangesResponses = {
     /**
@@ -594,14 +629,16 @@ export type GetStoredSeriesData = {
 
 export type GetStoredSeriesErrors = {
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`, or the right to show stored values has run out.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Stored data temporarily unavailable
+     * `database_unavailable`: the database could not be read. It is worth trying again.
      */
-    503: unknown;
+    503: ApiError;
 };
+
+export type GetStoredSeriesError = GetStoredSeriesErrors[keyof GetStoredSeriesErrors];
 
 export type GetStoredSeriesResponses = {
     /**
@@ -621,29 +658,29 @@ export type GetStoredPageData = {
 
 export type GetStoredPageErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`, or the right to show stored values has run out.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Request body exceeds Axum body limit
+     * `invalid_request`: the body is over 2 MiB.
      */
-    413: string;
+    413: ApiError;
     /**
-     * Content-Type must be application/json
+     * `invalid_request`: `Content-Type` is not `application/json`.
      */
-    415: string;
+    415: ApiError;
     /**
-     * JSON body does not match request schema
+     * `invalid_request`: the body is JSON, but does not have the right fields.
      */
-    422: string;
+    422: ApiError;
     /**
-     * Stored data temporarily unavailable
+     * `database_unavailable`: the database could not be read. It is worth trying again.
      */
-    503: unknown;
+    503: ApiError;
 };
 
 export type GetStoredPageError = GetStoredPageErrors[keyof GetStoredPageErrors];
@@ -666,29 +703,29 @@ export type GetStoredSummaryData = {
 
 export type GetStoredSummaryErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`, or the right to show stored values has run out.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Request body exceeds Axum body limit
+     * `invalid_request`: the body is over 2 MiB.
      */
-    413: string;
+    413: ApiError;
     /**
-     * Content-Type must be application/json
+     * `invalid_request`: `Content-Type` is not `application/json`.
      */
-    415: string;
+    415: ApiError;
     /**
-     * JSON body does not match request schema
+     * `invalid_request`: the body is JSON, but does not have the right fields.
      */
-    422: string;
+    422: ApiError;
     /**
-     * Stored data temporarily unavailable
+     * `database_unavailable`: the database could not be read. It is worth trying again.
      */
-    503: unknown;
+    503: ApiError;
 };
 
 export type GetStoredSummaryError = GetStoredSummaryErrors[keyof GetStoredSummaryErrors];
@@ -714,13 +751,17 @@ export type GetEuropeData = {
 
 export type GetEuropeErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
 };
 
 export type GetEuropeError = GetEuropeErrors[keyof GetEuropeErrors];
@@ -743,14 +784,16 @@ export type GetFrequencyData = {
 
 export type GetFrequencyErrors = {
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Could not complete read
+     * `internal`: a fault in the server.
      */
-    500: unknown;
+    500: ApiError;
 };
+
+export type GetFrequencyError = GetFrequencyErrors[keyof GetFrequencyErrors];
 
 export type GetFrequencyResponses = {
     /**
@@ -773,21 +816,25 @@ export type GetMixData = {
 
 export type GetMixErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Unknown or unsupported bidding zone
+     * `unknown_zone`: no such zone, or no figures of this kind for it. `unknown_level`: the zone has no statistics of its own, only its country has.
      */
-    404: unknown;
+    404: ApiError;
     /**
-     * Could not complete read
+     * `internal`: a fault in the server.
      */
-    500: unknown;
+    500: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
 };
 
 export type GetMixError = GetMixErrors[keyof GetMixErrors];
@@ -813,21 +860,25 @@ export type GetProductionData = {
 
 export type GetProductionErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Unknown or unsupported bidding zone
+     * `unknown_zone`: no such zone, or no figures of this kind for it.
      */
-    404: unknown;
+    404: ApiError;
     /**
-     * Could not complete read
+     * `internal`: a fault in the server.
      */
-    500: unknown;
+    500: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
 };
 
 export type GetProductionError = GetProductionErrors[keyof GetProductionErrors];
@@ -850,10 +901,12 @@ export type GetSwedenData = {
 
 export type GetSwedenErrors = {
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
 };
+
+export type GetSwedenError = GetSwedenErrors[keyof GetSwedenErrors];
 
 export type GetSwedenResponses = {
     /**
@@ -875,21 +928,25 @@ export type GetTrendData = {
 
 export type GetTrendErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Unknown or unsupported bidding zone
+     * `unknown_zone`: no such zone, or no figures of this kind for it.
      */
-    404: unknown;
+    404: ApiError;
     /**
-     * Could not complete read
+     * `internal`: a fault in the server.
      */
-    500: unknown;
+    500: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
 };
 
 export type GetTrendError = GetTrendErrors[keyof GetTrendErrors];
@@ -914,21 +971,21 @@ export type GetUsualData = {
 
 export type GetUsualErrors = {
     /**
-     * Invalid request parameters or body constraints; semantic rejections may have an empty body
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
      */
-    400: string;
+    400: ApiError;
     /**
-     * Private live access denied
+     * `access_denied`: not a request to `localhost`.
      */
-    403: unknown;
+    403: ApiError;
     /**
-     * Unknown or unsupported bidding zone
+     * `unknown_zone`: no such zone, or no figures of this kind for it.
      */
-    404: unknown;
+    404: ApiError;
     /**
-     * Could not complete read
+     * `database_unavailable`: the database could not be read. It is worth trying again.
      */
-    500: unknown;
+    503: ApiError;
 };
 
 export type GetUsualError = GetUsualErrors[keyof GetUsualErrors];

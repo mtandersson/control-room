@@ -63,7 +63,14 @@
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -95,10 +102,24 @@
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`, or the right to show stored values has run out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "503": {
-            "description": "Stored data temporarily unavailable"
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       },
@@ -135,50 +156,64 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`, or the right to show stored values has run out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "413": {
-            "description": "Request body exceeds Axum body limit",
+            "description": "`invalid_request`: the body is over 2 MiB.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "415": {
-            "description": "Content-Type must be application/json",
+            "description": "`invalid_request`: `Content-Type` is not `application/json`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "422": {
-            "description": "JSON body does not match request schema",
+            "description": "`invalid_request`: the body is JSON, but does not have the right fields.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "503": {
-            "description": "Stored data temporarily unavailable"
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -217,50 +252,64 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`, or the right to show stored values has run out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "413": {
-            "description": "Request body exceeds Axum body limit",
+            "description": "`invalid_request`: the body is over 2 MiB.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "415": {
-            "description": "Content-Type must be application/json",
+            "description": "`invalid_request`: `Content-Type` is not `application/json`.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "422": {
-            "description": "JSON body does not match request schema",
+            "description": "`invalid_request`: the body is JSON, but does not have the right fields.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "503": {
-            "description": "Stored data temporarily unavailable"
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -308,17 +357,34 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -347,10 +413,24 @@
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "500": {
-            "description": "Could not complete read"
+            "description": "`internal`: a fault in the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -397,23 +477,54 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Unknown or unsupported bidding zone"
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it. `unknown_level`: the zone has no statistics of its own, only its country has.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "500": {
-            "description": "Could not complete read"
+            "description": "`internal`: a fault in the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -460,23 +571,54 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Unknown or unsupported bidding zone"
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "500": {
-            "description": "Could not complete read"
+            "description": "`internal`: a fault in the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -505,7 +647,14 @@
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -544,23 +693,54 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Unknown or unsupported bidding zone"
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "500": {
-            "description": "Could not complete read"
+            "description": "`internal`: a fault in the server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -599,23 +779,44 @@
             }
           },
           "400": {
-            "description": "Invalid request parameters or body constraints; semantic rejections may have an empty body",
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
           },
           "403": {
-            "description": "Private live access denied"
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "404": {
-            "description": "Unknown or unsupported bidding zone"
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
-          "500": {
-            "description": "Could not complete read"
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         }
       }
@@ -644,6 +845,38 @@
   },
   "components": {
     "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "The body of every answer that is not a success.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ApiErrorCode",
+            "description": "What kind of error it is."
+          },
+          "message": {
+            "type": "string",
+            "description": "What went wrong in a sentence or two of English that can be shown to\nthe user. It can change; programs go by `code`."
+          }
+        }
+      },
+      "ApiErrorCode": {
+        "type": "string",
+        "description": "What went wrong, for a program. The status code follows from it.\n\n- `access_denied` (403): the request was not made to `localhost`, or the\n  right to show stored values has run out.\n- `invalid_request` (400, 413, 415 or 422): a parameter or the body is\n  missing, malformed or out of range.\n- `unknown_zone` (404): no such zone, or no figures of this kind for it.\n- `unknown_level` (404): the zone has no statistics of its own, only its\n  country has.\n- `not_found` (404): the API has no such address.\n- `method_not_allowed` (405): the address does not take this method.\n- `internal` (500): a fault in the server.\n- `database_unavailable` (503): the database could not be read. It is worth\n  trying again.",
+        "enum": [
+          "access_denied",
+          "invalid_request",
+          "unknown_zone",
+          "unknown_level",
+          "not_found",
+          "method_not_allowed",
+          "internal",
+          "database_unavailable"
+        ]
+      },
       "BasemapAvailability": {
         "type": "object",
         "required": [

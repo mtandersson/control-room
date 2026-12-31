@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { reasonOf } from '../api/client';
   import DataSelect from './DataSelect.svelte';
   import DataChart from './DataChart.svelte';
   import { csv, detail, measureLabel, place, readCatalog, readChart, readPage, stamp, status, unique } from './explorer';
@@ -10,7 +11,7 @@
     ['value','Value'],['status','Status'],['written','Written · UTC']] as const;
   const today=()=>stamp(Date.now()/1000).slice(0,10);
   let catalog=$state.raw<StoredSeries[]>([]);
-  let loading=$state(true), failed=$state(false);
+  let loading=$state(true), failed=$state('');
   let measure=$state('physical_flow'), unit=$state('MW'), day=$state(today());
   let areas=$state<string[]>([]), sources=$state<string[]>([]), variants=$state<string[]>([]);
   let low=$state<number>(), high=$state<number>(), start=$state(''), end=$state(''), search=$state(''), quality=$state('');
@@ -26,9 +27,9 @@
   let refresh=$state(0);
   let range=$derived(chosen.length && from>=0 && to>from ? {ids:chosen.map(s=>s.id),from,to} : null);
   let request=$derived(range && { ...range, sort, desc, status:quality||null, min:low, max:high, search:search.trim() });
-  let summary=$state.raw<StoredSummary>(), chartError=$state(false);
+  let summary=$state.raw<StoredSummary>(), chartError=$state('');
   let rows=$state.raw<Observation[]>([]), next=$state.raw<Cursor|null>(null);
-  let busy=$state(false), error=$state(false), exportError=$state(false), exporting=$state(false);
+  let busy=$state(false), error=$state(''), exportError=$state(''), exporting=$state(false);
   let scroller=$state<HTMLDivElement>(), dialog:HTMLDialogElement;
   let selected=$state.raw<Observation>();
   let controller:AbortController;
@@ -50,18 +51,18 @@
     readCatalog(load.signal).then(result=>{
       catalog=result;
       if(result.length) choose(measures.includes(measure)?measure:measures[0]);
-    }).catch(()=>failed=true).finally(()=>loading=false);
+    }).catch(failure=>failed=reasonOf(failure)).finally(()=>loading=false);
     return ()=>load.abort();
   });
   $effect(()=>{
     // Refresh reissues the same window; the counter is not part of the HTTP body.
     refresh;
     const w=range;
-    summary=undefined; chartError=false;
+    summary=undefined; chartError='';
     if(!w) return;
     const c=new AbortController();
     readChart(c.signal,w).then(result=>{if(!c.signal.aborted)summary=result;})
-      .catch(()=>{if(!c.signal.aborted)chartError=true;});
+      .catch(failure=>{if(!c.signal.aborted)chartError=reasonOf(failure);});
     return ()=>c.abort();
   });
   $effect(()=>{
@@ -69,18 +70,18 @@
     const q=request;
     controller=new AbortController();
     const c=controller;
-    rows=[]; next=null; error=false; exportError=false; exporting=false; busy=!!q;
+    rows=[]; next=null; error=''; exportError=''; exporting=false; busy=!!q;
     if(scroller) scroller.scrollTop=0;
     const timer=setTimeout(()=>{if(q)void loadPage(null,c.signal);},150);
     return ()=>{clearTimeout(timer);c.abort();};
   });
   async function loadPage(after:Cursor|null,signal:AbortSignal){
     if(!request)return;
-    busy=true; error=false;
+    busy=true; error='';
     try{
       const data=await readPage(signal,{...request,after});
       if(!signal.aborted){ rows=[...rows,...data.rows]; next=data.next; }
-    }catch{if(!signal.aborted) error=true;}
+    }catch(failure){if(!signal.aborted) error=reasonOf(failure);}
     finally{if(!signal.aborted) busy=false;}
   }
   function more(){
@@ -96,17 +97,17 @@
   async function download(){
     if(!request)return;
     const signal=controller.signal;
-    exporting=true; exportError=false;
+    exporting=true; exportError='';
     try{
       const page=await readPage(signal,{...request,export:true});
       if(signal.aborted)return;
-      if(page.next){exportError=true;return;}
+      if(page.next){exportError='It has more than 50,000 rows. Narrow the selection.';return;}
       const result=page.rows;
       const link=document.createElement('a');
       link.href=URL.createObjectURL(new Blob([csv(result,byId)],{type:'text/csv;charset=utf-8'}));
       link.download=measure+'-'+day+'.csv'; link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-    }catch{if(!signal.aborted)exportError=true;}
+    }catch(failure){if(!signal.aborted)exportError=reasonOf(failure);}
     finally{if(!signal.aborted)exporting=false;}
   }
 </script>
@@ -114,12 +115,12 @@
 <div class="explorer">
   <div class="section-header"><h2>Data explorer</h2>
     <div><button onclick={()=>refresh++}>Refresh</button>
-    <button disabled={!rows.length || busy || exporting || error} onclick={download}>{exporting?'Exporting…':'Export CSV'}</button></div>
+    <button disabled={!rows.length || busy || exporting || !!error} onclick={download}>{exporting?'Exporting…':'Export CSV'}</button></div>
   </div>
-  {#if exportError}<p role="alert">Could not complete the export. Try again or narrow the selection to 50,000 rows or fewer.</p>{/if}
+  {#if exportError}<p role="alert">Could not complete the export. {exportError}</p>{/if}
   {#if loading}<p role="status">Reading available series…</p>
   {:else if failed || !catalog.length}
-    <p>{failed?'Could not read the database.':'No series stored yet.'} <button onclick={()=>location.reload()}>Reload</button></p>
+    <p>{failed?`Could not read the stored series. ${failed}`:'No series stored yet.'} <button onclick={()=>location.reload()}>Reload</button></p>
   {:else}
     <div class="filters">
       <label>Measure<select value={measure} onchange={e=>choose(e.currentTarget.value)}>
@@ -143,7 +144,7 @@
       </div>
       {#if !chosen.length}<p>No matching series. Check your selections.</p>
       {:else if !range}<p>Choose a valid date and end time after the start.</p>
-      {:else if chartError}<p role="alert">Could not load coverage.</p>
+      {:else if chartError}<p role="alert">Could not load coverage. {chartError}</p>
       {:else if !summary}<p>Reading intervals…</p>
       {:else if !summary.count}<p>No stored observations overlap this window.</p>
       {:else if !summary.points.length}<p>Select up to 8 series and 5,000 observations to compare lines. All matches are available below.</p>
@@ -176,7 +177,7 @@
           {/each}</tbody>
         </table>
       </div>
-      {#if error}<p role="alert">Could not load observations. <button onclick={()=>loadPage(next,controller.signal)}>Retry</button></p>
+      {#if error}<p role="alert">Could not load observations. {error} <button onclick={()=>loadPage(next,controller.signal)}>Retry</button></p>
       {:else if next}<button disabled={busy} onclick={()=>loadPage(next,controller.signal)}>Load more</button>
       {:else if !busy && !rows.length}<p>No matching observations.</p>{/if}
     </section>

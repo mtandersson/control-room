@@ -354,135 +354,127 @@ async fn change_stream_is_not_a_json_http_response() {
     assert!(!schema.is_valid(&json!(["unknown"])));
 }
 
+/// Every error is the same kind of JSON, and described for the operation.
 async fn error(
     app: &Router,
     uri: &str,
     host: Option<&str>,
     body: Option<(&str, String)>,
-    expected: u16,
-    text: bool,
-) {
+    expected: (u16, &str),
+) -> String {
     let operation = op(uri, if body.is_some() { "post" } else { "get" });
     let response = send(app, uri, host, body).await;
-    assert_eq!(response.status().as_u16(), expected, "{uri}");
-    let description = &operation["responses"][expected.to_string()];
-    assert!(
-        description.is_object(),
-        "{uri} does not describe {expected}"
-    );
-    let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 32_768).await.unwrap();
-    if text {
-        assert_eq!(
-            parts.headers[header::CONTENT_TYPE],
-            "text/plain; charset=utf-8"
-        );
-        let body = std::str::from_utf8(&bytes).unwrap();
-        assert!(!body.is_empty());
-        schema_at(operation, expected, "text/plain")
-            .validate(&json!(body))
-            .unwrap();
-    } else {
-        assert!(!parts.headers.contains_key(header::CONTENT_TYPE));
-        assert!(bytes.is_empty(), "no synthetic error envelope");
-    }
+    let (status, code) = expected;
+    assert_eq!(response.status().as_u16(), status, "{uri}");
+    let error = error_body(response).await;
+    schema_at(operation, status, JSON)
+        .validate(&error)
+        .unwrap_or_else(|e| panic!("{uri}, {status}: {e}"));
+    assert_eq!(error["code"], code, "{uri}");
+    error["message"].as_str().unwrap().to_owned()
+}
+async fn error_body(response: Response) -> Value {
+    assert_eq!(response.headers()[header::CONTENT_TYPE], JSON);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = to_bytes(response.into_body(), 32_768).await.unwrap();
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(!error["message"].as_str().unwrap().is_empty());
+    error
 }
 
 #[tokio::test]
-async fn errors_and_private_read_boundaries_still_match_http() {
+async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
     let f = Fixture::new().await;
     let app = &f.app;
     let local = Some("localhost");
     let chart = json!({"ids":[1],"from":0,"to":60});
     let page = json!({"ids":[1],"from":0,"to":60,"sort":"start","desc":false});
+    let json_body = |body: &Value| Some((JSON, body.to_string()));
+    let denied = (403, "access_denied");
     for host in [None, Some("remote.invalid")] {
         for &uri in GETS
             .iter()
             .filter(|u| u.starts_with("/api/v1/live/"))
             .chain([&EVENTS])
         {
-            error(app, uri, host, None, 403, false).await;
+            error(app, uri, host, None, denied).await;
         }
         for (uri, body) in [(PAGE, &page), (CHART, &chart)] {
-            error(app, uri, host, Some((JSON, body.to_string())), 403, false).await;
+            error(app, uri, host, json_body(body), denied).await;
+            // The host is checked before anything else is looked at.
+            error(app, uri, host, Some((JSON, "{".into())), denied).await;
+        }
+        let malformed = "/api/v1/live/europe?at=not-a-date";
+        error(app, malformed, host, None, denied).await;
+    }
+    let invalid = |status| (status, "invalid_request");
+    let malformed = "/api/v1/live/europe?at=not-a-date";
+    let message = error(app, malformed, local, None, invalid(400)).await;
+    assert!(message.contains("at"), "{message}");
+    for path in ["production", "mix", "trend", "usual"] {
+        let uri = format!("/api/v1/live/{path}");
+        let message = error(app, &uri, local, None, invalid(400)).await;
+        assert!(message.contains("zone"), "{message}");
+        let uri = format!("{uri}?zone=UNKNOWN");
+        error(app, &uri, local, None, (404, "unknown_zone")).await;
+    }
+    let level = "/api/v1/live/mix?zone=DE_LU&level=zone";
+    error(app, level, local, None, (404, "unknown_level")).await;
+    for (uri, body) in [(PAGE, &page), (CHART, &chart)] {
+        let text = Some(("text/plain", body.to_string()));
+        error(app, uri, local, text, invalid(415)).await;
+        let broken = Some((JSON, "{".into()));
+        error(app, uri, local, broken, invalid(400)).await;
+        error(app, uri, local, json_body(&json!({})), invalid(422)).await;
+        for (field, value) in [("to", json!(86401)), ("ids", json!([]))] {
+            let mut wrong = body.clone();
+            wrong[field] = value;
+            error(app, uri, local, json_body(&wrong), invalid(400)).await;
         }
     }
-    error(
-        app,
-        "/api/v1/live/europe?at=not-a-date",
-        local,
-        None,
-        400,
-        true,
-    )
-    .await;
-    // Query extraction happens before the handler's Host check. Its 400 is
-    // not authorization to read anything; well-formed remote requests above get 403.
-    error(
-        app,
-        "/api/v1/live/europe?at=not-a-date",
-        Some("remote.invalid"),
-        None,
-        400,
-        true,
-    )
-    .await;
-    error(
-        app,
-        "/api/v1/live/mix?zone=UNKNOWN",
-        local,
-        None,
-        404,
-        false,
-    )
-    .await;
-    error(app, "/api/v1/live/production", local, None, 400, false).await;
-    for (uri, body) in [(PAGE, &page), (CHART, &chart)] {
-        error(
-            app,
-            uri,
-            local,
-            Some(("text/plain", body.to_string())),
-            415,
-            true,
-        )
-        .await;
-        error(app, uri, local, Some((JSON, "{".into())), 400, true).await;
-        error(app, uri, local, Some((JSON, "{}".into())), 422, true).await;
-        let mut too_long = body.clone();
-        too_long["to"] = json!(86401);
-        error(
-            app,
-            uri,
-            local,
-            Some((JSON, too_long.to_string())),
-            400,
-            false,
-        )
-        .await;
-    }
+    let mut search = page.clone();
+    search["search"] = json!("x".repeat(513));
+    error(app, PAGE, local, json_body(&search), invalid(400)).await;
     // Axum's JSON extractor enforces its ordinary 2 MiB limit.
-    error(
-        app,
-        CHART,
-        local,
-        Some((JSON, " ".repeat(2 * 1024 * 1024 + 1))),
-        413,
-        true,
-    )
-    .await;
-    // A DB error on a throwaway fixture returns 503, not a 200 empty chart.
-    sqlx::query("DROP TABLE observations")
+    let large = Some((JSON, " ".repeat(2 * 1024 * 1024 + 1)));
+    error(app, CHART, local, large, invalid(413)).await;
+    // A database that cannot be read is an error, not an empty chart, and the
+    // statement and the table stay in the server.
+    sqlx::raw_sql("DROP TABLE observations; DROP TABLE fetches")
         .execute(&f.db)
         .await
         .unwrap();
-    error(
-        app,
-        CHART,
-        local,
-        Some((JSON, chart.to_string())),
-        503,
-        false,
-    )
-    .await;
+    let unavailable = (503, "database_unavailable");
+    for (uri, body) in [
+        (CHART, json_body(&chart)),
+        (PAGE, json_body(&page)),
+        ("/api/v1/live/europe?at=2026-01-01T00:00:00Z", None),
+        ("/api/v1/live/production?zone=SE4", None),
+        ("/api/v1/live/trend?zone=SE4", None),
+        ("/api/v1/live/mix?zone=SE4", None),
+        ("/api/v1/live/usual?zone=SE4", None),
+    ] {
+        let message = error(app, uri, local, body, unavailable).await;
+        assert!(!message.contains("observations"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn unknown_addresses_and_methods_have_the_same_errors() {
+    let f = Fixture::new().await;
+    let schema = validator(&json!({"$ref": "#/components/schemas/ApiError"}));
+    for (uri, posted, status, code) in [
+        ("/api/v1/no-such-route", false, 404, "not_found"),
+        ("/api/v1/no-such-route", true, 404, "not_found"),
+        ("/api/v1/zones", true, 405, "method_not_allowed"),
+        ("/api/v1/live/se", true, 405, "method_not_allowed"),
+        (CHART, false, 405, "method_not_allowed"),
+    ] {
+        let body = posted.then(|| (JSON, "{}".to_owned()));
+        let response = send(&f.app, uri, Some("localhost"), body).await;
+        assert_eq!(response.status().as_u16(), status, "{uri}");
+        let error = error_body(response).await;
+        schema.validate(&error).unwrap();
+        assert_eq!(error["code"], code, "{uri}");
+    }
 }

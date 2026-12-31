@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dashboardData } from '../api/client';
+  import { dashboardData, reasonOf } from '../api/client';
   import { getTrend } from '../api/generated/sdk.gen';
   import type { Trend, ZoneAnchor } from '../api/generated/types.gen';
   import { oneOf, recall, remember } from './remember';
@@ -31,8 +31,8 @@
     error = '';
     // Without a key to the Grid API, a zone with two sources takes over a minute.
     dashboardData(request.signal, signal => getTrend({ query: asked, signal }), 180)
-      .then(result => { if (result.mode !== 'private-live-trend') throw new Error(); trend = result; })
-      .catch(() => { if (!request.signal.aborted) error = 'The history is unavailable.'; });
+      .then(result => { if (result.mode !== 'private-live-trend') throw new Error('Unexpected mode.'); trend = result; })
+      .catch(failure => { if (!request.signal.aborted) error = `The history is unavailable. ${reasonOf(failure)}`; });
     return () => request.abort();
   });
   let name = $derived(anchors.find(a => a.id === zone)?.label ?? zone);

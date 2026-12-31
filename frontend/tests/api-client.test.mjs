@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { client } from '../src/api/generated/client.gen.ts';
 import { getEurope, getProduction, getZones } from '../src/api/generated/sdk.gen.ts';
-import { dashboardData } from '../src/api/client.ts';
+import { ApiFailure, dashboardData, reasonOf } from '../src/api/client.ts';
 
 const originalFetch = globalThis.fetch;
 const defaultBaseUrl = client.getConfig().baseUrl;
@@ -40,6 +40,32 @@ test('empty arrays are successful; bad JSON and empty objects are not', async ()
   globalThis.fetch = async () => new Response('');
   await assert.rejects(dashboardData(freshSignal(), signal => getEurope({ signal })), /Data unavailable \(200\)/);
 });
+test('an error from the server keeps its status and code, and its message is shown', async () => {
+  useNodeOrigin();
+  const message = 'There are no such figures for this zone.';
+  globalThis.fetch = async () => Response.json({ code: 'unknown_zone', message }, { status: 404 });
+  const failure = await dashboardData(freshSignal(), signal => getProduction({ query: { zone: 'X' }, signal })).catch(failure => failure);
+  assert.ok(failure instanceof ApiFailure);
+  assert.deepEqual([failure.status, failure.code, reasonOf(failure)], [404, 'unknown_zone', message]);
+  // A proxy in front of the server has errors of its own.
+  for (const body of ['', '<h1>Bad gateway</h1>', '{"message":"no code"}', 'null']) {
+    globalThis.fetch = async () => new Response(body, { status: 502 });
+    const failure = await dashboardData(freshSignal(), signal => getZones({ signal })).catch(failure => failure);
+    assert.deepEqual([failure.status, failure.code, reasonOf(failure)], [502, null, 'Data unavailable (502).']);
+  }
+});
+test('a failure without an answer is explained too', async () => {
+  useNodeOrigin();
+  const reason = async fetch => {
+    globalThis.fetch = fetch;
+    return reasonOf(await dashboardData(freshSignal(), signal => getZones({ signal })).catch(failure => failure));
+  };
+  assert.equal(await reason(async () => { throw new TypeError('Failed to fetch'); }), 'The server cannot be reached.');
+  assert.equal(await reason(async () => { throw new DOMException('Timed out', 'TimeoutError'); }), 'The server did not answer in time.');
+  assert.equal(await reason(async () => new Response('bad json')), 'The server gave an answer that cannot be read.');
+  assert.equal(reasonOf(new TypeError('x is undefined')), 'x is undefined', 'a fault in the page is not blamed on the network');
+  assert.equal(reasonOf(undefined), 'Data unavailable.');
+});
 test('plain text HTTP errors, abort and timeout remain distinct', async () => {
   useNodeOrigin();
   globalThis.fetch = async () => new Response('Forbidden', { status: 403 });
@@ -49,7 +75,7 @@ test('plain text HTTP errors, abort and timeout remain distinct', async () => {
   controller.abort();
   await assert.rejects(dashboardData(controller.signal, signal => getEurope({ signal })), { name: 'AbortError' });
   globalThis.fetch = async () => { throw new DOMException('Timed out', 'TimeoutError'); };
-  await assert.rejects(dashboardData(freshSignal(), signal => getEurope({ signal })), /The server did not answer in time\./);
+  await assert.rejects(dashboardData(freshSignal(), signal => getEurope({ signal })), { name: 'TimeoutError' });
 });
 
 test('history can request a longer timeout without changing the dashboard default', async t => {

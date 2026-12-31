@@ -13,15 +13,15 @@ export const measureLabel = (name: string) => ({
 }[name] ?? name.charAt(0).toUpperCase()+name.slice(1).replaceAll('_',' '));
 
 export async function readCatalog(signal: AbortSignal) {
-  return requireData(await getStoredSeries({signal}), 'Data unavailable');
+  return requireData(await getStoredSeries({signal}));
 }
 
 export async function readPage(signal: AbortSignal, body: GetStoredPageData['body']) {
-  return requireData(await getStoredPage({signal, body}), 'Data unavailable');
+  return requireData(await getStoredPage({signal, body}));
 }
 
 export async function readChart(signal: AbortSignal, body: GetStoredSummaryData['body']) {
-  return requireData(await getStoredSummary({signal, body}), 'Data unavailable');
+  return requireData(await getStoredSummary({signal, body}));
 }
 
 export function detail(s: StoredSeries, [series_id,start_s,end_s,value,estimated,written_s]: Observation) {

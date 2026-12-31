@@ -32,6 +32,7 @@ pub use epias::Login;
 pub use net::{Fetch, Post};
 
 use crate::{
+    error::ApiError,
     rights::{Confidential, private_live::can_cache_live},
     store::{OpenError, Store},
 };
@@ -136,7 +137,8 @@ pub async fn router(
         .merge(power::router(power))
         .merge(mix::router(mix))
         .merge(trend::router(trend))
-        .merge(usual::router(usual)))
+        .merge(usual::router(usual))
+        .method_not_allowed_fallback(|| async { ApiError::METHOD }))
 }
 
 /// How many sources have failed several times in a row and not answered since.

@@ -5,19 +5,13 @@ use super::catalog::{CATALOG, zone_id};
 use super::choice::{Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Entry, in_sweden};
 use super::europe::credited;
-use super::net::{loopback_host, midnight};
+use super::net::{Local, midnight, uncached};
 use super::parse::{Day, Monthly, whole_hours};
 use super::series::{Group, LOAD, Spec, own_capacity};
 use super::sources::{MONTHS, SETTLED_DAYS, SOUTHWEST, Source, ZONES};
 use crate::rights::Credit;
 use crate::store::Status;
-use axum::{
-    Json, Router,
-    extract::State,
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Europe::Stockholm;
 use serde::Serialize;
@@ -225,15 +219,12 @@ fn view(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Snapshot {
     operation_id = "getSweden",
     responses(
         (status = 200, description = "Successful response", body = Snapshot, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
-        (status = 403, description = "Private live access denied"),
+        crate::error::responses::Denied,
     )
 ))]
-async fn sweden(State(collector): State<Arc<Collector>>, headers: HeaderMap) -> Response {
-    if !loopback_host(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
+async fn sweden(_: Local, State(collector): State<Arc<Collector>>) -> Response {
     let snapshot = view(&collector, &*collector.current().await, Utc::now());
-    ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response()
+    uncached(snapshot)
 }
 
 pub(super) fn router(collector: Arc<Collector>) -> Router {
@@ -256,6 +247,7 @@ mod tests {
     use super::super::net::{Fetch, iso, no_fetch};
     use super::super::series::Keys;
     use super::*;
+    use axum::http::{StatusCode, header};
     use axum::{body::Body, http::Request};
     use chrono::DurationRound;
     use serde_json::{Value, json};
