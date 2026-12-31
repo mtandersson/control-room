@@ -377,6 +377,88 @@ export type FrequencySample = {
 };
 
 /**
+ * One incident physical border in a single completed hour.
+ */
+export type HistoryFlow = {
+    /**
+     * Canonical zone from which positive flow leaves.
+     */
+    a: string;
+    /**
+     * Canonical zone into which positive flow enters.
+     */
+    b: string;
+    /**
+     * Whether any contributing interval was marked estimated by the source.
+     */
+    estimated: boolean;
+    /**
+     * Signed hourly mean, positive a → b. Null is not a measured zero.
+     */
+    mw: number | null;
+    source: Credit | null;
+};
+
+/**
+ * Reported power components aligned to one completed UTC hour.
+ */
+export type HistoryHour = {
+    /**
+     * All known expected components cover this hour with no disclosed omissions.
+     * This does not prove that the sources report all physical production or use.
+     */
+    comparable: boolean;
+    /**
+     * Exclusive UTC end.
+     */
+    end: string;
+    /**
+     * Every catalog border incident on the zone, even when not reported.
+     */
+    flows: Array<HistoryFlow>;
+    /**
+     * Generation readings by known type, in MW.
+     */
+    generation: Array<HistoryReading>;
+    load: HistoryReading | null;
+    /**
+     * Named missing or incomplete generation, consumption, storage and borders.
+     */
+    missing: Array<string>;
+    /**
+     * Inclusive UTC start.
+     */
+    start: string;
+    /**
+     * Empty when no storage series has been reported in this window; not a measured zero.
+     */
+    storage: Array<HistoryReading>;
+};
+
+/**
+ * One type of production or consumption in a single completed hour.
+ */
+export type HistoryReading = {
+    /**
+     * Published estimated/provisional values, never an interpolation by this API.
+     */
+    estimated: boolean;
+    /**
+     * Disclosed scope omissions or why the value is absent.
+     */
+    missing: Array<string>;
+    /**
+     * Mean power over the whole selected hour, or null if not covered.
+     */
+    mw: number | null;
+    source: Credit | null;
+    /**
+     * Fuel or consumption type, such as solar, load or energy_storage.
+     */
+    type: string;
+};
+
+/**
  * A value and the time it applies to, `[start, end)`.
  */
 export type Interval = {
@@ -1185,6 +1267,54 @@ export type ZoneAnchor = {
     longitude: number;
 };
 
+/**
+ * Stored per-hour readings for a selected bidding zone.
+ */
+export type ZoneHistory = {
+    /**
+     * The end of the last completed UTC hour (the selected instant, exclusive).
+     */
+    at: string;
+    /**
+     * Exactly 24 consecutive completed UTC hours, oldest first. Stored data may
+     * have been revised since the selected time; no later delivery interval is used.
+     */
+    hours: [
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour,
+        HistoryHour
+    ];
+    /**
+     * Names the kind of answer. Always the same.
+     */
+    mode: 'private-live-zone-history';
+    /**
+     * Canonical catalog ID of the selected zone.
+     */
+    zone: string;
+};
+
 export type GetBasemapData = {
     body?: never;
     path?: never;
@@ -1638,6 +1768,52 @@ export type GetUsualResponses = {
 };
 
 export type GetUsualResponse = GetUsualResponses[keyof GetUsualResponses];
+
+export type GetZoneHistoryData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Canonical catalog ID of the bidding zone.
+         */
+        zone: string;
+        /**
+         * A completed UTC hour boundary, exclusive end of the window.
+         */
+        at: string;
+    };
+    url: '/api/v1/live/zone-history';
+};
+
+export type GetZoneHistoryErrors = {
+    /**
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
+     */
+    400: ApiError;
+    /**
+     * `access_denied`: not a request to `localhost`.
+     */
+    403: ApiError;
+    /**
+     * `unknown_zone`: no such zone, or no figures of this kind for it.
+     */
+    404: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetZoneHistoryError = GetZoneHistoryErrors[keyof GetZoneHistoryErrors];
+
+export type GetZoneHistoryResponses = {
+    /**
+     * Stored hourly history for the selected zone; no upstream requests
+     */
+    200: ZoneHistory;
+};
+
+export type GetZoneHistoryResponse = GetZoneHistoryResponses[keyof GetZoneHistoryResponses];
 
 export type GetZonesData = {
     body?: never;

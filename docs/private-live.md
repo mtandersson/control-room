@@ -507,6 +507,35 @@ total carries the rest as `unspecified`. In a few old months the types add up to
 slightly more than the total; they are returned as published. `estimated` marks
 months with estimated or provisional values.
 
+## Historical zone details
+
+`GET /api/v1/live/zone-history?zone=SE4&at=2026-01-01T12:00:00Z` is a private,
+stored-only read. `at` must be a completed UTC hour boundary, not a future
+instant. The 24-hour frame ends at `at`, exclusive: the last hour covers
+11:00–12:00 UTC in this example. The map price and instantaneous border reading
+still apply at the selected instant, which is not the same measure as the mean
+of the hour preceding it.
+
+The frame reads the selected zone's production by type, total consumption,
+storage load and incident physical flows from one SQLite snapshot. An hourly
+mean requires contiguous sub-hourly or hourly intervals covering the full hour;
+intervals ending after the selected instant and daily/monthly figures are not
+used. Each reported value has its own source credit and estimated flag. Zero
+is data; missing hours stay null. Missing contributors, including the scope
+of incomplete Dutch, Turkish, Irish or German readings, are named. In this
+mode a later unsuccessful source refresh does not erase historical readings;
+the data are stored observations as revised, not a reconstruction of what a
+viewer knew at the time.
+
+`comparable` describes coverage of the known reported types in the window,
+total consumption and every catalog border, including known storage loads;
+it is not proof every physical generation type was observed, or that a zone
+with no reported storage series has zero charging. No difference should be
+computed from an incomplete hour, and a 24-hour comparison cannot extrapolate
+missing hours. No network request is made by this endpoint. Frequency is not
+stored, and historical usual-generation comparison needs a date-relative
+baseline; neither is substituted with today's data.
+
 ## Price and consumption history
 
 History starts with a zone's average day-ahead price or actual total load per

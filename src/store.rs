@@ -455,6 +455,30 @@ impl Store {
         }
         Ok(found)
     }
+
+    /// Several measures from one coherent SQLite snapshot. The range queries
+    /// still use the per-series primary-key index, with no table-wide scan.
+    pub(crate) async fn read_many(
+        &self,
+        keys: &[(Measure, Area)],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<BTreeMap<(Measure, Area), Vec<Series>>, sqlx::Error> {
+        let mut tx = self.readers.begin().await?;
+        let mut all = BTreeMap::new();
+        for (measure, area) in keys {
+            let mut found = Vec::new();
+            for (id, series) in named(&mut tx, *measure, area).await? {
+                let values = values(&mut tx, id, from, to).await?;
+                if !values.is_empty() {
+                    found.push(Series { values, ..series });
+                }
+            }
+            all.insert((*measure, area.clone()), found);
+        }
+        tx.commit().await?;
+        Ok(all)
+    }
 }
 
 /// The series of the measure in the area, still without values.

@@ -855,6 +855,95 @@
         }
       }
     },
+    "/api/v1/live/zone-history": {
+      "get": {
+        "tags": [],
+        "summary": "Get a zone's stored historical detail frame",
+        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. No network\nrequest is made; unavailable readings remain missing, never zero.",
+        "operationId": "getZoneHistory",
+        "parameters": [
+          {
+            "name": "zone",
+            "in": "query",
+            "description": "Canonical catalog ID of the bidding zone.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "A completed UTC hour boundary, exclusive end of the window.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored hourly history for the selected zone; no upstream requests",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZoneHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/zones": {
       "get": {
         "tags": [],
@@ -1435,6 +1524,166 @@
             "type": "number",
             "format": "double",
             "description": "Frequency in Hz; 50 is nominal."
+          }
+        }
+      },
+      "HistoryFlow": {
+        "type": "object",
+        "description": "One incident physical border in a single completed hour.",
+        "required": [
+          "a",
+          "b",
+          "mw",
+          "source",
+          "estimated"
+        ],
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "Canonical zone from which positive flow leaves."
+          },
+          "b": {
+            "type": "string",
+            "description": "Canonical zone into which positive flow enters."
+          },
+          "estimated": {
+            "type": "boolean",
+            "description": "Whether any contributing interval was marked estimated by the source."
+          },
+          "mw": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Signed hourly mean, positive a → b. Null is not a measured zero."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credit",
+                "description": "Credit of the source actually chosen for this hour, null without a reading."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "HistoryHour": {
+        "type": "object",
+        "description": "Reported power components aligned to one completed UTC hour.",
+        "required": [
+          "start",
+          "end",
+          "generation",
+          "load",
+          "storage",
+          "flows",
+          "comparable",
+          "missing"
+        ],
+        "properties": {
+          "comparable": {
+            "type": "boolean",
+            "description": "All known expected components cover this hour with no disclosed omissions.\nThis does not prove that the sources report all physical production or use."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive UTC end."
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryFlow"
+            },
+            "description": "Every catalog border incident on the zone, even when not reported."
+          },
+          "generation": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryReading"
+            },
+            "description": "Generation readings by known type, in MW."
+          },
+          "load": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistoryReading",
+                "description": "Total load in MW, excluding storage; null without a full-hour reading."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Named missing or incomplete generation, consumption, storage and borders."
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive UTC start."
+          },
+          "storage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryReading"
+            },
+            "description": "Empty when no storage series has been reported in this window; not a measured zero."
+          }
+        }
+      },
+      "HistoryReading": {
+        "type": "object",
+        "description": "One type of production or consumption in a single completed hour.",
+        "required": [
+          "type",
+          "mw",
+          "source",
+          "estimated",
+          "missing"
+        ],
+        "properties": {
+          "estimated": {
+            "type": "boolean",
+            "description": "Published estimated/provisional values, never an interpolation by this API."
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Disclosed scope omissions or why the value is absent."
+          },
+          "mw": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean power over the whole selected hour, or null if not covered."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Credit",
+                "description": "Credit of the source actually chosen for this hour, null without a reading."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "type": "string",
+            "description": "Fuel or consumption type, such as solar, load or energy_storage."
           }
         }
       },
@@ -2673,6 +2922,43 @@
             "type": "number",
             "format": "double",
             "description": "Degrees east of Greenwich, WGS 84. Where the label stands on the map,\nnot a measured point."
+          }
+        }
+      },
+      "ZoneHistory": {
+        "type": "object",
+        "description": "Stored per-hour readings for a selected bidding zone.",
+        "required": [
+          "mode",
+          "zone",
+          "at",
+          "hours"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the last completed UTC hour (the selected instant, exclusive)."
+          },
+          "hours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryHour"
+            },
+            "description": "Exactly 24 consecutive completed UTC hours, oldest first. Stored data may\nhave been revised since the selected time; no later delivery interval is used.",
+            "maxItems": 24,
+            "minItems": 24
+          },
+          "mode": {
+            "type": "string",
+            "description": "Names the kind of answer. Always the same.",
+            "enum": [
+              "private-live-zone-history"
+            ]
+          },
+          "zone": {
+            "type": "string",
+            "description": "Canonical catalog ID of the selected zone."
           }
         }
       }

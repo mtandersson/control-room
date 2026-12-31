@@ -1,5 +1,5 @@
 //! The deterministic OpenAPI contract generated from the HTTP handlers.
-use super::{changes, europe, explorer, mix, power, sweden, trend, usual};
+use super::{changes, europe, explorer, history, mix, power, sweden, trend, usual};
 
 // Schema generation is a developer/test facility, not a network route. It needs
 // neither a running server nor a database, credentials, or provider requests.
@@ -26,6 +26,7 @@ mode_schema!(private_live_frequency, "private-live-frequency");
 mode_schema!(private_live_mix, "private-live-mix");
 mode_schema!(private_live_trend, "private-live-trend");
 mode_schema!(private_live_usual, "private-live-usual");
+mode_schema!(private_live_zone_history, "private-live-zone-history");
 
 pub(super) fn cursor_key() -> RefOr<Schema> {
     OneOfBuilder::new()
@@ -48,6 +49,7 @@ fn specification() -> OpenApi {
         mix::openapi(),
         trend::openapi(),
         explorer::openapi(),
+        history::openapi(),
     ] {
         // Merge silently keeps the first schema name; reject accidental aliases.
         if let (Some(existing), Some(incoming)) = (&spec.components, &module.components) {

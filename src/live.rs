@@ -13,6 +13,7 @@ mod europe;
 mod explorer;
 mod gb;
 mod grid;
+mod history;
 mod mix;
 mod national;
 mod net;
@@ -131,7 +132,8 @@ pub async fn router(
         tokio::spawn(collector.clone().collect());
     }
     Ok(europe::router(collector.clone())
-        .merge(explorer::router(store))
+        .merge(explorer::router(store.clone()))
+        .merge(history::router(store))
         .merge(sweden::router(collector.clone()))
         .merge(changes::router(collector, closing))
         .merge(power::router(power))
