@@ -199,11 +199,12 @@
       const detail = document.createElement('small');
       const mw = (n:number) => formatValue(Math.round(n));
       const amount = Math.sign(net.net) * Math.round(Math.abs(net.net));
-      detail.textContent = `${amount > 0 ? '+' : ''}${mw(amount)} MW`;
+      detail.textContent = `${net.lacks ? '≥ ' : ''}${amount > 0 ? '+' : ''}${mw(amount)} MW`;
       if (amount > 0) detail.className = 'positive';
-      if (amount < 0) detail.className = 'negative';
+      // What is missing could turn a shortage into a surplus.
+      if (amount < 0) detail.className = net.lacks ? '' : 'negative';
       element.append(detail);
-      element.title += ` · Net ${detail.textContent} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW`;
+      element.title += ` · Net ${detail.textContent} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW${net.lacks ? ` · Incomplete: ${net.lacks}` : ''}`;
       element.setAttribute('aria-label', bare ? element.title : 'Open ' + element.title);
     }
     if(!bare)element.addEventListener('click',event=>{event.stopPropagation();onSelect(id);});

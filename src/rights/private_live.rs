@@ -70,7 +70,7 @@ const BMRS_TERMS: &str = "https://www.elexon.co.uk/bsc/data/balancing-mechanism-
 const BMRS_CREDIT: &str =
     "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.";
 
-static GRANTS: [ReviewedGrant; 36] = [
+static GRANTS: [ReviewedGrant; 37] = [
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "esett",
@@ -269,6 +269,14 @@ static GRANTS: [ReviewedGrant; 36] = [
         "Energinet via Rebase Grid API, ElectricityProdex5MinRealtime, CC BY 4.0. Preliminary production by plant class.",
         "https://creativecommons.org/licenses/by/4.0/",
         "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
+    ),
+    scoped(
+        PRIVATE_LIVE_POWER_SCOPE,
+        "entsoe",
+        "generation",
+        "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+        ENTSOE_TERMS,
+        "https://transparency.entsoe.eu/",
     ),
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,

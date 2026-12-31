@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatInstant, formatTime, formatValue } from './model';
-  import { latestMix } from './live-power';
+  import { latestMix, listed } from './live-power';
   import type { MixRow, Production, Usual } from './live-power';
   let { production, usual, error }: { production: Production|null; usual: Usual|null; error: string } = $props();
   let mix = $derived(production ? latestMix(production, usual) : null);
@@ -13,12 +13,13 @@
   const whole = (mw: number) => formatValue(Math.round(mw));
   const explain = (u: MixRow['usual']) => u ? `Normal for the hour: ${whole(u.normal)} MW, usually ${whole(u.low)} to ${whole(u.high)}` : undefined;
 </script>
-<div class="head"><h3>Production now</h3>{#if mix?.rows.length}<span>{whole(mix.total)} MW</span>{/if}</div>
+<div class="head"><h3>Production now</h3>{#if mix?.rows.length}<span>{whole(mix.total)} MW{mix.rows.some(r => r.missing.length) ? ', incomplete' : ''}</span>{/if}</div>
 {#if mix && (mix.rows.length || mix.silent.length)}
   <ul>{#each mix.rows as row (row.type)}
     <li title={explain(row.usual)}><span class="name">{row.name}{#if row.apart}<small>at {formatTime(row.at)}</small>{/if}</span>
-      <span class="track"><i class={row.level} style:width={place(row.mw)}></i>{#if row.usual}<b style:left={place(row.usual.normal)}></b>{/if}</span>
-      <strong class={row.level}>{#if row.level}<span aria-hidden="true">{row.level === 'above' ? '▲' : '▼'}</span><span class="sr-only">{row.level} normal, </span>{/if} {whole(row.mw)}</strong>{#if row.usual}<span class="sr-only">{explain(row.usual)}</span>{/if}</li>
+      <span class="track"><i class={[row.level, row.missing.length && 'partial']} style:width={place(row.mw)}></i>{#if row.usual}<b style:left={place(row.usual.normal)}></b>{/if}</span>
+      <strong class={row.level}>{#if row.level}<span aria-hidden="true">{row.level === 'above' ? '▲' : '▼'}</span><span class="sr-only">{row.level} normal, </span>{/if} {whole(row.mw)}</strong>{#if row.usual}<span class="sr-only">{explain(row.usual)}</span>{/if}
+      {#if row.missing.length}<small class="silent">Incomplete, without {listed(row.missing)}</small>{/if}</li>
   {/each}
   {#each mix.silent as row (row.type)}
     <li title={explain(row.usual)}><span class="name">{row.name}</span>
@@ -47,6 +48,8 @@
   .track { position:relative; height:8px; border-radius:4px; background:var(--track); }
   i { display:block; height:8px; border-radius:4px; background:var(--accent); }
   i.above { background:var(--above); }
+  /* Striped: there is more than the bar shows. */
+  i.partial { background:repeating-linear-gradient(135deg, var(--accent) 0 4px, transparent 4px 7px); }
   i.below { background:var(--below); }
   /* The normal level, set off from the bar on both sides. */
   .track b { position:absolute; top:-3px; width:2px; height:14px; margin-left:-1px; background:var(--normal); box-shadow:0 0 0 1px var(--card); }

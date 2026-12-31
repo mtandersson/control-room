@@ -1,6 +1,6 @@
 //! ENTSO-E Transparency Platform REST reads for the private Europe view:
-//! day-ahead prices (A44), physical flows (A11), day-ahead NTC (A61) and the
-//! capacity offered to the day-ahead auction (A31).
+//! day-ahead prices (A44), physical flows (A11), day-ahead NTC (A61), the
+//! capacity offered to the day-ahead auction (A31) and production (A75).
 //! The security token travels in a header, never in the URL.
 use super::net::{Fetch, url};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -29,6 +29,11 @@ pub(super) enum Request<'a> {
         from: &'a str,
         to: &'a str,
     },
+    /// Measured production of one type, such as B19 for wind on land.
+    Generation {
+        zone: &'a str,
+        kind: &'a str,
+    },
     /// Capacity offered to the implicit day-ahead auction in one direction.
     Offered {
         from: &'a str,
@@ -40,6 +45,7 @@ impl Request<'_> {
     fn areas(self) -> (&'static str, String, String) {
         match self {
             Request::Price { zone, .. } => ("A44", zone.into(), zone.into()),
+            Request::Generation { zone, .. } => ("A75", zone.into(), zone.into()),
             Request::Flow { from, to } => ("A11", from.into(), to.into()),
             Request::Ntc { from, to } => ("A61", from.into(), to.into()),
             Request::Offered { from, to } => ("A31", from.into(), to.into()),
@@ -67,13 +73,17 @@ pub(super) async fn read(
     let (start, end) = (stamp(start), stamp(end));
     let mut query = vec![
         ("documentType", document),
-        ("out_Domain", from.as_str()),
         ("in_Domain", to.as_str()),
         ("periodStart", start.as_str()),
         ("periodEnd", end.as_str()),
     ];
+    if let Request::Generation { kind, .. } = request {
+        query.extend([("processType", "A16"), ("psrType", kind)]);
+    } else {
+        query.push(("out_Domain", from.as_str()));
+    }
     // Day-ahead only: A44 also answers with intraday auctions.
-    if !matches!(request, Request::Flow { .. }) {
+    if !matches!(request, Request::Flow { .. } | Request::Generation { .. }) {
         query.push(("contract_MarketAgreement.Type", "A01"));
     }
     if matches!(request, Request::Offered { .. }) {
@@ -103,6 +113,7 @@ fn parse(body: &[u8], request: Request<'_>) -> Option<Points> {
     let root = document.root_element();
     match root.tag_name().name() {
         "Publication_MarketDocument" => {}
+        "GL_MarketDocument" if matches!(request, Request::Generation { .. }) => {}
         // Reason 999 is "no matching data"; any other reason is a refusal.
         "Acknowledgement_MarketDocument" => {
             let code = text(child(root, "Reason")?, "code")?;
@@ -117,7 +128,17 @@ fn parse(body: &[u8], request: Request<'_>) -> Option<Points> {
         .children()
         .filter(|c| c.tag_name().name() == "TimeSeries")
     {
-        if text(series, "out_Domain.mRID")? != from || text(series, "in_Domain.mRID")? != to {
+        if let Request::Generation { zone, kind } = request {
+            // What plants use themselves is a series of its own.
+            if child(series, "outBiddingZone_Domain.mRID").is_some() {
+                continue;
+            }
+            let answered = text(child(series, "MktPSRType")?, "psrType")?;
+            if text(series, "inBiddingZone_Domain.mRID")? != zone || answered != kind {
+                return None;
+            }
+        } else if text(series, "out_Domain.mRID")? != from || text(series, "in_Domain.mRID")? != to
+        {
             return None;
         }
         if let Request::Price { currency, .. } = request {

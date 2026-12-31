@@ -49,7 +49,7 @@ const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_st
   settlement: sweden.settlement.map(z => ({ ...z, status: 'pending', days: [] })) };
 const partialMap = zone => { const all = europe(zone); return { ...all, next_change_ms: 1000, progress: { keyed: true, read: 4, failed: 0, total: 9 },
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
-const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
+const production = zone => ({ next_change_ms: 900_000, zone, generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(100) }], generation: [{ type: 'solar', points: measured(90) }] } : { consumption: [], partial: [{ type: 'wind_offshore', missing: ['TenneT'], points: [{ start: iso(quarter), value: 512 }] }], generation: [{ type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
   { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
   { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
@@ -183,6 +183,7 @@ try {
   // What is below normal is said in words too, and what is missing is not zero.
   await until(`/Nuclear.*below normal, 6,400/s.test(document.querySelector('.zone-panel').textContent)`);
   assert.match(await text('.zone-panel'), /Wind\s*—\s*Not reported since/);
+  assert.match(await text('.zone-panel'), /Offshore wind\s*512\s*Incomplete, without TenneT/);
   await escape(); await until(`document.querySelector('.zone-panel')===null`);
   assert.equal(await query('zone'), null);
   await evaluate('history.back()');
