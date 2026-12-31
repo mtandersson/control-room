@@ -4,7 +4,7 @@
   import { LineChart } from 'echarts/charts';
   import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
   import { SVGRenderer } from 'echarts/renderers';
-  import type { Observation, StoredSeries } from './api';
+  import type { Observation, StoredSeries } from '../api/generated/types.gen.ts';
   import { place, stamp } from './explorer';
   import type { Theme } from './theme';
   echarts.use([LineChart,GridComponent,LegendComponent,TooltipComponent,SVGRenderer]);

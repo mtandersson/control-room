@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import DataSelect from './DataSelect.svelte';
   import DataChart from './DataChart.svelte';
-  import { csv, detail, measureLabel, place, read, stamp, status, unique } from './explorer';
-  import type { Cursor, Observation, StoredPage, StoredSeries, StoredSummary } from './api';
+  import { csv, detail, measureLabel, place, readCatalog, readChart, readPage, stamp, status, unique } from './explorer';
+  import type { Cursor, Observation, StoredSeries, StoredSummary } from '../api/generated/types.gen.ts';
   import type { Theme } from './theme';
   let {theme}:{theme:Theme}=$props();
   const columns = [['start','Interval · UTC'],['area','Area'],['source','Source'],['variant','Variant'],
@@ -14,7 +14,8 @@
   let measure=$state('physical_flow'), unit=$state('MW'), day=$state(today());
   let areas=$state<string[]>([]), sources=$state<string[]>([]), variants=$state<string[]>([]);
   let low=$state<number>(), high=$state<number>(), start=$state(''), end=$state(''), search=$state(''), quality=$state('');
-  let sort=$state<string>('start'), desc=$state(true);
+  type SortKey = (typeof columns)[number][0];
+  let sort=$state<SortKey>('start'), desc=$state(true);
   let measures=$derived(unique(catalog.map(s=>s.measure)));
   let byId=$derived(new Map(catalog.map(s=>[s.id,s])));
   let units=$derived(unique(catalog.filter(s=>s.measure===measure).map(s=>s.unit)));
@@ -23,7 +24,7 @@
   let from=$derived(Date.parse(day+'T'+(start||'00:00')+'Z')/1000);
   let to=$derived(end ? Date.parse(day+'T'+end+'Z')/1000 : Date.parse(day)/1000+86400);
   let refresh=$state(0);
-  let range=$derived(chosen.length && from>=0 && to>from ? {refresh,ids:chosen.map(s=>s.id),from,to} : null);
+  let range=$derived(chosen.length && from>=0 && to>from ? {ids:chosen.map(s=>s.id),from,to} : null);
   let request=$derived(range && { ...range, sort, desc, status:quality||null, min:low, max:high, search:search.trim() });
   let summary=$state.raw<StoredSummary>(), chartError=$state(false);
   let rows=$state.raw<Observation[]>([]), next=$state.raw<Cursor|null>(null);
@@ -46,22 +47,25 @@
   }
   onMount(()=>{
     const load=new AbortController();
-    read<StoredSeries[]>(load.signal).then(result=>{
+    readCatalog(load.signal).then(result=>{
       catalog=result;
       if(result.length) choose(measures.includes(measure)?measure:measures[0]);
     }).catch(()=>failed=true).finally(()=>loading=false);
     return ()=>load.abort();
   });
   $effect(()=>{
+    // Refresh reissues the same window; the counter is not part of the HTTP body.
+    refresh;
     const w=range;
     summary=undefined; chartError=false;
     if(!w) return;
     const c=new AbortController();
-    read<StoredSummary>(c.signal,w,'/chart').then(result=>{if(!c.signal.aborted)summary=result;})
+    readChart(c.signal,w).then(result=>{if(!c.signal.aborted)summary=result;})
       .catch(()=>{if(!c.signal.aborted)chartError=true;});
     return ()=>c.abort();
   });
   $effect(()=>{
+    refresh;
     const q=request;
     controller=new AbortController();
     const c=controller;
@@ -71,9 +75,10 @@
     return ()=>{clearTimeout(timer);c.abort();};
   });
   async function loadPage(after:Cursor|null,signal:AbortSignal){
+    if(!request)return;
     busy=true; error=false;
     try{
-      const data=await read<StoredPage>(signal,{...request,after});
+      const data=await readPage(signal,{...request,after});
       if(!signal.aborted){ rows=[...rows,...data.rows]; next=data.next; }
     }catch{if(!signal.aborted) error=true;}
     finally{if(!signal.aborted) busy=false;}
@@ -82,17 +87,18 @@
     if(scroller && !busy && next && !error && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<350)
       void loadPage(next,controller.signal);
   }
-  function order(key:string){
+  function order(key:SortKey){
     desc=key===sort?!desc:false; sort=key;
   }
   function inspect(row:Observation){
     selected=row; dialog.showModal();
   }
   async function download(){
+    if(!request)return;
     const signal=controller.signal;
     exporting=true; exportError=false;
     try{
-      const page=await read<StoredPage>(signal,{...request,export:true});
+      const page=await readPage(signal,{...request,export:true});
       if(signal.aborted)return;
       if(page.next){exportError=true;return;}
       const result=page.rows;

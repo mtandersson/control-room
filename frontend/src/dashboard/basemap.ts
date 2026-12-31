@@ -1,3 +1,4 @@
+export { contextCapability } from './basemap-capability.ts';
 import * as maplibregl from 'maplibre-gl';
 import type { LayerSpecification, Map as GLMap } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
@@ -57,19 +58,6 @@ export function colourBasemap(map:GLMap,dark:boolean){
 }
 const layerIds=[...localLayers,...onlineLayers].map(layer=>layer.id);
 export type ContextStatus='zones'|'context'|'online'|'loading'|'unavailable';
-export type ContextCapability={local:boolean;online:boolean};
-
-export async function contextCapability(signal:AbortSignal):Promise<ContextCapability|null>{
-  try{
-    const response=await fetch('/api/v1/basemap',{signal,cache:'no-store'});
-    if(!response.ok)return null;
-    const value:unknown=await response.json();
-    if(!value||typeof value!=='object')return null;
-    const cap=value as Record<string,unknown>;
-    return {local:cap.available===true,online:cap.online_available===true};
-  }catch{return null;}
-}
-
 // A custom protocol restricts every viewport tile to our validated snapshot
 // and prevents a stale worker from fetching after the user turns online off.
 // No remote style JSON, redirect, application proxy or offline download.
