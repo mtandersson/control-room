@@ -19,6 +19,7 @@ const APPLICATION_ID: i64 = 0x4374_6c52;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_schema_migrations.sql"),
+    include_str!("migrations/0003_observation_extrema.sql"),
 ];
 /// The first version that keeps a list of them.
 const LISTED_FROM: i64 = 2;
@@ -1164,12 +1165,19 @@ mod tests {
             .await
             .unwrap();
         let own = Some(env!("CARGO_PKG_VERSION").to_owned());
-        assert_eq!(rows, [(1, false, None), (2, true, own.clone())]);
+        assert_eq!(
+            rows,
+            [
+                (1, false, None),
+                (2, true, own.clone()),
+                (3, true, own.clone())
+            ]
+        );
         store.writer.close().await;
         store.readers.close().await;
 
         let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-        let with = |last| [MIGRATIONS[0], MIGRATIONS[1], last];
+        let with = |last| [MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], last];
         let broken = with("ALTER TABLE series ADD COLUMN x TEXT; nonsense;");
         assert!(prepare(&mut connection, &path, &broken).await.is_err());
         let good = with("ALTER TABLE series ADD COLUMN x TEXT;");
@@ -1187,12 +1195,19 @@ mod tests {
             .fetch_all(&mut connection)
             .await
             .unwrap();
-        assert_eq!(rows[1..], [(2, true, own.clone()), (3, true, own)]);
+        assert_eq!(
+            rows[1..],
+            [
+                (2, true, own.clone()),
+                (3, true, own.clone()),
+                (4, true, own)
+            ]
+        );
         connection.close().await.unwrap();
 
         // The file is now too new for this version.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(3))));
-        let copy = dir.path().join("db.sqlite.v2.bak");
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(4))));
+        let copy = dir.path().join("db.sqlite.v3.bak");
         assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
@@ -1214,7 +1229,7 @@ mod tests {
         .fetch_all(&store.readers)
         .await
         .unwrap();
-        assert_eq!(rows, [(1, true), (2, true)]);
+        assert_eq!(rows, [(1, true), (2, true), (3, true)]);
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&store.readers)
             .await

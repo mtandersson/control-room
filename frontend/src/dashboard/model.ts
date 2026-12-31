@@ -1,4 +1,4 @@
-import type { CapacityKind, ZoneAnchor } from '../api/generated/types.gen';
+import type { CapacityKind, ObservedPeak, ZoneAnchor } from '../api/generated/types.gen';
 import { shortZone } from './price-scale.ts';
 
 // Keep Swedish bidding zones together in selectors without reordering the map's
@@ -15,6 +15,7 @@ export type Capacity = { mw: number; kind: CapacityKind; share?: number };
 export type Border = { id: string; a: string; b: string; flow: Reading; capacity?: Capacity;
   /** Keep original MW for direction-sensitive details; flow.value is rounded for map labels. */
   rawFlowMw?: number;
+  observedPeak?: ObservedPeak;
 };
 export type MapSnapshot = {zones:Zone[];borders:Border[]};
 export const QUARTER = 15 * 60 * 1000;

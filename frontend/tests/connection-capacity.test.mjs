@@ -48,3 +48,32 @@ test('sub-MW measurement keeps actual direction, percentage and distinction from
   assert.equal(connectionMagnitude(-0.0004), '<0.001');
   assert.equal(connectionMagnitude(120.3), '120');
 });
+
+import { commonMwScale, connectionBar } from '../src/dashboard/connection-capacity.ts';
+
+test('common MW scale includes flows lacking a comparable capacity', () => {
+  const scale = commonMwScale([4100, -3500, 3200, null, 0]);
+  assert.equal(scale, 5000);
+  const imp = connectionBar('mw', 'FR', 'ES', 'FR', 3500, undefined, scale, null);
+  const exp = connectionBar('mw', 'FR', 'FR', 'CH', 3200, undefined, scale, null);
+  assert.equal(imp.direction, 'import');
+  assert.equal(imp.width, 35);
+  assert.equal(exp.direction, 'export');
+  assert.equal(exp.width, 32);
+  assert.equal(commonMwScale([0, null]), 1);
+  assert.equal(commonMwScale([0.4]), 0.5);
+  assert.equal(commonMwScale([0.0001]), 0.001);
+});
+
+test('observed reference retains direction, unknowns, and no overload warning', () => {
+  const peak = connectionBar('observed', 'FR', 'GB', 'FR', -4200, 99, 5000, 4000);
+  assert.equal(peak.direction,'export');
+  assert.equal(peak.width,50);
+  assert.equal(peak.share,105);
+  assert.equal(peak.level,'normal');
+  assert.equal(connectionBar('observed', 'FR', 'FR', 'GB', 4100, 98, 5000, 4000).share,103);
+  const unknown = connectionBar('observed', 'FR', 'FR', 'CH', 3200, 80, 5000, null);
+  assert.equal(unknown.share,undefined);
+  assert.equal(unknown.width,0);
+  assert.equal(unknown.level,'normal');
+});

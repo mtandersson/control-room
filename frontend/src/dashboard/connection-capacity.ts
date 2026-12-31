@@ -28,3 +28,32 @@ export function connectionMagnitude(flow: number|null): string {
   const mw = Math.abs(flow);
   return mw > 0 && mw < 0.001 ? '<0.001' : formatValue(mw < 1 ? mw : Math.round(mw));
 }
+
+export type ConnectionScale = 'mw' | 'observed' | 'capacity';
+
+/** All rows on the displayed panel share one absolute MW denominator,
+ * rounded up to a legible 1/2/5 × power of ten. No rated capacity required. */
+export function commonMwScale(flows: (number|null)[]): number {
+  const max = flows.reduce<number>((peak, mw) => mw !== null && Number.isFinite(mw) ? Math.max(peak, Math.abs(mw)) : peak, 0);
+  if (!max) return 1;
+  const power = 10 ** Math.floor(Math.log10(max));
+  const step = [1, 2, 5, 10].find(step => step * power >= max) ?? 10;
+  return Math.max(0.001, step * power);
+}
+
+export function connectionBar(mode: ConnectionScale, zone: string, a: string, b: string,
+  flow: number|null, capacityShare: number|undefined, maxMw: number, peak: number|null|undefined) {
+  const direction = connectionCapacity(zone, a, b, flow, capacityShare);
+  if (mode === 'capacity') return direction;
+  const magnitude = flow !== null && Number.isFinite(flow) ? Math.abs(flow) : null;
+  const denominator = mode === 'mw' ? maxMw : peak;
+  const ratio = magnitude !== null && denominator != null && Number.isFinite(denominator) && denominator > 0
+    ? magnitude * 100 / denominator : undefined;
+  return {
+    ...direction,
+    width: direction.direction === 'import' || direction.direction === 'export' ? Math.min(100, ratio ?? 0) / 2 : 0,
+    share: mode === 'observed' ? ratio === undefined ? undefined : Math.round(ratio) : direction.share,
+    // Observed peaks are neither rated limits nor loading alarms.
+    level: mode === 'observed' ? 'normal' as const : direction.level,
+  };
+}

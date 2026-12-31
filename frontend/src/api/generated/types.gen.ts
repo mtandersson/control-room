@@ -136,6 +136,7 @@ export type EuropeBorder = {
      * stored values around it.
      */
     flow_status: Status;
+    observed_peak?: ObservedPeak | null;
     /**
      * Price where the power goes minus price where it comes from, in EUR/MWh,
      * at the time of the flow. Negative when it goes towards the lower price.
@@ -749,6 +750,15 @@ export type Observation = [
 ];
 
 /**
+ * Corroborated historical power magnitudes for the two directions of one border.
+ * These are measured references, not technical ratings.
+ */
+export type ObservedPeak = {
+    a_to_b: PeakReference | null;
+    b_to_a: PeakReference | null;
+};
+
+/**
  * From when a series is from a second source or lacks someone.
  */
 export type PartialFrom = {
@@ -761,6 +771,28 @@ export type PartialFrom = {
      * is known to be missing.
      */
     missing: Array<string>;
+};
+
+/**
+ * The winning measured observation and the separate interval that corroborates it.
+ */
+export type PeakReference = {
+    /**
+     * Beginning of the observed peak interval.
+     */
+    at: string;
+    /**
+     * Beginning of its distinct corroborating interval.
+     */
+    corroborated_at: string;
+    /**
+     * Magnitude in MW.
+     */
+    mw: number;
+    /**
+     * Attribution and terms of the one publisher supporting both intervals.
+     */
+    source: Credit;
 };
 
 /**

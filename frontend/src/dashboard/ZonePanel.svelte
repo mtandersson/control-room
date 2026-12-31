@@ -8,13 +8,32 @@
   import ZoneBalance from './ZoneBalance.svelte';
   import HistoricalZoneDetails from './HistoricalZoneDetails.svelte';
   import { gridArea, shortZone } from './price-scale';
-  import { connectionCapacity, connectionMagnitude } from './connection-capacity';
+  import { commonMwScale, connectionBar, connectionMagnitude, type ConnectionScale } from './connection-capacity';
   import type { PriceScale } from './price-scale';
   import type { Theme } from './theme';
-  import { formatValue } from './model';
+  import { formatValue, formatInstant } from './model';
   import { provider, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
   let { data, scale, theme, onClose, onArea }: { data: LiveData; scale: PriceScale; theme: Theme; onClose: () => void; onArea: () => void } = $props();
+  let connectionScale = $state<ConnectionScale>('mw');
+  let maxMw = $derived(commonMwScale(data.zoneFlows.map(b => b.rawFlowMw ?? b.flow.value)));
+  const observedFor = (b: (typeof data.zoneFlows)[number]) => {
+    const flow = b.rawFlowMw ?? b.flow.value;
+    return flow === null || flow === 0 ? null : flow > 0 ? b.observedPeak?.a_to_b : b.observedPeak?.b_to_a;
+  };
+  let peakSources = $derived.by(() => {
+    const sources = new Map<string, { attribution: string; terms: string; source: string; neighbors: string[] }>();
+    for (const b of data.zoneFlows) {
+      const ref = observedFor(b);
+      if (!ref) continue;
+      const credit = ref.source;
+      const id = credit.attribution + credit.terms + credit.source;
+      const group = sources.get(id) ?? { ...credit, neighbors: [] };
+      group.neighbors.push(shortZone(b.a === data.zoneId ? b.b : b.a));
+      sources.set(id, group);
+    }
+    return [...sources.values()];
+  });
   let historical = $derived(data.when !== null);
   let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
   let price = $derived(!historical || exactPast ? data.zonePrice : null);
@@ -24,20 +43,32 @@
   <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}</span></p>
   {#if historical && !exactPast}<p class="notice">{data.loading ? 'Reading the selected price time…' : data.pastError || 'Price unavailable for this time.'}</p>{/if}
   <DayPrices readings={historical && !exactPast ? [] : data.dayReadings} at={data.when ?? data.drawnAt} past={historical} loading={data.loading} colorFor={scale.color} ink={theme} {provider}/>
-  <h3>{historical ? 'Connections at map instant' : 'Connections now'} <span>MW · share of capacity</span></h3>
+  <h3>{historical ? 'Connections at map instant' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
+    <option value="mw">Power (MW)</option>
+    <option value="observed">% observed peak</option>
+    <option value="capacity">% reported capacity</option>
+  </select></label></h3>
   {#if historical && !exactPast}
     <p class="notice">{data.loading ? 'Reading selected connections…' : 'Map connections unavailable for this instant.'}</p>
   {:else}
   {#if data.zoneFlows.length}
-    <div class="connection-scale" title="Each side is 100% of the comparable maximum in that direction"><span class="capacity-legend" aria-hidden="true"><span>Import</span><span>0</span><span>Export</span></span><span class="sr-only">Capacity scale: imports left, zero in the middle, exports right; each side is 100% of the comparable maximum.</span></div>
+    <p class="scale-note">{connectionScale === 'mw' ? `Shared scale: ±${formatValue(maxMw)} MW. Right column: reported capacity share, if comparable.` : connectionScale === 'observed' ? 'Each side: 100% of a corroborated stored peak in that direction (not a capacity limit). No reference means unavailable.' : 'Each side: 100% of the comparable reported capacity in that direction.'}</p>
+    <div class="connection-scale"><span class="capacity-legend" aria-hidden="true"><span>Import</span><span>0</span><span>Export</span></span><span class="sr-only">Imports left, zero in the middle, exports right.</span></div>
   {/if}
   <ul class="connections">{#each data.zoneFlows as b (b.id)}
     {const flow = $derived(b.rawFlowMw ?? b.flow.value)}
-    {const bar = $derived(connectionCapacity(data.zoneId, b.a, b.b, flow, b.capacity?.share))}
+    {const ref = $derived(observedFor(b))}
+    {const peak = $derived(ref?.mw)}
+    {const bar = $derived(connectionBar(connectionScale, data.zoneId, b.a, b.b, flow, b.capacity?.share, maxMw, peak))}
     <li><span>{bar.fromTo} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong></span><strong class="mw">{connectionMagnitude(flow)}</strong>
       <CapacityShareBar direction={bar.direction} width={bar.width}/>
-      <span class={['share', bar.level]} title={b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
+      <span class={['share', bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
   {:else}<li>No measured connections{historical ? ' for this instant' : ''}.</li>{/each}</ul>
+  {#if connectionScale === 'observed' && peakSources.length}
+    <ul class="peak-sources" aria-label="Observed peak sources">{#each peakSources as credit}
+      <li><strong>{credit.neighbors.join(', ')}:</strong> <a href={credit.source} rel="noreferrer" target="_blank">{credit.attribution}</a> · <a href={credit.terms} rel="noreferrer" target="_blank">Terms</a></li>
+    {/each}</ul>
+  {/if}
   {/if}
   {#if data.when === null}
     <NetLine {data}/>
@@ -51,6 +82,9 @@
   .now { font-size: 34px; font-weight: 800; margin: 2px 0; }
   .now span { font-size: 14px; font-weight: 500; color: var(--muted); }
   h3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin: 12px 0 4px; }
+  .bar-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; justify-content: flex-end; }
+  .bar-choice select { max-width: 100%; font-size: 11px; }
+  .scale-note { margin: 4px 0 6px; font-size: 11px; color: var(--muted); }
   h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
   .connections { list-style: none; margin: 0; padding: 0; }
   .connections li, .connection-scale { margin: 0; display: grid; grid-template-columns: 84px 52px minmax(0,1fr) 58px; gap: 8px; align-items: center; font-variant-numeric: tabular-nums; }
@@ -61,5 +95,7 @@
   @media (max-width: 380px) { .connections li, .connection-scale { grid-template-columns: 68px 44px minmax(0,1fr) 58px; gap: 4px; } }
   .share.warn { color: var(--map-warn); font-weight: 700; }
   .share.full { color: var(--map-full); font-weight: 700; }
+  .peak-sources { margin: 8px 0; padding: 0; list-style: none; font-size: 10px; color: var(--muted); }
+  .peak-sources li { margin: 4px 0; overflow-wrap: anywhere; }
   .panel-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 </style>

@@ -98,3 +98,28 @@ up to 100 rows. The next cursor is valid only for the same query. Updates
 between reads can move rows, so refresh to see corrections. Export CSV
 reads a fresh snapshot of the filtered selection in one query and requires
 50,000 rows or fewer. Keep exports private.
+
+### Measured connection peak
+
+The map's selected-zone drawer has a shared absolute power scale in MW and an
+optional percentage of the observed directional peak. The latter is not a
+cable rating, available capacity, or overload indication. For each canonical
+border and permitted publisher independently, inspect the three highest
+magnitudes per direction from all retained non-estimated, completed physical
+flow intervals (strictly that source's distinct, non-overlapping intervals),
+ending at or before the snapshot time. Take the largest magnitude backed by
+another interval at least 80% as large; if the largest is isolated, the second
+may be backed by the third. Keep the highest such corroborated peak among
+publishers, or no reference when none qualifies. Each directional reference
+includes the winning publisher, terms, and timestamps of both intervals. This heuristic rejects a
+single isolated spike but cannot establish a true technical limit or eliminate
+correlated errors. Future observations are not used in earlier map snapshots.
+The version 3 covering index over nonzero reported readings makes the extreme
+value search ordered and avoids sorting each series or loading history into
+the map response. It adds database storage and write overhead; it is built
+once during the normal schema migration.
+A synthetic five-year, six-series, quarter-hour database (1.05 million rows)
+on a local development machine took roughly 0.8 seconds to build the index;
+the file grew from 31.9 MB to 57.9 MB. Twelve indexed lookups took about
+0.13 ms around the current time, or 3.6 ms near the first day of that sample.
+Actual cost depends on retained history and the distribution of readings.
