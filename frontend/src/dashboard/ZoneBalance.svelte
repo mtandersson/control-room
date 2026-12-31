@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatInstant, formatValue } from './model';
-  import { incomplete, zoneBalance } from './balance';
+  import { incomplete, sums, zoneBalance } from './balance';
   import type { FlowSeries } from './balance';
   import type { Production } from './live-power';
   let { zone, production, flows, error }: { zone: string; production: Production|null; flows: FlowSeries[]|null; error: string } = $props();
@@ -12,7 +12,10 @@
     { name: 'Into storage', group: 'out', part: balance.storage },
     { name: 'Export', group: 'out', part: balance.exports },
   ].filter(r => r.part || r.name !== 'Into storage') : []);
-  let largest = $derived(Math.max(1, ...rows.map(r => r.part?.mw ?? 0)));
+  let total = $derived(balance && sums(balance));
+  // One scale for all bars, so that the two sums can be compared.
+  let largest = $derived(Math.max(1, total?.in ?? 0, total?.out ?? 0, ...rows.map(r => r.part?.mw ?? 0)));
+  const share = (mw: number) => `${Math.max(0, mw) / largest * 100}%`;
   const time = (ms: number) => formatInstant(new Date(ms).toISOString());
   const signed = (mw: number) => `${mw >= .5 ? '+' : ''}${formatValue(Math.round(mw))}`;
   let stale = $derived(production?.generation_status === 'stale' || production?.consumption_status === 'stale');
@@ -20,12 +23,14 @@
 <section aria-label="Energy balance">
   <div class="head"><h3>Energy balance</h3>{#if balance?.at != null}<span>MW, hour from {time(balance.at)}</span>{:else if balance}<span>MW, hourly means</span>{/if}</div>
   {#if balance && rows.some(r => r.part)}
-    {#each [['in', 'In'], ['out', 'Out']] as [group, title] (group)}
-      <h4>{title}</h4>
-      <ul>{#each rows.filter(r => r.group === group) as row (row.name)}
-        <li><span>{row.name}</span><span class="track"><i style:width={`${Math.max(0, row.part?.mw ?? 0) / largest * 100}%`}></i></span><strong>{row.part ? formatValue(Math.round(row.part.mw)) : '—'}</strong>
-          {#if balance.at === null && row.part}<small>hour from {time(row.part.at)}</small>{/if}</li>
-      {/each}</ul>
+    {#each [['in', 'In'], ['out', 'Out']] as const as [group, title] (group)}
+      <div class="group">
+        <div class="row sum"><h4>{title}</h4>{#if total}<span class="track"><i style:width={share(total[group])}></i></span><strong>{formatValue(Math.round(total[group]))}</strong>{/if}</div>
+        <ul>{#each rows.filter(r => r.group === group) as row (row.name)}
+          <li class="row"><span>{row.name}</span><span class="track"><i style:width={share(row.part?.mw ?? 0)}></i></span><span class="mw">{row.part ? formatValue(Math.round(row.part.mw)) : '—'}</span>
+            {#if balance.at === null && row.part}<small>hour from {time(row.part.at)}</small>{/if}</li>
+        {/each}</ul>
+      </div>
     {/each}
     {#if balance.difference !== null}
       <p class="difference"><span>Not accounted for (in − out)</span><strong>{signed(balance.difference)}</strong></p>
@@ -42,14 +47,19 @@
 <style>
   .head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin:12px 0 4px; }
   h3 { font-size:13px; margin:0; }
-  h4 { font-size:11px; font-weight:600; color:var(--muted); margin:6px 0 0; }
   .head span, p { font-size:11px; color:var(--muted); margin:4px 0 0; }
+  .group { margin-top:10px; }
+  .row { display:grid; grid-template-columns:90px minmax(0,1fr) 56px; gap:0 8px; align-items:center; font-size:12px; padding:2px 0; }
+  .sum { padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid var(--line); }
+  h4, .sum strong { font-size:14px; line-height:1.3; font-weight:700; margin:0; }
   ul { list-style:none; margin:0; padding:0; }
-  li { display:grid; grid-template-columns:90px minmax(0,1fr) 56px; gap:0 8px; align-items:center; font-size:12px; padding:2px 0; }
+  li > span:first-child { padding-left:10px; color:var(--muted); }
   li small { grid-column:2 / -1; color:var(--muted); }
-  .track { height:8px; border-radius:4px; background:var(--track); overflow:hidden; }
-  i { display:block; height:8px; background:var(--accent); }
-  strong { text-align:right; font-variant-numeric:tabular-nums; }
-  .difference { display:flex; justify-content:space-between; font-size:12px; color:inherit; border-top:1px solid var(--line); margin-top:6px; padding-top:6px; }
+  .track { height:6px; border-radius:4px; background:var(--track); overflow:hidden; }
+  i { display:block; height:100%; background:var(--accent); opacity:.6; }
+  .sum .track { height:10px; }
+  .sum i { opacity:1; }
+  strong, .mw { text-align:right; font-variant-numeric:tabular-nums; }
+  .difference { display:flex; justify-content:space-between; font-size:12px; color:inherit; border-top:1px solid var(--line); margin-top:10px; padding-top:6px; }
   .warn { color:var(--map-warn); }
 </style>

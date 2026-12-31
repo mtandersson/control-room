@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hourly, incomplete, netImport, zoneBalance } from '../src/dashboard/balance.ts';
+import { hourly, incomplete, netImport, sums, zoneBalance } from '../src/dashboard/balance.ts';
 
 const T0 = Date.parse('2026-01-01T00:00:00Z'), HOUR = 3_600_000;
 const points = (hours, value, minutes = 60) => hours.flatMap(h => Array.from({ length: 60 / minutes }, (_, i) => {
@@ -24,6 +24,7 @@ test('the balance uses the newest hour that every steady series covers', () => {
   assert.equal(b.at, T0 + 2 * HOUR);
   assert.deepEqual([b.production.mw, b.imports.mw, b.load.mw, b.storage.mw, b.exports.mw], [100, 50, 90, 20, 30]);
   assert.equal(b.difference, 10);
+  assert.deepEqual(sums(b), { in: 150, out: 140 });
   assert.deepEqual(b.missing, ['Oil']);
   assert.equal(incomplete(b), false);
 });
@@ -37,6 +38,7 @@ test('parts without a common hour keep their own time and give no difference', (
   const b = zoneBalance('Z', production({ nuclear: points([0, 1], 100) }, { load: points([2, 3], 90) }), []);
   assert.equal(b.at, null);
   assert.equal(b.difference, null);
+  assert.equal(sums(b), null);
   assert.deepEqual([b.production.at, b.load.at], [T0 + HOUR, T0 + 3 * HOUR]);
   assert.equal(incomplete(b), false);
 });
