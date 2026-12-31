@@ -39,10 +39,10 @@ export type Cursor = {
 export type EuropeBorder = {
     a: string;
     b: string;
-    capacity_at_flow: null | Maximum;
-    capacity_kind: null | CapacityKind;
-    capacity_now: null | Maximum;
-    flow: null | FlowReading;
+    capacity_at_flow: Maximum | null;
+    capacity_kind: CapacityKind | null;
+    capacity_now: Maximum | null;
+    flow: FlowReading | null;
     flow_status: Status;
     /**
      * Receiving minus sending price in EUR/MWh at the flow timestamp.
@@ -92,7 +92,7 @@ export type EuropeZone = {
      * Which measure it is and how it was converted to EUR.
      */
     note?: string;
-    price: null | Interval;
+    price: Interval | null;
     /**
      * Set where the price is not the day-ahead price from ENTSO-E.
      */
@@ -145,7 +145,7 @@ export type FrequencyArea = {
      * Synchronous area code.
      */
     id: string;
-    latest: null | FrequencySample;
+    latest: FrequencySample | null;
     samples: Array<FrequencySample>;
     status: Status;
 };
@@ -168,7 +168,7 @@ export type Interval = {
 export type LiveLink = {
     a: string;
     b: string;
-    capacity_now: null | Maximum;
+    capacity_now: Maximum | null;
     name: string;
 };
 
@@ -194,13 +194,13 @@ export type LiveSeries = {
 export type LiveSnapshot = {
     capacity_status: Status;
     energinet_status: Status;
-    fingrid_status: null | Status;
+    fingrid_status: Status | null;
     flow_status: Status;
     generated_at: string;
     links: Array<LiveLink>;
     mode: 'private-live';
     monthly_status: Status;
-    monthly_use: null | MonthlyUse;
+    monthly_use: MonthlyUse | null;
     /**
      * When to ask again, in milliseconds from now.
      */
@@ -253,7 +253,7 @@ export type Mix = {
      * Whole months only, oldest first.
      */
     months: Array<MixMonth>;
-    source: null | MixSource;
+    source: MixSource | null;
     status: Status;
     zone: string;
 };
@@ -391,12 +391,12 @@ export type Settlement = {
 export type Status = 'ok' | 'stale' | 'pending' | 'unavailable' | 'none';
 
 export type StoredPage = {
-    next: null | Cursor;
+    next: Cursor | null;
     rows: Array<Observation>;
 };
 
 export type StoredRequest = StoredWindow & {
-    after?: null | Cursor;
+    after?: Cursor | null;
     desc: boolean;
     export?: boolean;
     max?: number | null;
@@ -477,7 +477,7 @@ export type TrendSeries = {
      * What to know of the figures.
      */
     note: string | null;
-    rate_source: null | Credit;
+    rate_source: Credit | null;
     sources: Array<Credit>;
     status: Status;
 };
@@ -507,7 +507,7 @@ export type Usual = {
      * Earlier years are being read, so there may soon be more.
      */
     reading: boolean;
-    source: null | Credit;
+    source: Credit | null;
     types: Array<UsualType>;
     zone: string;
 };

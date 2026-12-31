@@ -756,40 +756,40 @@
           "capacity_at_flow": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Maximum"
               },
               {
-                "$ref": "#/components/schemas/Maximum"
+                "type": "null"
               }
             ]
           },
           "capacity_kind": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/CapacityKind"
               },
               {
-                "$ref": "#/components/schemas/CapacityKind"
+                "type": "null"
               }
             ]
           },
           "capacity_now": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Maximum"
               },
               {
-                "$ref": "#/components/schemas/Maximum"
+                "type": "null"
               }
             ]
           },
           "flow": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/FlowReading"
               },
               {
-                "$ref": "#/components/schemas/FlowReading"
+                "type": "null"
               }
             ]
           },
@@ -931,11 +931,11 @@
           "price": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Interval",
                 "description": "The delivery interval that is running now."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1077,10 +1077,10 @@
           "latest": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/FrequencySample"
               },
               {
-                "$ref": "#/components/schemas/FrequencySample"
+                "type": "null"
               }
             ]
           },
@@ -1153,10 +1153,10 @@
           "capacity_now": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Maximum"
               },
               {
-                "$ref": "#/components/schemas/Maximum"
+                "type": "null"
               }
             ]
           },
@@ -1236,11 +1236,11 @@
           "fingrid_status": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Status",
                 "description": "Absent when no Fingrid key is configured."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1269,10 +1269,10 @@
           "monthly_use": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/MonthlyUse"
               },
               {
-                "$ref": "#/components/schemas/MonthlyUse"
+                "type": "null"
               }
             ]
           },
@@ -1411,10 +1411,10 @@
           "source": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/MixSource"
               },
               {
-                "$ref": "#/components/schemas/MixSource"
+                "type": "null"
               }
             ]
           },
@@ -1771,11 +1771,11 @@
           "next": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Cursor",
                 "description": "Where the next page begins."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1802,10 +1802,10 @@
               "after": {
                 "oneOf": [
                   {
-                    "type": "null"
+                    "$ref": "#/components/schemas/Cursor"
                   },
                   {
-                    "$ref": "#/components/schemas/Cursor"
+                    "type": "null"
                   }
                 ]
               },
@@ -2045,11 +2045,11 @@
           "rate_source": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Credit",
                 "description": "Set where the prices are converted to EUR."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -2117,10 +2117,10 @@
           "source": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Credit"
               },
               {
-                "$ref": "#/components/schemas/Credit"
+                "type": "null"
               }
             ]
           },
