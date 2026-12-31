@@ -1173,6 +1173,17 @@
             "$ref": "#/components/schemas/Status",
             "description": "How the reads of the flow are doing. It can be `ok` while `flow` is\nnull. For a time more than five days back it tells whether there are\nstored values around it."
           },
+          "observed_peak": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ObservedPeak",
+                "description": "Optional historic measured reference for selected-zone borders, from\nreported completed intervals at or before the snapshot (all retained\nhistory). A peak is supported by a separate interval from the same\npublisher within 20% of its magnitude among the top three; not a rating."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "price_spread": {
             "type": [
               "number",
@@ -2164,6 +2175,38 @@
         "maxItems": 6,
         "minItems": 6
       },
+      "ObservedPeak": {
+        "type": "object",
+        "description": "Corroborated historical power magnitudes for the two directions of one border.\nThese are measured references, not technical ratings.",
+        "required": [
+          "a_to_b",
+          "b_to_a"
+        ],
+        "properties": {
+          "a_to_b": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PeakReference",
+                "description": "Largest corroborated positive a → b observation, in MW."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "b_to_a": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PeakReference",
+                "description": "Largest corroborated negative b → a observation's magnitude, in MW."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "PartialFrom": {
         "type": "object",
         "description": "From when a series is from a second source or lacks someone.",
@@ -2183,6 +2226,37 @@
               "type": "string"
             },
             "description": "Whose production or consumption the values leave out. Empty when nobody\nis known to be missing."
+          }
+        }
+      },
+      "PeakReference": {
+        "type": "object",
+        "description": "The winning measured observation and the separate interval that corroborates it.",
+        "required": [
+          "mw",
+          "source",
+          "at",
+          "corroborated_at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Beginning of the observed peak interval."
+          },
+          "corroborated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Beginning of its distinct corroborating interval."
+          },
+          "mw": {
+            "type": "number",
+            "format": "double",
+            "description": "Magnitude in MW."
+          },
+          "source": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Attribution and terms of the one publisher supporting both intervals."
           }
         }
       },

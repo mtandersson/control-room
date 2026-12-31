@@ -4,6 +4,7 @@ use super::catalog::Kind;
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, on_map, reviewed};
 use super::net::{Local, uncached};
+use super::observed::{self, ObservedPeak};
 use super::power::generation_hours;
 use super::series::{Group, KEPT_DAYS, Spec};
 use crate::error::{ApiError, Query};
@@ -39,6 +40,32 @@ async fn snapshot(
     }
     let empty = frame.borders.iter().all(|b| b.flow.is_none());
     frame.next_change_ms = next_change(collector, &cache, now, &frame.progress, empty);
+    drop(cache);
+    // Only selected-zone connections need this extra stored-history reference.
+    // These are indexed local reads, never provider calls, and do not hold the
+    // collector's cache lock. Failure leaves the optional comparison absent.
+    if let Some(zone) = zone {
+        for border in frame
+            .borders
+            .iter_mut()
+            .filter(|b| b.a == zone || b.b == zone)
+        {
+            if let Ok((peak, credits)) =
+                observed::of(&collector.store, border.a, border.b, at.unwrap_or(now)).await
+            {
+                border.observed_peak = Some(peak);
+                for credit in credits {
+                    if !frame
+                        .sources
+                        .iter()
+                        .any(|c| c.attribution == credit.attribution)
+                    {
+                        frame.sources.push(credit);
+                    }
+                }
+            }
+        }
+    }
     Ok(frame)
 }
 
@@ -196,6 +223,7 @@ fn view(
             capacity_kind: capacity.as_ref().map(|c| c.kind),
             capacity_now: capacity.as_ref().and_then(|c| c.latest(now, past)),
             capacity_at_flow: capacity.as_ref().zip(flow).map(|(c, f)| c.at(f.at)),
+            observed_peak: None,
         });
         used.extend(capacity.into_iter().flat_map(|c| c.used));
     }
@@ -326,6 +354,12 @@ struct BorderView {
     /// flow or a measure of capacity.
     #[cfg_attr(test, schema(required = true))]
     capacity_at_flow: Option<Maximum>,
+    /// Optional historic measured reference for selected-zone borders, from
+    /// reported completed intervals at or before the snapshot (all retained
+    /// history). A peak is supported by a separate interval from the same
+    /// publisher within 20% of its magnitude among the top three; not a rating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed_peak: Option<ObservedPeak>,
 }
 /// Everything on the map at one time, and more about one zone if asked for.
 #[derive(Serialize)]
@@ -514,6 +548,15 @@ mod tests {
         assert_eq!(border["capacity_now"]["b_to_a"], 20.0);
         assert!(border["capacity_now"]["at"].is_string());
         assert_eq!(border["flow"]["mw"], 30.0);
+        assert!(border["observed_peak"].is_object());
+        assert!(
+            body["borders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["a"] != "FR" && b["b"] != "FR")
+                .all(|b| b.get("observed_peak").is_none())
+        );
         assert!(!body["series"].as_array().unwrap().is_empty());
     }
 

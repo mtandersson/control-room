@@ -854,6 +854,17 @@ try {
   };
   await theme('dark'); await screen(1440,900); await open('/?zone=SE4');
   await until("document.querySelectorAll('.zone-panel .capacity-track').length===8");
+  const setScale = value => evaluate(`(()=>{const s=document.querySelector('.zone-panel .bar-choice select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const defaultBars = await connectionRows();
+  assert.equal(defaultBars['from PL'].side,'left','default MW bar does not need rated capacity');
+  assert.equal(defaultBars['to NO2'].side,'right','default MW bar includes noncomparable trading capacity');
+  await setScale('observed');
+  await until("document.querySelector('.scale-note').textContent.includes('not a capacity limit')");
+  const noReference = await connectionRows();
+  assert.match(noReference['with DK2'].share,/No net flow; no direction to compare/);
+  assert.doesNotMatch(noReference['with DK2'].share,/No corroborated/);
+  await setScale('capacity');
+  await until("document.querySelector('.scale-note').textContent.includes('reported capacity in that direction')");
   const darkBars = await expectBars();
   await screen(320,800,true); await theme('light');
   await until("document.querySelector('main.live')?.dataset.theme==='light' && document.querySelector('.zone-panel')?.clientWidth<=320");
@@ -863,6 +874,46 @@ try {
   assert.ok(await evaluate(`(()=>{const e=document.querySelector('.zone-panel'), t=e.querySelector('.capacity-track').getBoundingClientRect(),
     [i,z,o]=[...e.querySelectorAll('.capacity-legend span')].map(s=>s.getBoundingClientRect());
     return e.scrollWidth<=e.clientWidth+1 && i.right<=z.left && z.right<=o.left && Math.abs((z.left+z.right)/2-(t.left+t.right)/2)<1;})()`), 'narrow panel has no horizontal overflow and a legible aligned zero');
+
+  const ref = (mw, source = 'entsoe') => mw == null ? null : ({ mw, source: credit(source, 'Invented observed peak ' + source), at: iso(quarter-HOUR), corroborated_at: iso(quarter-2*HOUR) });
+  // A France-like example: some links have comparable ratings, others have
+  // trading limits or no capacity. All six MUST be visible in MW mode.
+  answers = { ...normal, '/api/v1/live/europe': query => {
+    const data = europe(query.get('zone'));
+    return { body: { ...data, borders: [
+      {...flow('GB','FR',-4100,4200), observed_peak:{a_to_b:ref(2333),b_to_a:ref(4000, 'svk')}},
+      {...flow('ES','FR',3500,0), observed_peak:{a_to_b:ref(4500),b_to_a:ref(600, 'svk')}},
+      {...flow('CH','FR',-3200,0), observed_peak:{a_to_b:ref(800),b_to_a:ref(null, 'svk')}},
+      {...flow('DE_LU','FR',-3100,3400), observed_peak:{a_to_b:ref(900),b_to_a:ref(4000, 'svk')}},
+      {...flow('FR','IT_NORD',2700,5000,'ntc'), observed_peak:{a_to_b:ref(3000),b_to_a:ref(null, 'svk')}},
+      {...flow('BE','FR',-2400,4600), observed_peak:{a_to_b:ref(null),b_to_a:ref(4800, 'svk')}}] } };
+  } };
+  await screen(1440,900);
+  await open('/?zone=FR');
+  await until("document.querySelectorAll('.zone-panel .capacity-track').length===6");
+  assert.match(await text('.scale-note'), /Shared scale: ±5,000 MW/);
+  const france = await connectionRows();
+  assert.equal(france['from ES'].side,'left');
+  assert.ok(Math.abs(france['from ES'].percent-35)<0.2);
+  assert.equal(france['to CH'].side,'right');
+  assert.ok(Math.abs(france['to CH'].percent-32)<0.2);
+  assert.ok(Object.values(france).every(row=>row.percent>0));
+  await setScale('observed');
+  await until("document.querySelector('.scale-note').textContent.includes('not a capacity limit')");
+  const observed = await connectionRows();
+  assert.match(observed['to GB'].share,/103 %.*observed peak 4,000 MW/);
+  assert.doesNotMatch(observed['to GB'].share,/Near or above capacity|High capacity share/);
+  assert.equal(observed['to GB'].side,'right');
+  assert.ok(Math.abs(observed['to GB'].percent-50)<0.2);
+  assert.match(observed['from ES'].share,/78 %.*observed peak 4,500 MW/);
+  assert.match(observed['to CH'].share,/–.*No corroborated historical reference/);
+  assert.equal(observed['to CH'].side,null);
+  assert.match(await text('.peak-sources'), /GB.*Invented observed peak svk/s);
+  assert.match(await text('.peak-sources'), /ES.*Invented observed peak entsoe/s);
+  assert.ok(await evaluate("Array.from(document.querySelectorAll('.peak-sources a')).every(a=>a.href.startsWith('http') && a.rel==='noreferrer' && a.target==='_blank')"));
+  await setScale('mw');
+  await until("document.querySelector('.scale-note').textContent.includes('Shared scale')");
+  assert.equal((await connectionRows())['to CH'].side,'right');
 
   assert.deepEqual(unanswered, []); assert.deepEqual(foreign, []); assert.deepEqual(exceptions, []);
   console.log('PASS: live map, flows, panel, views, partial and failed answers, theme, phone width, keyboard and mouse, no WebGL, no external requests.');
