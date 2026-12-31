@@ -312,6 +312,8 @@ struct SelectedJob {
     entity: String,
     // Reuse listing results for this visit, even across fair queue turns.
     listed: Listings,
+    next_origin: usize,
+    next_part: usize,
 }
 
 /// Canonical entities are bounded by the map catalog. One queued or active
@@ -450,7 +452,7 @@ impl Power {
             tokio::select! {
                 biased;
                 _ = foreground.wait_for(|count| *count != 0) => {},
-                result = self.refresh_parts(zone, Utc::now(), false) => { result?; },
+                result = self.refresh_parts(zone, Utc::now(), None) => { result?; },
             }
         }
         Ok(true)
@@ -595,7 +597,7 @@ impl Power {
         &self,
         zone: &str,
         now: DateTime<Utc>,
-        one: bool,
+        next_part: Option<&mut usize>,
     ) -> Result<bool, sqlx::Error> {
         if zone != parts::ZONE {
             return Ok(false);
@@ -608,8 +610,8 @@ impl Power {
         }
         if generation.read.is_some_and(|r| r.succeeded.is_some()) || !generation.data.is_empty() {
             let national = national(&generation.data);
-            if one {
-                return self.parts.refresh_one(&national, now).await;
+            if let Some(next) = next_part {
+                return self.parts.refresh_one(&national, now, next).await;
             }
             self.parts.refresh(&national, now).await?;
         }
@@ -631,6 +633,8 @@ impl Power {
         queue.pending.push_back(SelectedJob {
             entity,
             listed: Listings::new(),
+            next_origin: 0,
+            next_part: 0,
         });
         if !queue.running {
             queue.running = true;
@@ -679,7 +683,10 @@ impl Power {
         };
         let now = Utc::now();
         let zone = zone_id(&job.entity).unwrap_or(&job.entity);
-        for origin in origins(zone) {
+        while let Some(origin) = origins(zone).get(job.next_origin) {
+            // Every origin is considered once per visit, even if an earlier
+            // slow failure becomes due again while other zones take turns.
+            job.next_origin += 1;
             if allowed(origin.source, origin.rights).is_none() {
                 continue;
             }
@@ -699,7 +706,8 @@ impl Power {
             }
             return Ok(true);
         }
-        self.refresh_parts(zone, now, true).await
+        self.refresh_parts(zone, now, Some(&mut job.next_part))
+            .await
     }
 
     async fn read_origin(
@@ -1690,6 +1698,48 @@ mod tests {
         assert_eq!(in_flight["next_change_ms"], REFRESH_POLL.num_milliseconds());
         // Same-zone provider remains hung and holds its network lock; read-only
         // response must still return rows. Runtime drops the artificial task.
+    }
+
+    #[tokio::test]
+    async fn a_long_selected_visit_does_not_repeat_an_earlier_origin() {
+        let store = Store::in_memory().await.unwrap();
+        let (fetch, post) = fake(Arc::default());
+        let power = Power::new(fetch, post, store.clone(), false);
+        let mut job = SelectedJob {
+            entity: "SE-SE3".into(),
+            listed: Listings::new(),
+            next_origin: 0,
+            next_part: 0,
+        };
+        let origin = origins("SE3");
+        assert!(power.selected_turn(&mut job).await.unwrap());
+        assert!(
+            store
+                .fetched(&origin[0].job("SE3"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Simulate waiting behind many other zones, longer than the TTL.
+        store.age(PRODUCTION_TTL).await;
+        assert!(power.selected_turn(&mut job).await.unwrap());
+        assert!(
+            store
+                .fetched(&origin[1].job("SE3"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store.age(PRODUCTION_TTL).await;
+        assert!(power.selected_turn(&mut job).await.unwrap());
+        assert!(
+            store
+                .fetched(&origin[2].job("SE3"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!power.selected_turn(&mut job).await.unwrap());
     }
 
     #[tokio::test]
