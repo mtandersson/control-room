@@ -277,6 +277,7 @@ above it, but for that hour.
   measuring differences and production that the source does not report, such as
   small solar plants. Germany reports no solar or wind here at times; above
   15 % of the turnover the page says that something is probably missing.
+- In and out each have a sum when all parts are for the same hour.
 - A type or border that reports now and then does not hold back the hour. It is
   named when it has no value for the hour shown.
 - Without a shared hour, each part shows its own and there is no difference.

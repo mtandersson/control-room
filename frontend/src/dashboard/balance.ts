@@ -78,10 +78,15 @@ export function zoneBalance(zone: string, production: Production, flows: FlowSer
     missing: [...absent(madeAt, generation), ...absent(crossedAt, borders), ...absent(loadAt, stores, 'charging of ')],
   };
 }
+/** The sums of what came in and what went out, when all of it is for one hour. */
+export function sums(b: Balance): { in: number; out: number }|null {
+  const mw = (r: Reading|null) => r?.mw ?? 0;
+  return b.at === null ? null : { in: mw(b.production) + mw(b.imports), out: mw(b.load) + mw(b.storage) + mw(b.exports) };
+}
 /** The difference is so large that whole series are likely to be missing. */
 export function incomplete(b: Balance): boolean {
-  const turnover = Math.max((b.production?.mw ?? 0) + (b.imports?.mw ?? 0), (b.load?.mw ?? 0) + (b.storage?.mw ?? 0) + (b.exports?.mw ?? 0));
-  return b.difference !== null && Math.abs(b.difference) > turnover * .15;
+  const both = sums(b);
+  return both !== null && b.difference !== null && Math.abs(b.difference) > Math.max(both.in, both.out) * .15;
 }
 /** Net import of the latest readings, each border counted once, with the
  * oldest and newest of their times. */
