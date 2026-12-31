@@ -72,3 +72,28 @@ in its log at start. Files from before version 2 have no time for version 1.
 
 The server does not start with a file it did not make, one written by a newer
 version, or one it cannot open. It leaves the file as it is and says why.
+
+## Data explorer
+
+Open **Data** or `/?view=data` on a private instance. The view reads the
+existing database, including in offline mode. It never schedules a backfill.
+Choose a measure, a single unit, areas or directed connections, sources and
+variants. The available combinations come from `series`. Times are UTC.
+Refresh reruns the current selection. Reload the page to discover new series.
+
+A window covers at most one day. An observation overlaps it if it starts
+before the end and ends after the start. Raw intervals keep both timestamps.
+**Missing** shows contiguous uncovered spans within the window, including
+future periods. It does not imply a failed fetch. Time coverage divides
+covered seconds by window length times series count, before applying status,
+value or search filters. The chart compares up to eight series and 5,000
+observations. Select a row to inspect its fields.
+
+The private API lists series at `GET /api/v1/live/data`. POST a selection to
+the same path for a sorted page or to `/api/v1/live/data/chart` for coverage
+and chart points. Rows use the order series ID, start, end, value, estimated,
+written. Missing spans have nulls in the last three fields. Pages contain
+up to 100 rows. The next cursor is valid only for the same query. Updates
+between reads can move rows, so refresh to see corrections. Export CSV
+reads a fresh snapshot of the filtered selection in one query and requires
+50,000 rows or fewer. Keep exports private.
