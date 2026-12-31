@@ -27,6 +27,7 @@ const plain = {};
 const local = { CONTROL_ROOM_BASEMAP: fixture };
 const suites = [
   { name: 'live', servers: [plain] },
+  { name: 'timeline', servers: [plain] },
   { name: 'basemap', servers: [local, plain, { CONTROL_ROOM_BASEMAP: broken }] },
   { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, plain] },
 ];

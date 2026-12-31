@@ -3,6 +3,7 @@
   import LinkPanel from './LinkPanel.svelte';
   import ZonePanel from './ZonePanel.svelte';
   import ScaleChoice from './ScaleChoice.svelte';
+  import TimeScrubber from './TimeScrubber.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
   import { formatInstant } from './model';
@@ -62,9 +63,9 @@
   </div>
   <div class="time-bar" role="group" aria-label="Time shown on the map">
     <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= KEPT_HOURS} onclick={() => data.goBack(data.hoursBack + 1)}>‹</button>
-    <input type="range" min={-KEPT_HOURS} max="0" step="1" value={-data.hoursBack} aria-label="Hours back in time"
-      aria-valuetext={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
-      oninput={e => data.goBack(-Number(e.currentTarget.value))}/>
+    <TimeScrubber hoursBack={data.hoursBack} keptHours={KEPT_HOURS}
+      absolute={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
+      onChange={hours => data.goBack(hours)}/>
     <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => data.goBack(data.hoursBack - 1)}>›</button>
     <output aria-live="polite">{data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}{#if data.loading}<small> · loading…</small>{:else if data.pastError}<small class="error"> · {data.pastError}</small>{/if}</output>
     <button type="button" disabled={data.chosen === null} onclick={() => data.chosen = null}>Now</button>
@@ -84,12 +85,11 @@
   .past-note strong { color: var(--map-warn); }
   .past-note button { border-radius: 999px; min-height: 34px; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
-  .time-bar input { flex: 1; min-width: 80px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; }
   @media (max-width: 680px) {
     .past-note { top: 108px; left: 8px; right: 8px; justify-content: space-between; font-size: 12px; }
-    .time-bar { flex-wrap: wrap; gap: 6px; padding: 6px 0; }
+    .time-bar { flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 0; }
     .time-bar output { order: -1; width: 100%; text-align: center; }
   }
   .flow-choice, .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
