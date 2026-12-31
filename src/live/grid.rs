@@ -210,6 +210,39 @@ impl Pace {
             tokio::time::sleep_until(busy).await;
         }
     }
+    /// Take an idle turn first. Under sustained live failures one bounded turn
+    /// may be reserved after waiting 25 seconds; this prevents starvation
+    /// without bypassing the shared budget or borrowing against its burst.
+    async fn background_turn(&self, series: u32) -> bool {
+        let until = Instant::now() + std::time::Duration::from_secs(25);
+        loop {
+            if let (Ok(_later), Ok(_next)) = (self.later.try_lock(), self.next.try_lock()) {
+                let mut even = self.even.lock().await;
+                let now = Instant::now();
+                if even.is_none_or(|due| due <= now) {
+                    *even = Some(now + self.spacing * series);
+                    return true;
+                }
+            }
+            if Instant::now() >= until {
+                // The ordinary collector reserves only one series at a time.
+                // Claim a small fair share after other reservations, no burst.
+                let due = {
+                    let mut even = self.even.lock().await;
+                    let now = Instant::now();
+                    let due = even.map_or(now, |at| at.max(now));
+                    if due - now > PATIENCE {
+                        return false;
+                    }
+                    *even = Some(due + self.spacing * series);
+                    due
+                };
+                tokio::time::sleep_until(due).await;
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
 }
 
 /// The same requests, with those to the Grid API at its pace.
@@ -236,6 +269,39 @@ pub(super) fn paced(fetch: Fetch, post: Post, pace: Arc<Pace>) -> (Fetch, Post) 
     (paced_fetch, paced_post)
 }
 
+/// A separate reader for unattended work only. A refusal here is deferral,
+/// not a failed source. Direct sources still use their ordinary fixed routes.
+pub(super) fn background(
+    fetch: Fetch,
+    post: Post,
+    pace: Arc<Pace>,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+) -> (Fetch, Post) {
+    use std::sync::atomic::Ordering;
+    let (post_pace, post_deferred) = (pace.clone(), deferred.clone());
+    let get: Fetch = Arc::new(move |url| {
+        let (fetch, pace, deferred) = (fetch.clone(), pace.clone(), deferred.clone());
+        Box::pin(async move {
+            if url.host_str() == Some(HOST) && !pace.background_turn(1).await {
+                deferred.store(true, Ordering::Relaxed);
+                return None;
+            }
+            fetch(url).await
+        })
+    });
+    let put: Post = Arc::new(move |url, json| {
+        let (post, pace, deferred) = (post.clone(), post_pace.clone(), post_deferred.clone());
+        Box::pin(async move {
+            if url.host_str() == Some(HOST) && !pace.background_turn(series_in(&json)).await {
+                deferred.store(true, Ordering::Relaxed);
+                return None;
+            }
+            post(url, json).await
+        })
+    });
+    (get, put)
+}
+
 /// How many series a many-series query asks for.
 fn series_in(query: &[u8]) -> u32 {
     #[derive(Deserialize)]
@@ -258,6 +324,27 @@ mod tests {
         provider: "entsoe",
         unit: "MW",
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn background_uses_only_spare_budget_and_counts_all_requested_series() {
+        let spacing = std::time::Duration::from_secs(2);
+        let pace = Pace::of(spacing, 4);
+        let start = Instant::now();
+        assert!(pace.background_turn(2).await);
+        assert_eq!(*pace.even.lock().await, Some(start + spacing * 2));
+        // A live request can enter the normal burst without waiting for the
+        // low-priority worker; do not let background reserve a future turn.
+        assert!(pace.turn(1).await);
+        let next = pace.next.lock().await;
+        assert!(pace.background_turn(1).await);
+        assert!(
+            Instant::now() >= start + std::time::Duration::from_secs(25),
+            "waits for ordinary work first but does not starve under recurring pressure"
+        );
+        assert_eq!(*pace.even.lock().await, Some(Instant::now() + spacing));
+        drop(next);
+        assert!(pace.background_turn(1).await);
+    }
 
     #[test]
     fn a_page_must_hold_the_exact_series_and_keeps_its_gaps() {

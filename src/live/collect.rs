@@ -584,6 +584,30 @@ impl Collector {
         });
     }
 
+    /// Prioritise the first map/Sweden reads. A sustained outage must not keep
+    /// every later dataset empty forever: after startup use the shared pace's
+    /// bounded fair background turns, not a requirement that every job be idle.
+    pub(super) async fn ready_for_background(&self) -> bool {
+        if !reviewed() {
+            return false;
+        }
+        let cache = self.cache.lock().await;
+        let begun = self.began.get().is_some_and(|at| {
+            at.elapsed() >= std::time::Duration::from_secs(if self.keyed { 120 } else { 1800 })
+        });
+        begun
+            || self
+                .specs
+                .iter()
+                .filter(|spec| on_map(spec) || spec.first)
+                .all(|spec| {
+                    cache
+                        .entries
+                        .get(&spec.id)
+                        .is_some_and(|entry| entry.answered())
+                })
+    }
+
     /// Takes the next series that is due, with those that the same read gives,
     /// so that they are not picked again until it has answered.
     async fn claim(&self) -> Option<&Spec> {

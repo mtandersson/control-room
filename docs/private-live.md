@@ -309,6 +309,32 @@ use only.
 
 ## Production and frequency
 
+With live collection enabled, the server also refreshes power datasets without
+an open panel. A single background worker considers generation and consumption
+origins for every catalogued, non-off-grid bidding zone (51; Austria to Kosovo,
+including the existing British, Dutch, Turkish and Irish sources). This is
+eligibility, not a guarantee of observations: no data, partial and failed reads
+remain distinct. The unavailable Iceland and Malta zones are not polled. It
+does not activate new source grants or replace on-demand settled-generation
+queries.
+
+The worker gives the ordinary map/Svenska kraftnät collector an initial
+head start (two minutes with a Grid key or thirty without, or sooner once
+its first answers arrive). Each round is paced by the existing Rebase Grid
+budget; smaller batches first wait for idle turns, then may reserve one small
+turn after 25 seconds so repeated map failures cannot starve the worker. An interactive power request
+cancels the background origin read, rather than delaying that request. Only
+one origin is read at a time, with at least 15 seconds between attempts;
+successful reads use the existing persisted due state and background failures
+wait at least an hour (interactive retry rules are unchanged). Actual coverage
+and freshness depend on the provider and available quota, particularly with
+the open tier. Rebase's [published limits](https://github.com/rebase-energy/rebase-grid-api#limits)
+remain an upper bound; the worker uses the same conservative accounting as
+the map and at most two series per open-access batch. Direct Elexon reads use
+the existing provider-specific endpoints one at a time, never in parallel.
+Set `CONTROL_ROOM_BACKGROUND_POWER=0` to pause this worker;
+`CONTROL_ROOM_OFFLINE=1` still prevents all source contact.
+
 Two routes behind the zone panel and the Areas view, both from the Rebase Grid API.
 
 `GET /api/v1/live/production?zone=SE3` takes a map zone id (Swedish zones also
