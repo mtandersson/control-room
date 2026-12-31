@@ -12,7 +12,7 @@ chrono = { version = "0.4", features = ["serde"] }
 mime_guess = "2"
 roxmltree = "0.21"
 # Only fixed public HTTPS GET endpoints; no redirect, cookies or credentials.
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "rustls"] }
 chrono-tz = "0.10"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 sha2 = "0.10"
