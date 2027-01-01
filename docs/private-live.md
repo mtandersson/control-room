@@ -386,9 +386,11 @@ frequency collection; a zone someone opens still schedules its due refresh indep
 For a persistent owner-only database, the same background worker uses one
 of every five turns for historical intervals (after the live collector's
 startup priority). It targets approximately 400 preceding delivery days
-of eligible price, generation and consumption and 30 days of physical flows.
+of eligible prices, generation, consumption and physical flows.
 Configure `CONTROL_ROOM_HISTORY_DAYS` (0–730, default 400; zero pauses all
-backfill) and `CONTROL_ROOM_HISTORY_FLOW_DAYS` (0–90, default 30). Disabling
+backfill) and `CONTROL_ROOM_HISTORY_FLOW_DAYS` (0–400, default 400).
+These settings control how far back the worker fetches data. They do not
+delete older observations. Disabling
 only regular power collection leaves historical collection enabled unless
 history is separately disabled. Offline and in-memory modes do not run
 automatic historical collection.
