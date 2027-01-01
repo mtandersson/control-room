@@ -217,13 +217,13 @@ Chromium, native Firefox and native WebKitGTK; WebKitGTK is **not Apple Safari**
 Use the separate `Release browser acceptance` workflow for the two native engines; it uses an exact checkout and builds once, verifies the same-run
 executable revision and checksum, then runs three independent native jobs
 (headless Firefox, headed Firefox with required WebGL, WebKitGTK) in parallel
-on Ubuntu 24.04. The headed lane must show actual live/historical map markers
+on Ubuntu 26.04. The headed lane must show actual live/historical map markers
 and live marker updates; it cannot pass by falling back. It also checks native
 SSE, charts, deep links, forced fallback and offline Coverage without claiming
 a mobile viewport. It uses the runner's installed Firefox and maintained Ubuntu
 WebKitGTK packages (versions printed); no provider credentials or publishing
-permissions. See [runner toolchain](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)
-and [Ubuntu WebKitGTK driver](https://packages.ubuntu.com/noble/webkit2gtk-driver).
+permissions. See [runner toolchain](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md)
+and [Ubuntu WebKitGTK driver](https://packages.ubuntu.com/resolute/webkitgtk-webdriver).
 Once the workflow is on the default branch, dispatch against the intended
 candidate branch with `gh workflow run release-browser-acceptance.yml --ref
 <CANDIDATE_BRANCH>` or the Actions UI. Confirm the recorded run head SHA equals

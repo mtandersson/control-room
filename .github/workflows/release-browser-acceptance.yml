@@ -92,12 +92,15 @@ jobs:
       - name: Install distribution WebKitGTK driver and isolated display
         if: matrix.engine == 'webkit'
         run: |
-          # Use Ubuntu 24.04's maintained security packages, not an arbitrary
-          # downloaded browser binary. Record the actual installed versions.
+          # Ubuntu 26.04 renamed the distribution driver to webkitgtk-webdriver.
+          # Use maintained security packages and report the installed runtime ABI.
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends webkit2gtk-driver xvfb xauth
+          sudo apt-get install -y --no-install-recommends webkitgtk-webdriver xvfb xauth
           command -v WebKitWebDriver
-          dpkg-query -W webkit2gtk-driver libwebkit2gtk-4.1-0 xvfb xauth
+          dpkg-query -W webkitgtk-webdriver xvfb xauth
+          set -o pipefail
+          dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Status}\n' 'libwebkit*' |
+            awk -F '\t' '$3 == "installed" { print; found=1 } END { exit !found }'
       - name: Native WebKitGTK smoke (not Apple Safari)
         if: matrix.engine == 'webkit'
         env:
