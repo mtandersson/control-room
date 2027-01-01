@@ -9,6 +9,8 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    outputs:
+      browser-matrix: ${{ steps.browser-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -21,6 +23,12 @@ jobs:
           toolchain: "1.101"
           components: rustfmt, clippy
       - run: bash scripts/test-publish-container.sh
+      - run: bash scripts/test-browser-artifact.sh
+      - name: Verify the browser suite partition
+        id: browser-matrix
+        run: |
+          matrix=$(node frontend/tests/run-browser.mjs --matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - run: npm ci --prefix frontend
       - run: npm run check --prefix frontend
       - run: node --test frontend/tests/*.test.mjs
@@ -36,12 +44,55 @@ jobs:
         run: bash scripts/api-contract.sh check
       - run: cargo build --locked
       - run: bash scripts/smoke.sh target/debug/control-room
-      - name: Dashboard browser tests
+      - name: Pack exact smoke-tested browser executable
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/browser-artifact.sh pack target/debug/control-room "$GITHUB_SHA" "$RUNNER_TEMP/browser-native"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: browser-native-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-native/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  browser:
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.checks.outputs.browser-matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: actions/download-artifact@v8
+        with:
+          name: browser-native-${{ github.sha }}
+          path: ${{ runner.temp }}/browser-native
+      - name: Verify and restore executable
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/browser-artifact.sh verify "$RUNNER_TEMP/browser-native" "$GITHUB_SHA"
+      - name: Dashboard browser tests (${{ matrix.shard }})
         timeout-minutes: 10
         env:
           CHROMIUM_BIN: google-chrome
           BROWSER_NO_SANDBOX: '1'
-        run: node frontend/tests/run-browser.mjs
+          CONTROL_ROOM_BIN: ${{ runner.temp }}/browser-native/control-room
+          BROWSER_SHARD: ${{ matrix.shard }}
+        run: node frontend/tests/run-browser.mjs --ci-shard "$BROWSER_SHARD" "$RUNNER_TEMP/browser-pass" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: browser-pass-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/browser-pass/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
   container:
     runs-on: ubuntu-latest
     steps:
@@ -67,7 +118,7 @@ jobs:
 
   # Branch protection tracks this job. Add required jobs to needs.
   required:
-    needs: [checks, container]
+    needs: [checks, browser, container]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -77,6 +128,24 @@ jobs:
         run: |
           echo "Job results: $RESULTS"
           [[ "$RESULTS" =~ ^success(\ success)*$ ]]
+      # A successful matrix aggregate is necessary but not sufficient: each
+      # expected shard must have finished its full real browser suite.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: browser-pass-${{ github.sha }}-*
+          path: ${{ runner.temp }}/browser-proofs
+          merge-multiple: true
+      - name: Require every browser shard proof
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node frontend/tests/run-browser.mjs --verify-proofs "$RUNNER_TEMP/browser-proofs" "$GITHUB_SHA"
 
   publish:
     needs: required

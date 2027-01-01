@@ -1,18 +1,54 @@
 // Run every standalone browser test against the built server, each with its own
 // servers and a disposable Chromium profile.
 // Usage: node frontend/tests/run-browser.mjs [name ...]
+// CI also supports --matrix, --ci-shard <name> <proof-dir> <sha>, and
+// --verify-proofs <proof-dir> <sha>.
 // Needs `npm run build` and `cargo build` first. CHROMIUM_BIN picks the browser;
 // BROWSER_NO_SANDBOX=1 is for isolated CI runners and sandboxes only.
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { browserSuites, browserShards, validatePartition, shardProof } from './browser-plan.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const server = resolve(root, process.env.CONTROL_ROOM_BIN ?? 'target/debug/control-room');
 const fixture = join(root, 'tests/fixtures/synthetic-context.pmtiles');
+const args = process.argv.slice(2);
+const registry = browserSuites(fixture, undefined);
+validatePartition(registry, browserShards);
+
+// CI builds the matrix from the same verified registry that runs each shard.
+// These metadata-only modes never start a server or touch a Chromium profile.
+if (args.length === 1 && args[0] === '--matrix') {
+  writeSync(1, JSON.stringify({ shard: Object.keys(browserShards) }) + '\n');
+  process.exit(0);
+}
+if (args.length === 3 && args[0] === '--verify-proofs') {
+  const [, dir, sha] = args;
+  const expected = Object.keys(browserShards).map(shard => `${shard}.json`).sort();
+  const files = await readdir(dir, { withFileTypes: true });
+  if (files.some(file => !file.isFile()) || JSON.stringify(files.map(file => file.name).sort()) !== JSON.stringify(expected)) {
+    throw new Error('Missing, duplicate or unexpected browser shard proof');
+  }
+  for (const shard of Object.keys(browserShards)) {
+    if (await readFile(join(dir, `${shard}.json`), 'utf8') !== shardProof(sha, shard)) throw new Error(`Invalid browser shard proof: ${shard}`);
+  }
+  console.log(`All ${expected.length} browser shards passed for ${sha}.`);
+  process.exit(0);
+}
+let wanted = args, proof = null;
+if (args.length === 4 && args[0] === '--ci-shard') {
+  const [, shard, dir, sha] = args;
+  proof = { dir, file: `${shard}.json`, content: shardProof(sha, shard) };
+  wanted = browserShards[shard];
+}
+const unknown = wanted.filter(name => !registry.some(suite => suite.name === name));
+if (unknown.length) throw new Error(`Unknown test: ${unknown.join(', ')}`);
+if (new Set(wanted).size !== wanted.length) throw new Error('Duplicate requested browser test');
 const work = await mkdtemp(join(tmpdir(), 'control-room-browser-tests-'));
 
 // A valid header and directory with unreadable metadata: the server accepts the
@@ -22,24 +58,7 @@ const bytes = await readFile(fixture);
 const metadataStart = Number(bytes.readBigUInt64LE(24));
 bytes.fill('x', metadataStart, metadataStart + Number(bytes.readBigUInt64LE(32)));
 await writeFile(broken, bytes);
-
-const plain = {};
-const local = { CONTROL_ROOM_BASEMAP: fixture };
-const suites = [
-  { name: 'live', servers: [plain] },
-  { name: 'sse', servers: [plain] },
-  { name: 'timeline', servers: [plain] },
-  { name: 'day-prices', servers: [plain] },
-  { name: 'mobile', servers: [plain] },
-  { name: 'navigation', servers: [plain] },
-  { name: 'area-navigation', servers: [plain] },
-  { name: 'mobile-basemap', file: 'mobile', servers: [local], args: ['local-basemap'] },
-  { name: 'mobile-basemap-offer', file: 'mobile', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }], args: ['local-basemap-offer'] },
-  { name: 'coverage', servers: [plain] },
-  { name: 'basemap', servers: [local, plain, { CONTROL_ROOM_BASEMAP: broken }] },
-  { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, plain] },
-  { name: 'theme', servers: [plain] },
-];
+const suites = browserSuites(fixture, broken);
 
 const running = new Set();
 function start(command, args, options) {
@@ -114,9 +133,6 @@ async function run({ name, file = name, servers, args = [] }) {
   return test.output.split('\n').filter(line => line.startsWith('NOTE ')).map(line => `     ${line.slice(5)}\n`).join('');
 }
 
-const wanted = process.argv.slice(2);
-const unknown = wanted.filter(name => !suites.some(suite => suite.name === name));
-if (unknown.length) throw new Error(`Unknown test: ${unknown.join(', ')}`);
 const failed = [];
 const removeWork = () => rm(work, { recursive: true, force: true, maxRetries: 5 });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
@@ -145,4 +161,8 @@ try {
 if (failed.length) {
   console.log(`Failed: ${failed.join(', ')}`);
   process.exitCode = 1;
+} else if (proof) {
+  await mkdir(proof.dir, { recursive: true });
+  // Only successful, fully finished shards can produce a passing proof file.
+  await writeFile(join(proof.dir, proof.file), proof.content, { flag: 'wx' });
 }
