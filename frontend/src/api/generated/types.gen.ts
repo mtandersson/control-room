@@ -1141,6 +1141,79 @@ export type PeakReference = {
 };
 
 /**
+ * A zone's stored auction prices for the chart's exact requested range.
+ */
+export type PriceChartData = {
+    /**
+     * Inclusive requested time.
+     */
+    from: string;
+    /**
+     * Ordered actual observations, aggregates and explicit missing intervals.
+     */
+    points: Array<PriceChartPoint>;
+    /**
+     * Native intervals, hourly means or daily means.
+     */
+    resolution: PriceChartResolution;
+    /**
+     * Providers of the values and currency conversion, each credited once.
+     */
+    sources: Array<Credit>;
+    /**
+     * Exclusive requested time.
+     */
+    to: string;
+    /**
+     * Canonical bidding-zone identifier.
+     */
+    zone: string;
+};
+
+/**
+ * One recorded delivery interval, weighted aggregate or explicit missing gap.
+ */
+export type PriceChartPoint = {
+    /**
+     * Seconds with a known actual price in this represented interval.
+     */
+    covered_seconds: number;
+    /**
+     * Exclusive end of the represented interval.
+     */
+    end: string;
+    /**
+     * The represented interval has some or all of its prices missing.
+     */
+    partial: boolean;
+    /**
+     * First instant covered by an actual price inside the displayed range.
+     * Selecting a coarse point chooses this instant, never its aggregate
+     * value as if it were the price then. Null for a missing point.
+     */
+    sample_at: string | null;
+    /**
+     * One actual publisher, or null if missing or the aggregate mixes publishers.
+     */
+    source: string | null;
+    /**
+     * First instant of the represented interval. Native intervals are uncut
+     * and may meet rather than lie wholly within the requested range.
+     */
+    start: string;
+    /**
+     * Auction price in EUR/MWh; for aggregates the duration-weighted mean
+     * of available actual prices only. Null is missing, never zero.
+     */
+    value: number | null;
+};
+
+/**
+ * What a displayed chart point represents.
+ */
+export type PriceChartResolution = 'interval' | 'hour' | 'day';
+
+/**
  * Production and consumption of a zone.
  */
 export type Production = {
@@ -2014,6 +2087,57 @@ export type GetMixResponses = {
 };
 
 export type GetMixResponse = GetMixResponses[keyof GetMixResponses];
+
+export type GetPriceChartData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Zone name as in `/api/v1/zones`.
+         */
+        zone: string;
+        /**
+         * Inclusive start in RFC 3339, on a whole second.
+         */
+        from: string;
+        /**
+         * Exclusive end in RFC 3339, on a whole second; at most 91 days after
+         * `from` and three days ahead of now (published prices only).
+         */
+        to: string;
+    };
+    url: '/api/v1/live/price-chart';
+};
+
+export type GetPriceChartErrors = {
+    /**
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
+     */
+    400: ApiError;
+    /**
+     * `access_denied`: not a request to `localhost`.
+     */
+    403: ApiError;
+    /**
+     * `unknown_zone`: no such zone, or no figures of this kind for it.
+     */
+    404: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetPriceChartError = GetPriceChartErrors[keyof GetPriceChartErrors];
+
+export type GetPriceChartResponses = {
+    /**
+     * Stored auction-price chart; no upstream requests
+     */
+    200: PriceChartData;
+};
+
+export type GetPriceChartResponse = GetPriceChartResponses[keyof GetPriceChartResponses];
 
 export type GetProductionData = {
     body?: never;

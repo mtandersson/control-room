@@ -247,18 +247,28 @@ impl Price {
 pub(super) const PRICES: [&str; 3] = ["entsoe", "rebase-entsoe", "elprisetjustnu"];
 /// The stored day-ahead prices of a zone in EUR, chosen as in `Price::of`: ENTSO-E
 /// itself, then as passed on, and in Sweden a second source for what both lack.
-pub(super) fn stored_price(mut found: Vec<Series>) -> (Vec<Value>, Vec<Used>) {
-    let (mut values, mut used) = (Vec::new(), Vec::new());
+pub(super) type SourcedValue = (Value, &'static str);
+
+/// The same stored prices with the publisher of every selected interval.
+pub(super) fn stored_price_points(mut found: Vec<Series>) -> (Vec<SourcedValue>, Vec<Used>) {
+    let (mut values, mut points, mut used) = (Vec::new(), Vec::new(), Vec::new());
     for source in PRICES {
         let own = found.iter_mut().find(|s| s.source == source);
         let own = own.map(|s| std::mem::take(&mut s.values));
         let filled = beside(&values, own.unwrap_or_default());
         if !filled.is_empty() {
             used.push((source, Group::Price.rights()));
+            points.extend(filled.iter().copied().map(|value| (value, source)));
             values = merge(values, filled);
         }
     }
-    (values, used)
+    points.sort_by_key(|(value, _)| value.start);
+    (points, used)
+}
+
+pub(super) fn stored_price(found: Vec<Series>) -> (Vec<Value>, Vec<Used>) {
+    let (points, used) = stored_price_points(found);
+    (points.into_iter().map(|(value, _)| value).collect(), used)
 }
 
 /// Grid operators' own measurements, by the name of their series.

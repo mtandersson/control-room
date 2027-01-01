@@ -32,6 +32,7 @@ const GETS: &[&str] = &[
     "/api/v1/live/trend?zone=SE4",
     "/api/v1/live/usual?zone=SE4",
     "/api/v1/live/zone-history?zone=SE4&at=2024-01-02T00%3A00%3A00Z",
+    "/api/v1/live/price-chart?zone=SE4&from=2024-01-01T00%3A00%3A00Z&to=2024-01-02T00%3A00%3A00Z",
     "/api/v1/live/coverage",
     PAGE,
 ];

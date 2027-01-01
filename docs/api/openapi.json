@@ -599,6 +599,105 @@
         }
       }
     },
+    "/api/v1/live/price-chart": {
+      "get": {
+        "tags": [],
+        "summary": "Read a bounded price chart",
+        "description": "Stored day-ahead prices only, without contacting sources or scheduling a\nread. Windows up to two days use the actual delivery intervals; wider\nwindows up to seven days use hourly means, beyond that daily means.\nMissing values and partial aggregates are explicit; selecting an aggregate\nuses its first actual represented timestamp, not its mean.",
+        "operationId": "getPriceChart",
+        "parameters": [
+          {
+            "name": "zone",
+            "in": "query",
+            "description": "Zone name as in `/api/v1/zones`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start in RFC 3339, on a whole second.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end in RFC 3339, on a whole second; at most 91 days after\n`from` and three days ahead of now (published prices only).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored auction-price chart; no upstream requests",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceChartData"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`unknown_zone`: no such zone, or no figures of this kind for it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/production": {
       "get": {
         "tags": [],
@@ -2848,6 +2947,118 @@
             "description": "Attribution and terms of the one publisher supporting both intervals."
           }
         }
+      },
+      "PriceChartData": {
+        "type": "object",
+        "description": "A zone's stored auction prices for the chart's exact requested range.",
+        "required": [
+          "zone",
+          "from",
+          "to",
+          "resolution",
+          "points",
+          "sources"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive requested time."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PriceChartPoint"
+            },
+            "description": "Ordered actual observations, aggregates and explicit missing intervals."
+          },
+          "resolution": {
+            "$ref": "#/components/schemas/PriceChartResolution",
+            "description": "Native intervals, hourly means or daily means."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credit"
+            },
+            "description": "Providers of the values and currency conversion, each credited once."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive requested time."
+          },
+          "zone": {
+            "type": "string",
+            "description": "Canonical bidding-zone identifier."
+          }
+        }
+      },
+      "PriceChartPoint": {
+        "type": "object",
+        "description": "One recorded delivery interval, weighted aggregate or explicit missing gap.",
+        "required": [
+          "start",
+          "end",
+          "value",
+          "source",
+          "covered_seconds",
+          "partial",
+          "sample_at"
+        ],
+        "properties": {
+          "covered_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds with a known actual price in this represented interval."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the represented interval."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "The represented interval has some or all of its prices missing."
+          },
+          "sample_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "First instant covered by an actual price inside the displayed range.\nSelecting a coarse point chooses this instant, never its aggregate\nvalue as if it were the price then. Null for a missing point."
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One actual publisher, or null if missing or the aggregate mixes publishers."
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First instant of the represented interval. Native intervals are uncut\nand may meet rather than lie wholly within the requested range."
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Auction price in EUR/MWh; for aggregates the duration-weighted mean\nof available actual prices only. Null is missing, never zero."
+          }
+        }
+      },
+      "PriceChartResolution": {
+        "type": "string",
+        "description": "What a displayed chart point represents.",
+        "enum": [
+          "interval",
+          "hour",
+          "day"
+        ]
       },
       "Production": {
         "type": "object",
