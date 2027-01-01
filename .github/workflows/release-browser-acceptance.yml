@@ -1,0 +1,89 @@
+name: Release browser acceptance
+
+# Release-level native engine checks, not another required job on every PR.
+# Dispatch on the candidate branch/ref and record this run's exact head SHA.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify exact candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          cargo build --locked
+          bash scripts/smoke.sh target/debug/control-room
+          node scripts/sdk-release-smoke.mjs target/debug/control-room
+          bash scripts/browser-artifact.sh pack target/debug/control-room "$GITHUB_SHA" "$RUNNER_TEMP/release-native"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-native-${{ github.sha }}
+          path: ${{ runner.temp }}/release-native/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  native-browser:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-native-${{ github.sha }}
+          path: ${{ runner.temp }}/release-native
+      - name: Verify executable from this exact workflow run
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/browser-artifact.sh verify "$RUNNER_TEMP/release-native" "$GITHUB_SHA"
+          cat /etc/os-release
+          node --version
+      - name: Native Firefox smoke
+        if: matrix.engine == 'firefox'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          FIREFOX_SOFTWARE_WEBGL: '1'
+        run: |
+          command -v firefox
+          firefox --version
+          node scripts/browser-release-smoke.mjs firefox "$RUNNER_TEMP/release-native/control-room"
+      - name: Install distribution WebKitGTK driver and isolated display
+        if: matrix.engine == 'webkit'
+        run: |
+          # Use Ubuntu 24.04's maintained security packages, not an arbitrary
+          # downloaded browser binary. Record the actual installed versions.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends webkit2gtk-driver xvfb xauth
+          command -v WebKitWebDriver
+          dpkg-query -W webkit2gtk-driver libwebkit2gtk-4.1-0 xvfb xauth
+      - name: Native WebKitGTK smoke (not Apple Safari)
+        if: matrix.engine == 'webkit'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' node scripts/browser-release-smoke.mjs webkit "$RUNNER_TEMP/release-native/control-room"
