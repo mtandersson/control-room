@@ -155,6 +155,18 @@ impl<'a> Registry<'a> {
         self.authorize_at(key, viewer, operation, now, load)
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_authorize_at(
+        &self,
+        key: RightsKey<'_>,
+        viewer: &Viewer<'_>,
+        operation: Operation,
+        now: i64,
+    ) -> bool {
+        self.authorize_at(key, viewer, operation, now, |_| ())
+            .is_ok()
+    }
+
     fn authorize_at<T>(
         &self,
         key: RightsKey<'_>,

@@ -97,7 +97,7 @@ impl Fixture {
         let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path);
         let db = sqlx::SqlitePool::connect_with(opts).await.unwrap();
         sqlx::raw_sql("
-            INSERT INTO series VALUES(1,'physical_flow','border','A','B','','synthetic','MW'),
+            INSERT INTO series VALUES(1,'physical_flow','border','AT','CH','','entsoe','MW'),
                                      (2,'day_ahead_price','zone','SE4','','','elprisetjustnu','EUR/MWh');
             WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
             INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) SELECT 1,i*20,i*20+10,0.0,0,1234 FROM n;
@@ -305,7 +305,7 @@ async fn explorer_tuples_nulls_and_cursors_survive_a_round_trip() {
     let request_schema = validator(&op(PAGE, "post")["requestBody"]["content"][JSON]["schema"]);
     for (sort, status, key) in [
         ("value", None, json!(0.0)),
-        ("area", None, json!("A → B")),
+        ("area", None, json!("AT → CH")),
         ("value", Some("Missing"), Value::Null),
     ] {
         let mut req = window.clone();

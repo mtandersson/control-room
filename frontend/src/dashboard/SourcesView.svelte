@@ -21,7 +21,7 @@
   };
   let visible = $derived(providers.filter(provider=>{
     const q=search.trim().toLowerCase();
-    return !q || [provider.id, provider.name, ...provider.rows.flatMap(row=>[seriesName(row.series,row.provider),scopeName(row.scope),row.credit.attribution,termsName(row.credit.terms),row.audience])].join(' ').toLowerCase().includes(q);
+    return !q || [provider.id, provider.name, ...provider.rows.flatMap(row=>[seriesName(row.series,row.provider),scopeName(row.scope),row.credit.attribution,termsName(row.credit.terms),row.audience,row.eligibility,row.limitation??""])].join(' ').toLowerCase().includes(q);
   }));
   // Rates already loaded during the normal dashboard session can be inspected
   // here. Opening the catalogue directly does not start any readers.
@@ -47,7 +47,7 @@
         {#each grouped(provider.rows) as group (creditKey(group.credit)+group.audience)}
           <div class="grant-group">
             <div class="grant-heading"><strong>{group.audience==='owner-only'?'Owner only':'Public grant'}</strong><a href={group.credit.terms} target="_blank" rel="noreferrer">{termsName(group.credit.terms)}</a></div>
-            <ul>{#each group.rows as row (row.series+'|'+row.scope)}<li><strong title={row.series}>{seriesName(row.series,row.provider)}</strong> <span>· {scopeName(row.scope)}</span></li>{/each}</ul>
+            <ul>{#each group.rows as row (row.series+'|'+row.scope)}<li><strong title={row.series}>{seriesName(row.series,row.provider)}</strong> <span>· {scopeName(row.scope)}</span>{#if row.eligibility==='pending-review'} <strong class="warn">Unavailable · terms pending review</strong><p>{row.limitation}</p>{:else if row.eligibility==='conditional-private'} <strong class="warn">Private use · terms to confirm</strong><p>{row.limitation}</p>{/if}</li>{/each}</ul>
             <p class="credit">{group.credit.attribution}</p><a class="source-link" href={group.credit.source} target="_blank" rel="noreferrer">Source website</a>
           </div>
         {/each}

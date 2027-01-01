@@ -284,6 +284,12 @@ pub(super) async fn save(store: &Store, job: &str, range: Range, answer: Option<
     let Some((partial, mut series)) = answer else {
         return store.save_failure(job, now).await;
     };
+    let received = series.len();
+    series.retain(|(key, _)| super::net::stored_allowed(key.measure.name(), key.source, &key.area));
+    if received != 0 && series.is_empty() {
+        return;
+    }
+    let partial = partial || received != series.len();
     for (_, values) in &mut series {
         // Ignore the source's extra surrounding values: never cut an
         // interval to fit a range, or store a current/forecast value here.

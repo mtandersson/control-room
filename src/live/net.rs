@@ -121,18 +121,155 @@ pub(super) fn network(
 }
 
 pub(super) fn allowed_in(scope: &str, provider: &str, series: &str) -> Option<Credit> {
-    private_live_registry()
-        .authorize(
-            RightsKey {
-                provider,
-                series,
-                scope,
-            },
-            &Viewer::local_owner(),
-            Operation::ReadApi,
-            |credit| credit,
-        )
+    // Current pipelines ingest, retain, derive and serve through the same
+    // private view. Require all applicable permissions rather than treating
+    // permission to view as permission to collect or transform data.
+    let key = RightsKey {
+        provider,
+        series,
+        scope,
+    };
+    let registry = private_live_registry();
+    let owner = Viewer::local_owner();
+    for op in [
+        Operation::Ingest,
+        Operation::Retain,
+        Operation::DerivativeApi,
+    ] {
+        registry.authorize(key, &owner, op, |_| ()).ok()?;
+    }
+    registry
+        .authorize(key, &owner, Operation::ReadApi, |credit| credit)
         .ok()
+}
+
+/// Exact persisted-key eligibility. Production always consults the live
+/// registry and wall clock; tests may additionally narrow that decision
+/// for one isolated service instance to simulate separately expiring grants.
+#[cfg(test)]
+type Narrower = std::sync::Arc<dyn Fn(&crate::store::Key) -> bool + Send + Sync>;
+
+#[derive(Default)]
+pub(super) struct Access {
+    #[cfg(test)]
+    narrower: Option<Narrower>,
+}
+
+impl Access {
+    pub fn allows(&self, key: &crate::store::Key) -> bool {
+        let allowed = stored_allowed(key.measure.name(), key.source, &key.area);
+        #[cfg(test)]
+        let allowed = allowed && self.narrower.as_ref().is_none_or(|check| check(key));
+        allowed
+    }
+
+    #[cfg(test)]
+    pub fn narrowed(check: impl Fn(&crate::store::Key) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            narrower: Some(std::sync::Arc::new(check)),
+        }
+    }
+}
+
+/// Independent artificial expiry times for exact price-source grants, only
+/// available to tests. The real production registry remains an outer guard.
+#[cfg(test)]
+pub(super) fn test_price_access(
+    expiries: &[(&'static str, i64)],
+    clock: std::sync::Arc<std::sync::atomic::AtomicI64>,
+) -> Access {
+    use crate::rights::{
+        AudiencePolicy, PRIVATE_LIVE_EUROPE_SCOPE, Permissions, Registry, ReviewedGrant,
+    };
+    let rows: Vec<_> = expiries
+        .iter()
+        .map(|&(provider, expires)| ReviewedGrant {
+            key: RightsKey {
+                provider,
+                series: "day-ahead-price",
+                scope: PRIVATE_LIVE_EUROPE_SCOPE,
+            },
+            audience: AudiencePolicy::Public,
+            permissions: Permissions {
+                ingest: true,
+                retain: true,
+                display: true,
+                export: true,
+                derive: true,
+            },
+            credit: Credit {
+                attribution: "Synthetic fixture",
+                terms: "https://example.invalid/terms",
+                source: "https://example.invalid/data",
+            },
+            evidence: "synthetic fixture only",
+            reviewed_at: 0,
+            review_expires_at: expires,
+        })
+        .collect();
+    Access::narrowed(move |key| {
+        if key.measure != crate::store::Measure::DayAheadPrice {
+            return true;
+        }
+        let viewer = Viewer::local_owner();
+        let rights = RightsKey {
+            provider: key.source,
+            series: "day-ahead-price",
+            scope: PRIVATE_LIVE_EUROPE_SCOPE,
+        };
+        let now = clock.load(std::sync::atomic::Ordering::SeqCst);
+        [
+            Operation::Ingest,
+            Operation::Retain,
+            Operation::ReadApi,
+            Operation::DerivativeApi,
+        ]
+        .into_iter()
+        .all(|op| Registry::new(&rows).test_authorize_at(rights, &viewer, op, now))
+    })
+}
+
+/// Resolve persisted series using its publisher, measure and scope. No rights
+/// are inferred from the presence of a row, nor from an unknown source name.
+pub(super) fn stored_allowed(measure: &str, source: &str, area: &crate::store::Area) -> bool {
+    let (kind, area, to) = area.columns();
+    metadata_allowed(measure, source, kind, area, to)
+}
+
+pub(super) fn metadata_allowed(
+    measure: &str,
+    source: &str,
+    kind: &str,
+    area: &str,
+    to: &str,
+) -> bool {
+    use crate::rights::{
+        PRIVATE_LIVE_EUROPE_SCOPE as EUROPE, PRIVATE_LIVE_SCOPE as SWEDEN,
+        private_live::PRIVATE_LIVE_POWER_SCOPE as POWER,
+    };
+    let (series, scopes): (&str, &[&str]) = match (measure, source) {
+        ("market_index_price", "elexon") => ("day-ahead-price", &[EUROPE]),
+        ("day_ahead_price", source) if source != "elexon" => ("day-ahead-price", &[EUROPE, SWEDEN]),
+        ("exchange_rate", _) => ("exchange-rate", &[EUROPE]),
+        ("physical_flow", _) => ("physical-flow", &[EUROPE, SWEDEN]),
+        ("transfer_capacity", "jao") => ("nordic-max-exchange", &[SWEDEN]),
+        ("transfer_capacity", _) => ("transfer-capacity", &[EUROPE]),
+        ("load", _) => ("total-load", &[POWER, SWEDEN]),
+        ("storage_load", _) => ("total-load", &[POWER]),
+        ("generation", _) => ("generation", &[POWER]),
+        ("settled_generation", _) => ("settled-production", &[POWER]),
+        ("daily_consumption", _) => ("settlement-consumption", &[SWEDEN]),
+        ("monthly_consumption", _) => ("monthly-use", &[SWEDEN]),
+        ("monthly_production", _) => ("monthly-production", &[POWER]),
+        _ => return false,
+    };
+    let swedish = |id: &str| ["SE_1", "SE_2", "SE3", "SE4"].contains(&id);
+    scopes.iter().any(|scope| {
+        (*scope != SWEDEN
+            || (matches!(kind, "zone" | "country" | "border")
+                && (swedish(area) || swedish(to) || (kind == "country" && area == "SE"))))
+            && allowed_in(scope, source, series).is_some()
+    })
 }
 
 pub(super) fn url(base: &str, query: &[(&str, &str)]) -> Url {

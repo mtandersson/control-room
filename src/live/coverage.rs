@@ -937,12 +937,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nordic_jao_capacity_uses_its_distinct_derivative_grant() {
+    async fn nordic_jao_capacity_retained_but_not_counted() {
         let store = Store::in_memory().await.unwrap();
         let now = DateTime::from_timestamp(1798732800, 0).unwrap();
         let from = now.timestamp().div_euclid(3600) * 3600 - 7 * DAY;
         let t = |s| DateTime::from_timestamp(s, 0).unwrap();
-        assert!(map_derivative("jao", "nordic-max-exchange").is_some());
+        assert!(map_derivative("jao", "nordic-max-exchange").is_none());
         assert!(map_derivative("jao", "transfer-capacity").is_none());
         let keys = [("SE3", "SE4", 3600), ("SE4", "SE3", 1800)]
             .into_iter()
@@ -966,14 +966,20 @@ mod tests {
             .iter()
             .find(|b| b.a == "SE3" && b.b == "SE4")
             .unwrap();
-        assert_eq!(
-            source(&border.forward_capacity, "jao").series[0].days[0].covered_seconds,
-            3600
-        );
-        assert_eq!(
-            source(&border.reverse_capacity, "jao").series[0].days[0].covered_seconds,
-            1800
-        );
+        for profile in [&border.forward_capacity, &border.reverse_capacity] {
+            assert!(profile.sources.iter().all(|s| s.source != "jao"));
+            assert!(profile.sources.iter().any(|s| s.source == "rebase-jao"));
+        }
+        let raw = store
+            .read(
+                Measure::TransferCapacity,
+                &Area::Border("SE3".into(), "SE4".into()),
+                t(from),
+                t(from + 3600),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw[0].values[0].value, 0.0);
     }
 
     #[tokio::test]

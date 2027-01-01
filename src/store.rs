@@ -64,7 +64,7 @@ pub enum Measure {
     MonthlyProduction,
 }
 impl Measure {
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::DayAheadPrice => "day_ahead_price",
             Self::MarketIndexPrice => "market_index_price",
@@ -92,7 +92,7 @@ pub enum Area {
     Currency(String),
 }
 impl Area {
-    fn columns(&self) -> (&'static str, &str, &str) {
+    pub(crate) fn columns(&self) -> (&'static str, &str, &str) {
         match self {
             Self::Zone(id) => ("zone", id, ""),
             Self::Country(id) => ("country", id, ""),
