@@ -82,7 +82,22 @@ try{
  await until('document.querySelector(".context-credit")?.textContent.includes("OpenFreeMap")');
  // The zones stay on top of the geographic context.
  assert.ok(await evaluate('document.querySelector("[data-zone=SE3]")!==null'));
- for(let i=0;i<10;i++){await evaluate('document.querySelector(".maplibregl-ctrl-zoom-in").click()');await delay(400);}
+ // The zoom control eases from the current camera position. Do not send
+ // another fixed-delay click while a slow software-rendered frame is still
+ // at the preceding zoom. Wait for actual native vector tile progress.
+ const highestTileZoom=()=>Math.max(-1,...remote.map(r=>r.zoom??-1));
+ async function waitForTileZoom(minimum){
+  const end=Date.now()+20000;
+  while(highestTileZoom()<minimum&&Date.now()<end)await delay(100);
+  assert.ok(highestTileZoom()>=minimum,`Expected intercepted tile zoom >= ${minimum}, reached ${highestTileZoom()}`);
+ }
+ await waitForTileZoom(0);
+ for(let clicks=0;highestTileZoom()<13&&clicks<14;clicks++){
+  const next=highestTileZoom()+1;
+  await evaluate('document.querySelector(".maplibregl-ctrl-zoom-in").click()');
+  await waitForTileZoom(next);
+ }
+ assert.ok(highestTileZoom()>=13,'native zoom progressed to street scale');
  await until('[...document.querySelectorAll(".place-marker.road")].some(e=>e.textContent==="Invented Road")');
  await delay(500);
  assert.ok(remote.some(r=>r.zoom>=12),'native street zoom requests after consent');
