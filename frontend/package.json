@@ -8,11 +8,15 @@
     "dev": "vite --host 127.0.0.1",
     "arrows": "vite --config arrow-editor/vite.config.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "build": "vite build"
+    "build": "vite build",
+    "format": "node format-ui.mjs --write",
+    "format:check": "node format-ui.mjs --check"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "prettier": "3.10.3",
+    "prettier-plugin-svelte": "4.2.0",
     "svelte": "^5.43.0",
     "svelte-check": "^4.3.0",
     "typescript": "~6.0.0",

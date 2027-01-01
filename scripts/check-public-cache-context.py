@@ -55,6 +55,8 @@ def check():
         "arrows": "vite --config arrow-editor/vite.config.ts",
         "check": "svelte-check --tsconfig ./tsconfig.json",
         "build": "vite build",
+        "format": "node format-ui.mjs --write",
+        "format:check": "node format-ui.mjs --check",
     })
     npm = json.loads((ROOT / "frontend/package-lock.json").read_text())
     for path, p in npm["packages"].items():
