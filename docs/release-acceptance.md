@@ -129,7 +129,7 @@ uses WebDriver BiDi directly; WebKitGTK uses its installed WebKitWebDriver and
 MiniBrowser. Node 24+ is required; no new JavaScript packages or provider
 credentials are needed. The smoke uses temporary profiles, a loopback-only
 fixture proxy and an empty working directory with `CONTROL_ROOM_OFFLINE=1`.
-It checks map rendering or explicit fallback, native SSE invalidation,
+The full Firefox headless and WebKitGTK smokes check map rendering or explicit fallback, native SSE invalidation,
 reconnection, polling fallback and tab reload recovery, actual SVG chart,
 physical link table, exact historical Map/Area permalink and
 frequency in all four synchronous grids with exact source credits, a mobile
@@ -146,6 +146,12 @@ claim for WebKit.
 FIREFOX_BIN=firefox node scripts/browser-release-smoke.mjs firefox target/debug/control-room
 LIBGL_ALWAYS_SOFTWARE=1 FIREFOX_SOFTWARE_WEBGL=1 \
   node scripts/browser-release-smoke.mjs firefox target/debug/control-room
+# Strict real headed Firefox WebGL desktop map. Software Mesa and an isolated
+# X11 display are required. The script starts at fixed 1280x900 window size,
+# records actual content viewport, fails if WebGL/map markers are unavailable,
+# and does not claim the separate headless mobile checks from this run.
+xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' \
+  node scripts/browser-release-smoke.mjs firefox-webgl target/debug/control-room
 # Native WebKitGTK, on a test display (Xvfb or an isolated desktop).
 WEBKIT_WEBDRIVER=WebKitWebDriver node scripts/browser-release-smoke.mjs webkit target/debug/control-room
 ```
@@ -153,10 +159,13 @@ WEBKIT_WEBDRIVER=WebKitWebDriver node scripts/browser-release-smoke.mjs webkit t
 Run exact historical UTC share/reload/back-forward (including DST), keyboard
 and touch regression in the Chromium suite. The automated release checks cover
 Chromium, native Firefox and native WebKitGTK; WebKitGTK is **not Apple Safari**.
-Use the separate `Release browser acceptance` workflow for the two native
-engines; it uses an exact checkout and builds once, verifies the same-run
-executable revision and checksum, then runs the two actual engines in parallel
-on Ubuntu 24.04. It uses the runner's installed Firefox and maintained Ubuntu
+Use the separate `Release browser acceptance` workflow for the two native engines; it uses an exact checkout and builds once, verifies the same-run
+executable revision and checksum, then runs three independent native jobs
+(headless Firefox, headed Firefox with required WebGL, WebKitGTK) in parallel
+on Ubuntu 24.04. The headed lane must show actual live/historical map markers
+and live marker updates; it cannot pass by falling back. It also checks native
+SSE, charts, deep links, forced fallback and offline Coverage without claiming
+a mobile viewport. It uses the runner's installed Firefox and maintained Ubuntu
 WebKitGTK packages (versions printed); no provider credentials or publishing
 permissions. See [runner toolchain](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)
 and [Ubuntu WebKitGTK driver](https://packages.ubuntu.com/noble/webkit2gtk-driver).
@@ -167,11 +176,12 @@ the release candidate; a missing/failed engine is not acceptance. This lane
 is not triggered per PR and does not change the required Chromium gate.
 No physical device or manual visual sign-off is required (#404). Record the
 actual engine versions, OS, viewport and failed steps. A no-WebGL result
-proves fallback only, not native map rendering. A 429px native minimum window
+proves fallback only, not native map rendering. The separate headed Firefox lane
+requires a real WebGL map. A native minimum window larger than 390px
 is not a 390px mobile check. The native browser smoke tests the same candidate revision as the four
 existing required Chromium shards. Locally they can use the same executable;
 the separate release workflow builds its own candidate once, then shares that
-checksummed executable between its two native engine jobs. On an isolated CI
+checksummed executable between its three native browser jobs. On an isolated CI
 worker with Node 24, Firefox, WebKitWebDriver and Xvfb installed, run the exact
 commands above (for WebKitGTK use `xvfb-run -a` or equivalent isolated display).
 These are automated assertions and do not require a reviewer to view the UI.

@@ -14,7 +14,9 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const [engine,binary='target/debug/control-room']=process.argv.slice(2);
-assert.ok(['firefox','webkit'].includes(engine),'Specify firefox or webkit');
+assert.ok(['firefox','firefox-webgl','webkit'].includes(engine),'Specify firefox, firefox-webgl or webkit');
+const headedWebgl=engine==='firefox-webgl';
+const isFirefox=engine==='firefox'||headedWebgl;
 const work=await mkdtemp(join(tmpdir(),'control-room-release-smoke-'));
 const children=[], servers=[];
 let browser;
@@ -73,9 +75,12 @@ async function firefox(proxyOrigin){
     'browser.safebrowsing.malware.enabled':false,'browser.safebrowsing.phishing.enabled':false,
     'network.proxy.type':1,'network.proxy.http':'127.0.0.1','network.proxy.http_port':9,'network.proxy.ssl':'127.0.0.1','network.proxy.ssl_port':9,
     'network.proxy.no_proxies_on':'localhost, 127.0.0.1','network.trr.mode':5,
-    ...(process.env.FIREFOX_SOFTWARE_WEBGL==='1'?{'webgl.force-enabled':true,'webgl.disable-fail-if-major-performance-caveat':true,'gfx.webrender.software':true}:{}),
+    ...((headedWebgl||process.env.FIREFOX_SOFTWARE_WEBGL==='1')?{'webgl.force-enabled':true,'webgl.disable-fail-if-major-performance-caveat':true,'gfx.webrender.software':true}:{}),
   }).map(([k,v])=>`user_pref(${JSON.stringify(k)},${JSON.stringify(v)});`).join('\n'));
-  const proc=launch(process.env.FIREFOX_BIN||'firefox',[...(process.env.FIREFOX_HEADFUL==='1'?[]:['--headless']),'--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank']);
+  // A real headed window can hang on BiDi setViewport before X11 maps
+  // it. For the strict desktop lane use startup dimensions and measure the
+  // resulting content viewport, not a requested window size.
+  const proc=launch(process.env.FIREFOX_BIN||'firefox',[...(headedWebgl?['--width','1280','--height','900']:['--headless']),'--no-remote','--profile',profile,'--remote-debugging-port','0','about:blank'],headedWebgl?{LIBGL_ALWAYS_SOFTWARE:'1',MOZ_ENABLE_WAYLAND:'0'}:{});
   const endpoint=await until('Firefox BiDi',()=>proc.output.match(/WebDriver BiDi listening on (ws:\/\/127\.0\.0\.1:\d+)/)?.[1],30000);
   const ws=new WebSocket(`${endpoint}/session`);await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
   let id=0;const pending=new Map(), errors=[], expectedStreamErrors=[];
@@ -93,6 +98,7 @@ async function firefox(proxyOrigin){
   });
   function call(method,params={}){return new Promise((ok,fail)=>{const key=++id,t=setTimeout(()=>{pending.delete(key);fail(Error(`${method} timeout`));},30000);pending.set(key,m=>{clearTimeout(t);m.type==='error'?fail(Error(`${method}: ${m.error} ${m.message}`)):ok(m.result);});ws.send(JSON.stringify({id:key,method,params}));});}
   const session=await call('session.new',{capabilities:{alwaysMatch:{}}});
+  if(headedWebgl)assert.equal(session.capabilities['moz:headless'],false,'strict Firefox WebGL must be headed');
   const ctx=(await call('browsingContext.getTree')).contexts[0].context;
   await call('session.subscribe',{events:['log.entryAdded']});
   const setSize=(width,height)=>call('browsingContext.setViewport',{context:ctx,viewport:{width,height},devicePixelRatio:1});
@@ -150,16 +156,32 @@ try {
       }else{res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);}
     });relay.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});res.on('close',()=>relay.destroy());req.pipe(relay);
   });
-  browser=await (engine==='firefox'?firefox(origin(proxy)):webkit());console.log(browser.description);
+  browser=await (isFirefox?firefox(origin(proxy)):webkit());console.log(browser.description);
   const {ev,open,setSize}=browser, url=origin(proxy);
   const wait=async(label,expression)=>{try{return await until(label,()=>ev(expression));}catch(e){throw Error(`${e.message}\nPage: ${await ev('document.body?.innerText.slice(0,1200)')}`);}};
   const activate=selector=>ev(`document.querySelector(${JSON.stringify(selector)}).click()||true`);
   const navigate=async label=>ev(`Array.from(document.querySelectorAll('nav[aria-label="Views"] button')).find(e=>e.textContent.trim()===${JSON.stringify(label)}).click()||true`);
   const marker=value=>`document.querySelector('.zone-marker[data-zone=SE4] span')?.textContent===${JSON.stringify(String(value))}`;
-  await setSize(1280,900);await open(url+'/');
+  if(!headedWebgl)await setSize(1280,900);
+  await open(url+'/');
+  const desktopViewport=await ev('JSON.stringify({width:innerWidth,height:innerHeight})');
+  const {width:desktopWidth,height:desktopHeight}=JSON.parse(desktopViewport);
+  console.log(`Desktop layout: ${desktopWidth}x${desktopHeight}px actual viewport`);
+  if(headedWebgl)assert.ok(desktopWidth>=900&&desktopHeight>=600,'strict WebGL lane requires a desktop content viewport');
   await wait('map data or explicit WebGL fallback',`${marker(84)} || document.querySelector('.map-fallback')?.textContent.includes('Map unavailable')`);
   const mapRendered=await ev(`Boolean(document.querySelector('.maplibregl-canvas') && document.querySelector('.zone-marker'))`);
   console.log(`Map WebGL rendering: ${mapRendered?'yes':'no (explicit fallback)'}`);
+  if(headedWebgl){
+    assert.equal(mapRendered,true,'strict headed Firefox WebGL lane requires a real rendered map');
+    const visibleContext=await ev(`(()=>{
+      const canvas=document.querySelector('.maplibregl-canvas'),priceMarker=document.querySelector('.zone-marker[data-zone=SE4]');
+      const visible=e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0&&getComputedStyle(e).visibility==='visible';
+      if(!visible(canvas)||!visible(priceMarker))return false;
+      const gl=canvas.getContext('webgl2')||canvas.getContext('webgl');
+      return Boolean(gl&&!gl.isContextLost()&&gl.drawingBufferWidth>0&&gl.drawingBufferHeight>0);
+    })()`);
+    assert.equal(visibleContext,true,'strict headed Firefox WebGL requires a visible canvas, price marker and live graphics context');
+  }
   await wait('live frequency',`document.querySelector('.topbar')?.innerText.includes('50.02')`);
   await until('native SSE subscription',()=>streams.length>0&&europeReads>=2);
   const previous=europeReads;price=85;writeEvent(streams.at(-1),['europe']);
@@ -218,32 +240,42 @@ try {
   await wait('Area exact historical time',`document.querySelector('.selected-time[data-at]')?.getAttribute('data-at')===${JSON.stringify(iso(selected))}`);
   await until('Area stored-only request',()=>historyRequests.slice(areaStart).some(r=>r.at===iso(selected)&&r.zone==='SE4'&&r.storedOnly==='true'));
   await open(bookmark); await wait('map historical frequency again',measured('.topbar .historical-frequency','NSA','Nordic grid',50.06));
-  console.log('Historical selection / frequency OK'); await setSize(390,844);
-  const continental=url+'/?view=area&zone=DE_LU&at='+encodeURIComponent(iso(selected));
-  await open(continental);
-  const hist='.topbar .historical-frequency';
-  await wait('mobile selected historical Continental grid',measured(hist,'CESA','Continental grid',49.75));
-  await activate(hist+' summary');
-  await wait('mobile historical exact source credit',`document.querySelector(${JSON.stringify(hist+' .frequency-popover')})?.innerText.includes(${JSON.stringify(source('rebase-mavir').attribution)})`);
-  assert.equal(await ev(`(()=>{const r=document.querySelector(${JSON.stringify(hist+' .frequency-popover')}).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.width>0})()`),true,'frequency popover remains within the viewport');
-  historicalMissingArea='CESA';await open(continental);
-  await wait('missing Continental sample does not substitute another area',`document.querySelector(${JSON.stringify(hist)})?.dataset.area==='CESA' && document.querySelector(${JSON.stringify(hist+' .frequency-unavailable')})!==null`);
-  historicalMissingArea=null;await open(bookmark);
-  await wait('mobile layout',`innerWidth<=680 && Boolean(document.querySelector('.nav-toggle')?.getClientRects().length)`);
-  const mobileWidth=await ev('innerWidth'); console.log(`Mobile layout: ${mobileWidth}px actual viewport${mobileWidth!==390?' (native window constrained; 390px not verified)':''}`);
-  assert.equal(await ev(`document.documentElement.scrollWidth<=document.documentElement.clientWidth`),true,'no page overflow at mobile width');
-  await activate('.nav-toggle');await wait('mobile menu',`document.querySelector('.nav-toggle').getAttribute('aria-expanded')==='true'`);
-  await navigate('Sources');await wait('Sources catalogue',`document.body.innerText.includes('Data sources') && document.body.innerText.includes('ENTSO-E')`);
-  console.log('Mobile navigation / Sources OK'); await setSize(1280,900);await open(url+'/?without_webgl=1');
+  console.log('Historical selection / frequency OK');
+  if(!headedWebgl){
+    await setSize(390,844);
+    const continental=url+'/?view=area&zone=DE_LU&at='+encodeURIComponent(iso(selected));
+    await open(continental);
+    const hist='.topbar .historical-frequency';
+    await wait('mobile selected historical Continental grid',measured(hist,'CESA','Continental grid',49.75));
+    await activate(hist+' summary');
+    await wait('mobile historical exact source credit',`document.querySelector(${JSON.stringify(hist+' .frequency-popover')})?.innerText.includes(${JSON.stringify(source('rebase-mavir').attribution)})`);
+    assert.equal(await ev(`(()=>{const r=document.querySelector(${JSON.stringify(hist+' .frequency-popover')}).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.width>0})()`),true,'frequency popover remains within the viewport');
+    historicalMissingArea='CESA';await open(continental);
+    await wait('missing Continental sample does not substitute another area',`document.querySelector(${JSON.stringify(hist)})?.dataset.area==='CESA' && document.querySelector(${JSON.stringify(hist+' .frequency-unavailable')})!==null`);
+    historicalMissingArea=null;await open(bookmark);
+    await wait('mobile layout',`innerWidth<=680 && Boolean(document.querySelector('.nav-toggle')?.getClientRects().length)`);
+    const mobileWidth=await ev('innerWidth'); console.log(`Mobile layout: ${mobileWidth}px actual viewport${mobileWidth!==390?' (native window constrained; 390px not verified)':''}`);
+    assert.equal(await ev(`document.documentElement.scrollWidth<=document.documentElement.clientWidth`),true,'no page overflow at mobile width');
+    await activate('.nav-toggle');await wait('mobile menu',`document.querySelector('.nav-toggle').getAttribute('aria-expanded')==='true'`);
+    await navigate('Sources');await wait('Sources catalogue',`document.body.innerText.includes('Data sources') && document.body.innerText.includes('ENTSO-E')`);
+    console.log('Mobile navigation / Sources OK');
+    await setSize(1280,900);
+  }else{
+    // The full headless Firefox lane still proves mobile and fallback.
+    // Do not claim a mobile viewport from this fixed-size headed window.
+    await navigate('Sources');await wait('Sources catalogue',`document.body.innerText.includes('Data sources') && document.body.innerText.includes('ENTSO-E')`);
+    console.log('Headed Firefox desktop map and Sources verified; mobile covered in separate headless Firefox lane');
+  }
+  await open(url+'/?without_webgl=1');
   await wait('forced WebGL fallback',`document.querySelector('.map-fallback')?.textContent.includes('Map unavailable')`);
   await navigate('Links');await wait('fallback link table',`document.body.innerText.includes('3,800')`);
   // The actual offline server, without any injected measurement fixtures.
   await open(upstream+'/?view=coverage');await wait('real offline coverage',`document.body.innerText.includes('Coverage')&&document.body.innerText.toLowerCase().includes('offline')`);
-  if(engine==='firefox'){
+  if(isFirefox){
     assert.deepEqual(browser.errors,[]);
     console.log(`Firefox intentional rejected-stream diagnostics: ${browser.expectedStreamErrors.length}; unexpected JavaScript errors: 0`);
   }
-  console.log('PASS: navigation, map/fallback, SVG chart, physical link, exact historical Map/Area permalink, four synchronous-grid labels/source credits and missing history, native SSE refresh/reconnect, polling fallback, tab reload recovery, mobile nav/no horizontal overflow, sources, forced WebGL fallback, genuine offline Coverage.');
+  console.log(headedWebgl?'PASS: strict real headed Firefox WebGL desktop map, live/history marker updates, navigation, SVG chart, physical link, exact historical Map/Area permalink, four synchronous-grid labels/source credits, native SSE refresh/reconnect, polling fallback, tab reload recovery, Sources, forced WebGL fallback, genuine offline Coverage.':'PASS: navigation, map/fallback, SVG chart, physical link, exact historical Map/Area permalink, four synchronous-grid labels/source credits and missing history, native SSE refresh/reconnect, polling fallback, tab reload recovery, mobile nav/no horizontal overflow, sources, forced WebGL fallback, genuine offline Coverage.');
 } finally {
   if(browser) await browser.close().catch(()=>{});
   await cleanup();
