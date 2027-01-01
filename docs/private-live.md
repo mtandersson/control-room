@@ -821,14 +821,18 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   range of stored day-ahead prices in €/MWh without contacting any provider.
   Use whole-second RFC 3339 times, a maximum span of 91 days, and no more
   than three days into the future (only already published auction prices).
-  Up to two days it returns native delivery intervals; wider windows up to
+  Up to two days it returns native delivery intervals (at most 1,000 actual
+  observations; denser windows use hourly means); wider windows up to
   seven days return duration-weighted hourly means, beyond that Stockholm
   calendar-day means (including 23/25-hour days). The displayed interval
   bounds, covered seconds, partial flag and first actual `sample_at` are
   explicit. A missing value is null, not zero; a coarse mean is never used
   as a historic instantaneous price. The price-source precedence and local
   daily exchange rates are retained, and GB's within-day market index is
-  not substituted for its day-ahead auction.
+  not substituted for its day-ahead auction. Selecting a past chart observation
+  requests the Europe snapshot with `stored_only=true`, which uses existing
+  cached/stored values without scheduling missing-flow reads. Ordinary map
+  requests keep their gap recovery.
 - `GET /api/v1/live/europe` has the map. `GET /api/v1/live/se` has what only
   Sweden has: consumption, settled and monthly figures, the SouthWest Link, how
   its sources are doing, and the prices of all four zones from the start of
