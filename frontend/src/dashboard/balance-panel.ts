@@ -14,6 +14,15 @@ const GROUPS = [
   ] },
 ] as const satisfies readonly { key: 'in'|'out'; label: string; parts: readonly { key: BalancePart; label: string }[] }[];
 
+const summaryNumbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
+/** Presentation only: keep the sign of a nonzero amount that would round to
+ * zero at this precision. The panel retains the full measured values. */
+export function formatSignedBalanceMw(mw: number): string {
+  if (mw === 0) return '0';
+  const magnitude = Math.abs(mw);
+  return `${mw < 0 ? '-' : '+'}${magnitude < 0.05 ? '<0.1' : summaryNumbers.format(magnitude)}`;
+}
+
 /** A single scale and hour for the operator panel. Unknown readings stay
  * absent: a missing border is not a measured zero, nor is missing charging. */
 export function balancePanel(balance: Balance, stale: boolean, waiting: boolean, connected: boolean) {

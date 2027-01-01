@@ -1,14 +1,11 @@
 <script lang="ts">
-  import type { BalancePart, balancePanel } from './balance-panel';
+  import { formatSignedBalanceMw, type BalancePart, type balancePanel } from './balance-panel';
   import { formatInstant, formatValue } from './model';
   let { panel, at, difference, reasons, showUnavailableResidual = false }: {
     panel: ReturnType<typeof balancePanel>; at: number|null; difference: number|null;
     reasons?: Partial<Record<BalancePart,string>>; showUnavailableResidual?:boolean;
   } = $props();
   const time = (ms: number) => formatInstant(new Date(ms).toISOString());
-  const signed = (mw: number) => `${mw > 0 ? '+' : ''}${formatValue(mw)}`;
-  // As with connection magnitudes, don't label a tiny but nonzero flow zero.
-  const signedNet = (mw: number) => mw !== 0 && Math.abs(mw) < 0.001 ? `${mw < 0 ? '-' : '+'}<0.001` : signed(mw);
   const direction = $derived(panel.net === null ? 'missing' : panel.net < 0 ? 'import' : panel.net > 0 ? 'export' : 'balanced');
 </script>
 <div class="operator-panel">
@@ -38,11 +35,11 @@
       </div>
       <div class="exchange" data-direction={direction} role="group" aria-label="Net exchange">
         <h4>Net exchange</h4>
-        <strong class="net">{panel.net === null ? '—' : signedNet(panel.net)} <small>MW</small></strong>
+        <strong class="net">{panel.net === null ? '—' : formatSignedBalanceMw(panel.net)} <small>MW</small></strong>
         <p class="net-status">{panel.netStatus}</p>
         <p class="formula">Export − import</p>
         {#if difference !== null}
-          <div class="residual"><span>Not accounted for (in − out)</span><strong>{signed(difference)} MW</strong></div>
+          <div class="residual"><span>Not accounted for (in − out)</span><strong>{formatSignedBalanceMw(difference)} MW</strong></div>
         {:else if showUnavailableResidual}
           <div class="residual"><span>Not accounted for (in − out)</span><strong>Unavailable</strong></div>
         {/if}
