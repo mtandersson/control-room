@@ -39,11 +39,11 @@
   {/each}</ul>
   {#if ranges.length}
     <p class="key"><span><b></b> Normal for the hour</span><span class="above">▲ above</span><span class="below">▼ below normal</span></p>
-    {#if historical}<p>Normal is the median at the same local hour, ±15 calendar days in up to three prior years; at least 15 complete days in each of two seasons. Above and below are outside the 5–95% range.</p>
+    {#if historical}<p>Normal is the median at the same local hour, ±15 calendar days in up to three prior years. It requires 30 comparable days across at least two years. Above and below are outside the 5–95% range.</p>
     {:else}<p>Normal is the middle value at the same hour, within 15 days of today's date, in up to three earlier years. Above and below are outside what nine days in ten had.</p>{/if}
   {:else if historical?.frame?.usual.unavailable}<p>{historical.frame.usual.unavailable}</p>
   {:else if usual?.reading}<p>Reading earlier years to show what is normal…</p>{/if}
-  {#if historical}<p>Completed hour from {formatInstant(mix.at!)}. Normal uses stored values as of the selected cutoff; later imports or revisions are excluded. Actual readings may have been revised.</p>
+  {#if historical}<p>Completed hour from {formatInstant(mix.at!)}. Normal uses the latest stored readings for the same local hour in prior years.</p>
   {:else}
   {#if behind}<p class="behind">The source is late: most values are from {formatInstant(mix.at!)}.</p>{/if}
   <p>{production?.generation_name}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'stale' ? '. Last refresh failed; showing earlier values.' : production?.generation_status === 'pending' ? '. Awaiting a reading.' : ''}</p>

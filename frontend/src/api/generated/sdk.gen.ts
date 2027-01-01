@@ -177,8 +177,8 @@ export const getUsual = <ThrowOnError extends boolean = false>(options: Options<
  *
  * The 24 completed UTC hours before the selected exclusive boundary. Every
  * component is aligned to a full hour and carries its own source. The selected
- * hour also has a stored-only prior-year usual-production baseline with as-of
- * availability and comparable-sample coverage. No network
+ * hour also has a stored-only prior-year usual-production baseline with
+ * comparable-sample coverage. No network
  * request is made; unavailable readings remain missing, never zero.
  */
 export const getZoneHistory = <ThrowOnError extends boolean = false>(options: Options<GetZoneHistoryData, ThrowOnError>): RequestResult<GetZoneHistoryResponses, GetZoneHistoryErrors, ThrowOnError> => (options.client ?? client).get<GetZoneHistoryResponses, GetZoneHistoryErrors, ThrowOnError>({ url: '/api/v1/live/zone-history', ...options });

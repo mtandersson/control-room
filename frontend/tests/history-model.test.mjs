@@ -100,7 +100,7 @@ test('historical attribution follows measured contributors per metric and compar
   assert.equal(result.day.hours,23);
 });
 
-test('historical mix preserves measured zero, missing and flagged rows, and uses only matching as-of normal ranges', async () => {
+test('historical mix preserves measured zero, missing and flagged rows, and uses only matching historical normal ranges', async () => {
   const {historicalMix}=await import('../src/dashboard/history-model.ts');
   const alternate={...source,source:'https://example.invalid/another'};
   const f=frame(i=>hour(i,{generation:[

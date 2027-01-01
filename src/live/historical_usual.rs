@@ -3,7 +3,7 @@
 use super::{
     history::{HistoryReading, hourly},
     origins::{self, Kind},
-    usual::{Usual, quantile},
+    usual::{Usual, quantile, sufficient_history},
 };
 use crate::{
     rights::{
@@ -21,11 +21,8 @@ use std::collections::BTreeMap;
 
 const YEARS: u32 = 3;
 const SIDE_DAYS: i64 = 15;
-const MIN_SEASON: usize = 15;
-const MIN_SEASONS: usize = 2;
 
-/// Counts for one prior-year season. A season is used only if at least
-/// 15 comparable day-hours survive the time, scope and availability checks.
+/// Counts for one prior-year season.
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct HistoricalUsualSeason {
@@ -33,7 +30,7 @@ struct HistoricalUsualSeason {
     year: i32,
     /// Unambiguous local day-hours available to compare, at most 31.
     eligible_days: usize,
-    /// Complete retained day-hours not flagged as estimated, written by the cutoff.
+    /// Complete retained day-hours not flagged as estimated.
     /// A source may label its measured readings preliminary; see its credit.
     comparable_days: usize,
     /// Whether this season contributes to the quantiles.
@@ -63,9 +60,7 @@ struct HistoricalUsualType {
 }
 
 /// Seasonal baseline for the last completed hour of the historical frame.
-/// Only still-retained observations written by the selected cutoff can be used.
-/// A later revision replaces the prior observation in SQLite; it is excluded,
-/// never reconstructed. The actual history frame may itself show later revisions.
+/// Uses the latest stored observations, including later imports and revisions.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 pub(super) struct HistoricalUsual {
@@ -241,8 +236,7 @@ fn matching_source(
 
 // Read only the approved (source,type) pairs and up to 93 candidate windows.
 // The predecessor may overlap the start; the per-series primary-key range
-// avoids scanning the intervening years. The latest stored revision is not
-// evidence of what was known then if written after the selected cutoff.
+// avoids scanning the intervening years.
 const SAMPLES:&str="
 WITH wanted AS (
  SELECT json_extract(value,'$[0]') AS source,json_extract(value,'$[1]') AS variant FROM json_each(?1)
@@ -259,7 +253,7 @@ SELECT s.source,s.variant,h.start_s,o.start_s,o.end_s,o.value,o.estimated
 FROM selected s CROSS JOIN hours h CROSS JOIN observations o ON o.series_id=s.id
  AND o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<h.start_s),h.start_s)
  AND o.start_s<h.start_s+3600 AND o.end_s>h.start_s
- AND o.end_s<=?4 AND o.written_s<=?4
+ AND o.end_s<=?4
 ORDER BY s.id,h.start_s,o.start_s";
 
 type Samples = BTreeMap<(String, String, i64), Vec<Value>>;
@@ -350,15 +344,14 @@ fn summarize(
     for (s, days) in seasons.iter_mut().zip(&by_season) {
         s.comparable_days = days.len();
     }
-    let enough = by_season
-        .iter()
-        .filter(|days| days.len() >= MIN_SEASON)
-        .count()
-        >= MIN_SEASONS;
+    let enough = sufficient_history(
+        by_season.iter().map(Vec::len).sum(),
+        by_season.iter().filter(|days| !days.is_empty()).count(),
+    );
     let mut included = Vec::new();
     if enough {
         for (s, days) in seasons.iter_mut().zip(by_season) {
-            if days.len() >= MIN_SEASON {
+            if !days.is_empty() {
                 s.used = true;
                 included.extend(days);
             }
@@ -370,8 +363,16 @@ fn summarize(
         normal: quantile(&included, 0.5),
         high: quantile(&included, 0.95),
     });
-    HistoricalUsualType{kind:kind.into(),range,source:range.map(|_|credit),days:included.len(),seasons,
-        unavailable:(!enough).then(||"Insufficient retained as-of history: at least 15 comparable days in each of two prior-year seasons are required.".into())}
+    HistoricalUsualType {
+        kind: kind.into(),
+        range,
+        source: range.map(|_| credit),
+        days: included.len(),
+        seasons,
+        unavailable: (!enough).then(|| {
+            "Normal requires at least 30 comparable days across at least two prior years.".into()
+        }),
+    }
 }
 
 pub(super) async fn baseline(
@@ -512,7 +513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retained_same_source_as_of_only_balanced_seasons_zero_and_negative() {
+    async fn same_source_history_includes_late_revisions_and_backfills() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-01-15T13:00:00Z");
         let cal = calendar(timezone("SE4").unwrap(), at).unwrap();
@@ -565,7 +566,7 @@ mod tests {
             )
             .await;
         // A later changed revision replaces one earlier observation, and a
-        // later backfill supplies a different day. Neither was retained as of at.
+        // later backfill supplies a different day.
         store
             .save(
                 Answer::new(
@@ -587,26 +588,23 @@ mod tests {
             r.range,
             Some(Usual {
                 low: -10.0,
-                normal: -5.0,
+                normal: 0.0,
                 high: 0.0
             })
         );
-        assert_eq!(r.days, 30);
+        assert_eq!(r.days, 46);
         assert_eq!(
             r.seasons
                 .iter()
                 .map(|s| (s.comparable_days, s.used))
                 .collect::<Vec<_>>(),
-            [(15, true), (15, true), (14, false)]
+            [(17, true), (15, true), (14, true)]
         );
         assert!(r.source.is_some() && r.unavailable.is_none());
         let earlier = baseline(&store, "SE4", at - Duration::days(2), &[reading(kind)])
             .await
             .unwrap();
-        assert!(
-            earlier.types[0].range.is_none(),
-            "written later than the earlier selected cutoff"
-        );
+        assert_eq!(earlier.types[0].range, r.range);
         let mut estimate = reading(kind);
         estimate.estimated = true;
         let mut partial = reading(kind);
@@ -616,6 +614,54 @@ mod tests {
         for r in [estimate, partial, absent] {
             let frame = baseline(&store, "SE4", at, &[r]).await.unwrap();
             assert!(frame.types[0].range.is_none() && frame.types[0].unavailable.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn moving_back_uses_adjacent_days_from_the_selected_prior_year_windows() {
+        let store = Store::in_memory().await.unwrap();
+        let at = instant("2025-06-20T13:00:00Z");
+        let shifted = at - Duration::hours(101);
+        let kind = "solar";
+        let target = key(Measure::Generation, "rebase-entsoe", kind);
+        let mut points = Vec::new();
+        for (hour, mw) in [(at, 10.0), (shifted, 42.0)] {
+            let start = hour - Duration::hours(1);
+            // 16 + 14 days qualify, including both edges of the window.
+            for day in -15..=0 {
+                points.push(value(
+                    start - Months::new(12) + Duration::days(day),
+                    mw,
+                    false,
+                ));
+            }
+            for day in 2..=15 {
+                points.push(value(
+                    start - Months::new(24) + Duration::days(day),
+                    mw,
+                    false,
+                ));
+            }
+            points.push(value(
+                start - Months::new(24) + Duration::days(16),
+                999.0,
+                false,
+            ));
+            points.push(value(start + Duration::days(1), 999.0, false));
+        }
+        store
+            .save(
+                Answer::new("other-years", vec![(target, points)]),
+                at + Duration::days(2),
+            )
+            .await;
+        for (hour, expected) in [(at, 10.0), (shifted, 42.0)] {
+            let frame = baseline(&store, "SE4", hour, &[reading(kind)])
+                .await
+                .unwrap();
+            let row = &frame.types[0];
+            assert_eq!(row.days, 30);
+            assert_eq!(row.range.unwrap().normal, expected);
         }
     }
 
