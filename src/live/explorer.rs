@@ -83,13 +83,27 @@ impl utoipa::PartialSchema for Observation {
 #[cfg(test)]
 impl utoipa::ToSchema for Observation {}
 
+/// Identity of a raw observation whose native Grid delivery interval is unverified.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+struct LegacyRow {
+    /// ID of this stored series.
+    series_id: i64,
+    /// Beginning of the raw stored interval in Unix seconds.
+    start_s: i64,
+}
+
 /// What is stored of the chosen series in a window of time.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredSummary))]
 pub(super) struct Summary {
-    /// Seconds with a value inside the window, summed over the series.
+    /// Seconds with a non-legacy value inside the window, summed over the series.
     covered: i64,
+    /// Seconds of stored legacy Grid intervals, excluded from covered.
+    legacy_unverified: Option<i64>,
+    /// Native interval provenance for observations in points, keyed by series ID and start.
+    legacy_rows: Option<Vec<LegacyRow>>,
     /// Stored values that touch the window.
     count: i64,
     /// The values, by series and then time. Empty when more than 8 series were
@@ -104,6 +118,8 @@ pub(super) struct Page {
     /// At most 100, or 50,000 with `export`. A span without a value is a row
     /// too.
     rows: Vec<Observation>,
+    /// Native interval provenance for observations in this page, keyed by series ID and start.
+    legacy_rows: Option<Vec<LegacyRow>>,
     /// Where the next page begins: send it as `after`. Null on the last page.
     #[cfg_attr(test, schema(required = true))]
     next: Option<Cursor>,
@@ -217,9 +233,9 @@ async fn chart(
 async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
     let ids = json!(w.ids).to_string();
     let mut tx = store.reader_pool().begin().await?;
-    let (covered, count): (i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+    let (covered, legacy_unverified, count): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
         "{READ}
-    SELECT coalesce(sum(min(end_s,?3)-max(start_s,?2)),0),count(*) FROM stored"
+    SELECT coalesce(sum(CASE WHEN grid_interval_unverified=0 THEN min(end_s,?3)-max(start_s,?2) ELSE 0 END),0),coalesce(sum(CASE WHEN grid_interval_unverified=1 THEN min(end_s,?3)-max(start_s,?2) ELSE 0 END),0),count(*) FROM stored"
     )))
     .bind(&ids)
     .bind(w.from)
@@ -227,15 +243,22 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
     .fetch_one(&mut *tx)
     .await?;
     let points = if w.ids.len() <= 8 && count <= 5000 {
-        sqlx::query_as::<_,(i64,i64,i64,f64,i64,i64)>(AssertSqlSafe(format!("{READ}
-        SELECT series_id,start_s,end_s,value,estimated,written_s FROM stored ORDER BY series_id,start_s")))
+        sqlx::query_as::<_,(i64,i64,i64,f64,i64,i64,i64)>(AssertSqlSafe(format!("{READ}
+        SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM stored ORDER BY series_id,start_s")))
             .bind(ids).bind(w.from).bind(w.to).fetch_all(&mut *tx).await?
     } else {
         vec![]
     };
+    let mut legacy_rows = Vec::new();
     let points = points
         .into_iter()
-        .map(|(series, start, end, value, estimated, written)| {
+        .map(|(series, start, end, value, estimated, written, legacy)| {
+            if legacy == 1 {
+                legacy_rows.push(LegacyRow {
+                    series_id: series,
+                    start_s: start,
+                });
+            }
             Observation(
                 series,
                 start,
@@ -248,6 +271,8 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
         .collect();
     Ok(Summary {
         covered,
+        legacy_unverified: Some(legacy_unverified),
+        legacy_rows: Some(legacy_rows),
         count,
         points,
     })
@@ -260,7 +285,7 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
 /// - `source`: the provider.
 /// - `variant`: type of production or measure of capacity.
 /// - `value`: the value.
-/// - `status`: `Estimated`, `Missing` or `Recorded`.
+/// - `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.
 /// - `written`: when the value was stored.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -361,7 +386,7 @@ struct Request {
     /// `next` from the page before, asked for with the same filters and order.
     /// Null or omitted gives the first page.
     after: Option<Cursor>,
-    /// Only rows that are `Recorded`, `Estimated` or `Missing`. Null or omitted
+    /// Only rows that are `Recorded`, `Estimated`, `Unverified legacy` or `Missing`. Null or omitted
     /// gives all.
     status: Option<String>,
     /// Only values of at least this, in the unit of the series. Leaves out
@@ -414,12 +439,12 @@ edges AS (
  UNION ALL SELECT id,?3,?3 FROM selected
 ), gaps AS (
  SELECT series_id,lag(end_s,1,?2) OVER(PARTITION BY series_id ORDER BY start_s) AS lo,start_s AS hi FROM edges
-), spans(series_id,start_s,end_s,value,estimated,written_s) AS (
- SELECT series_id,start_s,end_s,value,estimated,written_s FROM stored
- UNION ALL SELECT series_id,lo,hi,NULL,NULL,NULL FROM gaps WHERE lo<hi
+), spans(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) AS (
+ SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM stored
+ UNION ALL SELECT series_id,lo,hi,NULL,NULL,NULL,NULL FROM gaps WHERE lo<hi
 ), labeled AS (
  SELECT spans.*,area||CASE WHEN to_area='' THEN '' ELSE ' → '||to_area END AS place,source,variant,
- CASE estimated WHEN 0 THEN 'Recorded' WHEN 1 THEN 'Estimated' ELSE 'Missing' END AS status
+ CASE WHEN grid_interval_unverified=1 THEN 'Unverified legacy' WHEN estimated=0 THEN 'Recorded' WHEN estimated=1 THEN 'Estimated' ELSE 'Missing' END AS status
  FROM spans JOIN selected ON selected.id=series_id
 )";
 async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
@@ -430,7 +455,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
     let key = q.sort.column();
     let (dir, op) = if q.desc { ("DESC", "<") } else { ("ASC", ">") };
     let sql=format!("{READ}{INTERVALS}
-    SELECT series_id,start_s,end_s,value,estimated,written_s,{key} AS sort_key FROM labeled
+    SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified,{key} AS sort_key FROM labeled
     WHERE (?4 IS NULL OR status=?4) AND (?5 IS NULL OR value>=?5) AND (?6 IS NULL OR value<=?6)
     AND (?7='' OR instr(lower(place||' '||source||' '||variant||' '||coalesce(value,'')),lower(?7))>0)
     AND (?8 IS NULL OR ({key} IS NULL AND ?9 IS NOT NULL) OR {key} {op} ?9
@@ -458,10 +483,14 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
         .fetch_all(store.reader_pool())
         .await?;
     let mut items = Vec::new();
+    let mut legacy_rows = Vec::new();
     let mut next = None;
     for r in rows.iter().take(limit) {
         let series_id = r.try_get::<i64, _>(0)?;
         let start_s = r.try_get::<i64, _>(1)?;
+        if r.try_get::<Option<i64>, _>(6)? == Some(1) {
+            legacy_rows.push(LegacyRow { series_id, start_s });
+        }
         items.push(Observation(
             series_id,
             start_s,
@@ -473,12 +502,12 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
         if items.len() == limit && rows.len() > limit {
             let key = match q.sort {
                 Sort::Start | Sort::Written => r
-                    .try_get::<Option<i64>, _>(6)?
+                    .try_get::<Option<i64>, _>(7)?
                     .map_or(CursorKey::Null, CursorKey::Integer),
                 Sort::Value => r
-                    .try_get::<Option<f64>, _>(6)?
+                    .try_get::<Option<f64>, _>(7)?
                     .map_or(CursorKey::Null, CursorKey::Number),
-                _ => CursorKey::Text(r.try_get::<String, _>(6)?),
+                _ => CursorKey::Text(r.try_get::<String, _>(7)?),
             };
             next = Some(Cursor {
                 key,
@@ -487,7 +516,11 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
             });
         }
     }
-    Ok(Page { rows: items, next })
+    Ok(Page {
+        rows: items,
+        legacy_rows: Some(legacy_rows),
+        next,
+    })
 }
 
 #[cfg(test)]
@@ -518,8 +551,8 @@ mod tests {
         let store = Store::in_memory().await.unwrap();
         sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','SE3','SE4','','a','MW'),(2,'physical_flow','border','SE3','SE4','','b','MW');
  WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
- INSERT INTO observations SELECT 1,i*60,i*60+60,CASE i WHEN 0 THEN -2.0 ELSE 0.0 END,0,123 FROM n;
- INSERT INTO observations VALUES(2,120,180,4.0,1,124);").execute(store.reader_pool()).await.unwrap();
+ INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) SELECT 1,i*60,i*60+60,CASE i WHEN 0 THEN -2.0 ELSE 0.0 END,0,123 FROM n;
+ INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(2,120,180,4.0,1,124);").execute(store.reader_pool()).await.unwrap();
         store
     }
     #[tokio::test]
@@ -684,9 +717,9 @@ mod tests {
                 let expected = if !accepted {
                     json!({"code":"invalid_request","message":"Choose a time span of at most 24 hours."})
                 } else if path == "/api/v1/live/data" {
-                    json!({"rows":[],"next":null})
+                    json!({"rows":[],"next":null,"legacy_rows":[]})
                 } else {
-                    json!({"covered":0,"count":0,"points":[]})
+                    json!({"covered":0,"legacy_unverified":0,"legacy_rows":[],"count":0,"points":[]})
                 };
                 assert_eq!(response, expected, "{path}, {from}..{to}");
             }

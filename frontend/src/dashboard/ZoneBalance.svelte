@@ -45,6 +45,7 @@
   {:else}
     <p>{error || (production?.generation_status === 'pending' || production?.consumption_status === 'pending' ? 'Awaiting the first power readings…' : balance ? 'No values for this zone.' : 'Reading production and flows…')}</p>
   {/if}
+  {#if !historical && production?.unverified_hours?.length}<p class="warn">Unverified legacy Grid intervals excluded from confirmed energy totals. Inspect raw readings in Data.</p>{/if}
   {#if day}
     <div class="day"><h4>Last 24 hours</h4><span class="coverage" aria-hidden="true"><i style:width={`${day.hours / 24 * 100}%`}></i></span></div>
     <p>{day.hours}/24 {historical ? 'comparable hours' : 'complete hours compared'}, window ending {time(day.end)}.{#if day.last !== null && day.last + 3_600_000 < day.end} Latest comparable hour started {time(day.last)}.{/if}</p>

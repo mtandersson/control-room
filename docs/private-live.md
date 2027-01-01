@@ -930,6 +930,9 @@ each daily bucket. The catalog is the denominator of signed physical links;
 directional capacities are separate. A configured reader may still have no
 observations. The latest stored completed interval, not the last successful
 request, supplies the observed age; the UI labels an age over 24 hours stale.
-Earlier Grid API imports may have inferred intervals across null gaps, so
-coverage of those stored records is not verification of upstream completeness.
+Earlier Grid API imports may have inferred intervals across null gaps.
+Migration 5 retains them as unverified, excludes them from measured coverage
+and counts the legacy seconds separately. Data explorer and CSV retain the
+raw value and label; plots leave its interval blank. This classification is
+conservative rather than evidence of upstream completeness.
 A collector/backfill configuration indicator describes settings, not progress.

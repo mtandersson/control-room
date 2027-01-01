@@ -20,6 +20,12 @@ export type Balance = {
   day: DayBalance;
 };
 const HOUR = 3_600_000;
+/** Stored legacy intervals cannot establish the complete roster for these hours. */
+const confirmedHours = (data: Production, points: Interval[]): Hours => {
+  const hours = hourly(points);
+  for (const start of data.unverified_hours ?? []) hours.delete(start * 1000);
+  return hours;
+};
 
 /** Means of the hours that are covered in full. Sources report per 5, 15, 30
  * or 60 minutes, so an hour is the shortest period they have in common. */
@@ -123,12 +129,12 @@ function loadOf(production: Production) {
 /** What a zone produced, exchanged and used in the newest hour that all of it
  * is reported for. `flows` holds each of the zone's borders once. */
 export function zoneBalance(zone: string, production: Production, flows: FlowSeries[], now = Date.now()): Balance {
-  const named = (list: Production['generation']) => list.map(s => ({ name: typeName(s.type), type: s.type, hours: hourly(s.points) }));
-  const types = generationOf(production).map(s => ({ ...s, name: typeName(s.type), hours: hourly(s.points) }));
+  const named = (list: Production['generation']) => list.map(s => ({ name: typeName(s.type), type: s.type, hours: confirmedHours(production,s.points) }));
+  const types = generationOf(production).map(s => ({ ...s, name: typeName(s.type), hours: confirmedHours(production,s.points) }));
   const generation = types, used = named(production.consumption);
-  const { whole, short } = loadOf(production), load = hourly(whole);
+  const { whole, short } = loadOf(production), load = confirmedHours(production,whole);
   const stores = used.filter(s => s.type !== 'load');
-  const borders = flows.map(f => ({ name: `flow ${shortZone(f.a)}–${shortZone(f.b)}`, sign: f.b === zone ? 1 : -1, hours: hourly(f.points) }));
+  const borders = flows.map(f => ({ name: `flow ${shortZone(f.a)}–${shortZone(f.b)}`, sign: f.b === zone ? 1 : -1, hours: confirmedHours(production,f.points) }));
 
   const made = steady(generation.map(s => s.hours)), crossed = steady(borders.map(b => b.hours));
   // Charging counts when it is reported as often as production is.
@@ -138,7 +144,7 @@ export function zoneBalance(zone: string, production: Production, flows: FlowSer
   // Consumption that lacks someone is shown when there is no other, but never
   // compared with production that does not.
   const part = !load.size && short.points.length > 0;
-  const shownLoad = part ? hourly(short.points) : load;
+  const shownLoad = part ? confirmedHours(production,short.points) : load;
   const madeAt = at ?? newestShared(made), crossedAt = at ?? newestShared(crossed), loadAt = at ?? newestShared([shownLoad]);
   const sum = (hour: number|null, values: (number|undefined)[]): Reading|null => {
     const known = values.filter(v => v !== undefined);
@@ -191,9 +197,9 @@ export function netImport(zone: string, borders: { a: string; b: string; flow: {
 function netHours(data: Production) {
   const values = new Map<number, {at:number; generated:number; used:number; net:number; lacks:string}>();
   if (data.generation_status !== 'ok' || data.consumption_status !== 'ok') return values;
-  const types = generationOf(data).map(s => ({ ...s, hours: hourly(s.points) })), made = types.map(s => s.hours);
+  const types = generationOf(data).map(s => ({ ...s, hours: confirmedHours(data,s.points) })), made = types.map(s => s.hours);
   const load = loadOf(data).whole;
-  const stores = data.consumption.filter(s => s.type !== 'load').map(s => hourly(s.points));
+  const stores = data.consumption.filter(s => s.type !== 'load').map(s => confirmedHours(data,s.points));
   // Match zoneBalance: intermittent plants and charging only count when reported.
   const required = steady(made);
   if (!required.length) return values;
@@ -202,7 +208,7 @@ function netHours(data: Production) {
   const stopped = new Set(data.generation.filter(g => g.partial).map(g => g.type));
   required.push(...types.filter(s => stopped.has(s.type)).map(s => s.hours));
   required.push(...steady([...made, ...stores]).filter(h => stores.includes(h)));
-  for (const [at, demand] of hourly(load)) {
+  for (const [at, demand] of confirmedHours(data,load)) {
     if (!required.every(series => series.has(at))) continue;
     const sum = (series: Hours[]) => series.reduce((total, hours) => total + (hours.get(at) ?? 0), 0);
     const generated = sum(made), used = demand + sum(stores);

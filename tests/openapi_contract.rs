@@ -100,8 +100,8 @@ impl Fixture {
             INSERT INTO series VALUES(1,'physical_flow','border','A','B','','synthetic','MW'),
                                      (2,'day_ahead_price','zone','SE4','','','elprisetjustnu','EUR/MWh');
             WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
-            INSERT INTO observations SELECT 1,i*20,i*20+10,0.0,0,1234 FROM n;
-            INSERT INTO observations VALUES(2,unixepoch()-3600,unixepoch()+3600,0.0,0,unixepoch()-4000);
+            INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) SELECT 1,i*20,i*20+10,0.0,0,1234 FROM n;
+            INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(2,unixepoch()-3600,unixepoch()+3600,0.0,0,unixepoch()-4000);
             INSERT INTO fetches VALUES('se/price/elprisetjustnu/SE4',unixepoch(),unixepoch()-4000,1,NULL,NULL);
         ").execute(&db).await.unwrap();
         let app = control_room::http::router().merge(open().await.unwrap());
@@ -331,6 +331,26 @@ async fn explorer_tuples_nulls_and_cursors_survive_a_round_trip() {
         req["after"]["key"] = json!([true]);
         assert!(!request_schema.is_valid(&req), "cursor keys are scalars");
     }
+}
+
+#[tokio::test]
+async fn explorer_legacy_grid_retains_raw_values_but_not_covered_time() {
+    let f = Fixture::new().await;
+    sqlx::query("UPDATE observations SET grid_interval_unverified=1,estimated=1,value=-42.0 WHERE series_id=1 AND start_s=0")
+        .execute(&f.db).await.unwrap();
+    let window = json!({"ids":[1],"from":0,"to":40});
+    let chart = success(&f.app, CHART, Some(&window)).await;
+    assert_eq!(chart["covered"], 10);
+    assert_eq!(chart["legacy_unverified"], 10);
+    assert_eq!(chart["legacy_rows"], json!([{"series_id":1,"start_s":0}]));
+    assert_eq!(chart["points"][0], json!([1, 0, 10, -42.0, 1, 1234]));
+    let mut request = window.clone();
+    request["status"] = json!("Unverified legacy");
+    request["sort"] = json!("start");
+    request["desc"] = json!(false);
+    let page = success(&f.app, PAGE, Some(&request)).await;
+    assert_eq!(page["rows"], json!([[1, 0, 10, -42.0, 1, 1234]]));
+    assert_eq!(page["legacy_rows"], chart["legacy_rows"]);
 }
 
 #[tokio::test]
@@ -630,7 +650,7 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
         .await
         .unwrap();
     async fn row(db: &sqlx::SqlitePool, id: i64, start: i64, end: i64, mw: f64, estimated: bool) {
-        sqlx::query("INSERT INTO observations VALUES(?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(?,?,?,?,?,?)")
             .bind(id)
             .bind(start)
             .bind(end)
@@ -792,6 +812,31 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
             .unwrap(),
         2
     );
+    sqlx::query(
+        "UPDATE observations SET grid_interval_unverified=1 WHERE series_id=3 AND start_s=?",
+    )
+    .bind(prev)
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let uncertain = success(&f.app, uri, None).await;
+    assert_eq!(uncertain["hours"][22]["comparable"], false);
+    assert!(
+        uncertain["hours"][22]["missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("Unverified legacy"))
+    );
+    assert!(
+        uncertain["hours"][22]["generation"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["type"] == "solar")
+            .unwrap()["mw"]
+            .is_null()
+    );
     let schema = schema_at(op(uri, "get"), 200, JSON);
     let mut broken = frame.clone();
     broken["hours"].as_array_mut().unwrap().pop();
@@ -848,7 +893,7 @@ async fn historical_usual_http_includes_stored_backfills() {
     .await
     .unwrap();
     async fn row(db: &sqlx::SqlitePool, id: i64, start: i64, mw: f64, written: i64) {
-        sqlx::query("INSERT INTO observations VALUES(?,?,?,?,0,?)")
+        sqlx::query("INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(?,?,?,?,0,?)")
             .bind(id)
             .bind(start)
             .bind(start + 3600)
@@ -902,6 +947,26 @@ async fn historical_usual_http_includes_stored_backfills() {
     assert_eq!(wind["range"], solar["range"]);
     assert_eq!(wind["days"], 45);
     assert!(wind["unavailable"].is_null());
+    // An entire historical season is retained as raw values, but does not
+    // enter Normal's quantiles or contribute to its comparable-day count.
+    sqlx::query(
+        "UPDATE observations SET grid_interval_unverified=1 WHERE series_id=3 AND value=1000",
+    )
+    .execute(&f.db)
+    .await
+    .unwrap();
+    let recalculated = success(
+        &f.app,
+        "/api/v1/live/zone-history?zone=SE4&at=2025-01-15T13%3A00%3A00Z",
+        None,
+    )
+    .await;
+    let types = recalculated["usual"]["types"].as_array().unwrap();
+    let solar = types.iter().find(|r| r["type"] == "solar").unwrap();
+    let wind = types.iter().find(|r| r["type"] == "wind_onshore").unwrap();
+    assert_eq!(solar["days"], 30);
+    assert_eq!(solar["range"]["high"], 20.0);
+    assert_eq!(wind["days"], 45);
     let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM observations WHERE series_id>=3")
         .fetch_one(&f.db)
         .await

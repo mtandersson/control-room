@@ -3,6 +3,7 @@ export const DAY = 86400;
 export const WINDOW = 7 * DAY;
 export const covered = (series: CoverageSeries) => series.days.reduce((n, d) => n + d.covered_seconds, 0);
 export const estimated = (series: CoverageSeries) => series.days.reduce((n, d) => n + d.estimated_seconds, 0);
+export const legacy = (series: CoverageSeries) => series.days.reduce((n, d) => n + (d.legacy_unverified_seconds ?? 0), 0);
 export function percentage(seconds: number, total = WINDOW): string {
   if (seconds === total) return '100%';
   if (!seconds) return '0%';

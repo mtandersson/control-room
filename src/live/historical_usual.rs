@@ -274,7 +274,7 @@ SELECT s.source,s.variant,h.start_s,o.start_s,o.end_s,o.value,o.estimated
 FROM selected s CROSS JOIN hours h CROSS JOIN observations o ON o.series_id=s.id
  AND o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<h.start_s),h.start_s)
  AND o.start_s<h.start_s+3600 AND o.end_s>h.start_s
- AND o.end_s<=?4
+ AND o.end_s<=?4 AND o.grid_interval_unverified=0
 ORDER BY s.id,h.start_s,o.start_s";
 
 type Samples = BTreeMap<(String, String, i64), Vec<Value>>;
@@ -319,6 +319,7 @@ async fn samples(
             end,
             value: mw,
             estimated,
+            legacy_unverified: false,
         });
     }
     Ok(out)
@@ -391,7 +392,7 @@ fn summarize(
         days: included.len(),
         seasons,
         unavailable: (!enough).then(|| {
-            "Normal requires now least 30 comparable days across now least two seasons.".into()
+            "Normal requires at least 30 comparable days across at least two seasons.".into()
         }),
     }
 }
@@ -528,6 +529,7 @@ mod tests {
             end: start + Duration::hours(1),
             value: mw,
             estimated,
+            legacy_unverified: false,
         }
     }
     fn reading(kind: &str) -> HistoryReading {
@@ -573,6 +575,7 @@ mod tests {
             end: start + Duration::minutes(30),
             value: 11.0,
             estimated: false,
+            legacy_unverified: false,
         });
         store
             .save(

@@ -190,3 +190,11 @@ test('the net of a source that is late is from its own last hour', () => {
   const { latest } = localNetSeries(values);
   assert.deepEqual([latest.at, latest.net, latest.lacks], [T0 + HOUR, -50, '']);
 });
+
+test('legacy Grid hours cannot establish aligned energy totals even with otherwise complete samples', () => {
+  const values=production({gas:points(day,100)}, {load:points(day,100)});
+  values.unverified_hours=[(T0+23*HOUR)/1000,(T0+5*HOUR)/1000];
+  const b=zoneBalance('Z',values,[{a:'X',b:'Z',points:points(day,0)}],now);
+  assert.equal(b.at,T0+22*HOUR);
+  assert.equal(b.day.hours,22);
+});

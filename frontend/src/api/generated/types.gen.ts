@@ -138,7 +138,7 @@ export type CoverageCollection = {
  */
 export type CoverageDay = {
     /**
-     * Seconds covered by stored intervals clipped to this block, including estimated and zero.
+     * Seconds covered by non-legacy stored intervals clipped to this block, including estimated and zero.
      */
     covered_seconds: number;
     /**
@@ -153,6 +153,10 @@ export type CoverageDay = {
      * Latest covered exclusive end in this day, in Unix seconds, or null.
      */
     last: number | null;
+    /**
+     * Seconds covered by retained legacy Grid intervals of unknown native duration; excluded from covered_seconds.
+     */
+    legacy_unverified_seconds?: number | null;
 };
 
 /**
@@ -178,9 +182,9 @@ export type CoverageProfile = {
 
 /**
  * A single persisted series. Known intervals may overlap the right edge;
- * only the part inside the selected window counts. Earlier imported intervals may have inferred
- * duration through source gaps, so this is not independently validated
- * upstream completeness. Durations are not added across publishers,
+ * only the part inside the selected window counts. Legacy Grid intervals are reported separately
+ * from covered seconds; even non-legacy coverage is not independently
+ * validated upstream completeness. Durations are not added across publishers,
  * types or directions; the calendar window is the denominator of each row.
  */
 export type CoverageSeries = {
@@ -197,7 +201,7 @@ export type CoverageSeries = {
         CoverageDay
     ];
     /**
-     * End of the latest stored interval completed at the window end, even before the window, in Unix seconds.
+     * End of the latest non-legacy stored interval completed at the window end, even before the window, in Unix seconds.
      */
     latest_end: number | null;
     /**
@@ -825,6 +829,20 @@ export type Interval = {
 };
 
 /**
+ * Identity of a raw observation whose native Grid delivery interval is unverified.
+ */
+export type LegacyRow = {
+    /**
+     * ID of this stored series.
+     */
+    series_id: number;
+    /**
+     * Beginning of the raw stored interval in Unix seconds.
+     */
+    start_s: number;
+};
+
+/**
  * A single interconnector and the publishers behind its measurements.
  */
 export type LinkSnapshot = {
@@ -1294,6 +1312,10 @@ export type Production = {
      */
     sources: Array<Credit>;
     /**
+     * UTC hour starts (Unix seconds) where a retained legacy Grid generation or load/storage interval prevents confirmed energy totals. Raw values are only in Data.
+     */
+    unverified_hours?: Array<number> | null;
+    /**
      * The zone as named in the request.
      */
     zone: string;
@@ -1395,6 +1417,10 @@ export type Status = 'ok' | 'stale' | 'pending' | 'unavailable' | 'none';
  * Some of the stored values in a window of time.
  */
 export type StoredPage = {
+    /**
+     * Native interval provenance for observations in this page, keyed by series ID and start.
+     */
+    legacy_rows?: Array<LegacyRow> | null;
     next: Cursor | null;
     /**
      * At most 100, or 50,000 with `export`. A span without a value is a row
@@ -1436,7 +1462,7 @@ export type StoredRequest = StoredWindow & {
      */
     sort: StoredSort;
     /**
-     * Only rows that are `Recorded`, `Estimated` or `Missing`. Null or omitted
+     * Only rows that are `Recorded`, `Estimated`, `Unverified legacy` or `Missing`. Null or omitted
      * gives all.
      */
     status?: string | null;
@@ -1491,7 +1517,7 @@ export type StoredSeries = {
  * - `source`: the provider.
  * - `variant`: type of production or measure of capacity.
  * - `value`: the value.
- * - `status`: `Estimated`, `Missing` or `Recorded`.
+ * - `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.
  * - `written`: when the value was stored.
  */
 export type StoredSort = 'start' | 'area' | 'source' | 'variant' | 'value' | 'status' | 'written';
@@ -1505,9 +1531,17 @@ export type StoredSummary = {
      */
     count: number;
     /**
-     * Seconds with a value inside the window, summed over the series.
+     * Seconds with a non-legacy value inside the window, summed over the series.
      */
     covered: number;
+    /**
+     * Native interval provenance for observations in points, keyed by series ID and start.
+     */
+    legacy_rows?: Array<LegacyRow> | null;
+    /**
+     * Seconds of stored legacy Grid intervals, excluded from covered.
+     */
+    legacy_unverified?: number | null;
     /**
      * The values, by series and then time. Empty when more than 8 series were
      * asked for or `count` is over 5,000, as there are too many to draw.
