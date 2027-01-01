@@ -44,6 +44,8 @@
   let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
+  let pickerFocusZone:string|null=null;
+  $effect(()=>{if(!panel)pickerFocusZone=null;});
   let overviewArea = $state<GridArea>('NSA');
   let allFlows = $state(recall('flows.all', false, flag));
   let connectionScale = $state<ConnectionScale>(recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')));
@@ -133,7 +135,8 @@
     address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && next !== 'sources' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
   }
   setContext(sourcesNavigation, () => { show('sources'); void tick().then(() => document.getElementById('sources-heading')?.focus()); });
-  function selectZone(id: string) {
+  function selectZone(id: string, fromPicker=false) {
+    pickerFocusZone=view==='map'&&fromPicker?id:null;
     chosenLink = null; data.linkZone = null;
     data.zone = liveZone(id);
     if (!(view === 'area' && (data.when !== null || data.future !== null))) data.readEurope();
@@ -169,8 +172,9 @@
   async function dismissPanel() {
     if (!panel) return;
     const id = data.zoneId;
+    const returnToPicker=pickerFocusZone===id;
     closePanel(); await tick();
-    (document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
+    (returnToPicker ? document.querySelector<HTMLElement>('.zone-picker-trigger') : document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
   }
   function clearLink(refresh = true) {
     const before = data.seriesZone;

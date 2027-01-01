@@ -3,7 +3,7 @@
   import { getProduction } from '../api/generated/sdk.gen';
   import type { Production } from '../api/generated/types.gen';
   import type { Snippet } from 'svelte';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import * as maplibregl from 'maplibre-gl';
   import type { GeoJSONSource, Map as GLMap, Marker, StyleSpecification } from 'maplibre-gl';
   import type { FeatureCollection, LineString, Point as GeoPoint } from 'geojson';
@@ -34,7 +34,7 @@
   import { ONLINE_PREFERENCE, rememberedOnline, rememberOnline } from './online-map';
   import type { ContextStatus } from './basemap';
 
-  let { observed=false, netHour=null, fetchNet=false, production=null, snapshot: given, selected, onSelect, selectedSeries, onSelectBorder, colorFor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, layout=layoutFile, onMap }: { observed?:boolean; netHour?:number|null; fetchNet?:boolean; production?:Production|null; snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
+  let { observed=false, netHour=null, fetchNet=false, production=null, snapshot: given, selected, onSelect, selectedSeries, onSelectBorder, colorFor, theme=DARK, allFlows=false, covered={right:0,bottom:0}, panelOpen=false, display=1, bare=false, overlay, controls, reveal, layout=layoutFile, onMap }: { observed?:boolean; netHour?:number|null; fetchNet?:boolean; production?:Production|null; snapshot: MapSnapshot | null; selected: string; onSelect: (id: string) => void; selectedSeries?:string; onSelectBorder?:(id:string)=>void; colorFor:(value:number|null|undefined)=>string; theme?:Theme; allFlows?:boolean; covered?:{right:number;bottom:number}; panelOpen?:boolean; display?:number; bare?:boolean; overlay?:Snippet; controls?:Snippet; reveal?:{zone:string;sequence:number}|null; layout?:MapLayout; onMap?:(map:GLMap)=>void } = $props();
   let snapshot=$derived(given?{...given,zones:placeZones(given.zones,layout.zones)}:given);
   let container: HTMLDivElement;
   let map: GLMap | undefined;
@@ -87,6 +87,8 @@
   type View = {data:MapSnapshot|null;active:string;activeSeries?:string};
   let lastView:View|undefined;
   let previousActive:string|undefined;
+  let lastPickerReveal=0;
+  let lastPickerLayout='';
   const getPairAnchor=pairAnchors(new Map(zones.features.map(f=>[f.properties.internalId!,f.geometry])));
   const emptyArrows:FeatureCollection<GeoPoint>={type:'FeatureCollection',features:[]};
   const empty: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
@@ -447,10 +449,63 @@
   }
   $effect(() => { if (loaded && map) { void theme; void display; applyTheme(map); } });
   $effect(() => { void theme; void netHour; void fetchNet; void selectedNet; void observed; void allFlows; void display; void placedArrow; if (loaded) updateMap(snapshot, selected,selectedSeries); });
+  // The searchable picker may choose a hidden or unpriced marker. Measure
+  // the actual drawer and controls after layout, rather than assuming a
+  // fraction of the window (the map is smaller than the window on phones).
+  function revealPickedZone(currentMap:GLMap,id:string,sequence:number) {
+    const zone=snapshot?.zones.find(item=>item.id===id);
+    if(!zone)return;
+    const mapRect=container.getBoundingClientRect();
+    const drawer=container.parentElement?.querySelector('.map-detail-panel')?.getBoundingClientRect();
+    if(!drawer)return;
+    const width=container.clientWidth,height=container.clientHeight;
+    // Portrait drawers begin below the map's top; desktop/landscape drawers
+    // occupy its right-hand side. Work in map-local pixels.
+    let right=width,bottom=height;
+    if(drawer.top-mapRect.top>height*.25)bottom=Math.max(0,drawer.top-mapRect.top);
+    else right=Math.max(0,drawer.left-mapRect.left);
+    let top=0;
+    const controlsRect=container.parentElement?.querySelector('.map-buttons')?.getBoundingClientRect();
+    if(controlsRect)top=Math.max(0,controlsRect.bottom-mapRect.top+6);
+    const legend=container.parentElement?.querySelector('.legend');
+    if(legend&&getComputedStyle(legend).display!=='none') {
+      const rect=legend.getBoundingClientRect();
+      if(rect.width&&rect.height&&rect.left<mapRect.left+right)bottom=Math.min(bottom,rect.top-mapRect.top-6);
+    }
+    const mx=36*display,my=24*display;
+    if(right<2*mx||bottom-top<2*my)return;
+    const coordinate:Coordinate=[zone.longitude,zone.latitude];
+    const fits=(p:{x:number;y:number})=>p.x>=mx&&p.x<=right-mx&&p.y>=top+my&&p.y<=bottom-my;
+    const fresh=lastPickerReveal!==sequence;
+    const layout=[width,height,right,bottom,top,display].join(':');
+    // Ordinary data refreshes must not undo the user's manual camera movement.
+    if(!fresh&&lastPickerLayout===layout)return;
+    lastPickerReveal=sequence;lastPickerLayout=layout;
+    currentMap.resize();
+    if(!fresh&&fits(currentMap.project(coordinate)))return;
+    // At Europe zoom the camera's geographic bounds may prevent a southern
+    // or northern zone from being panned into the small uncovered phone area.
+    // Only zoom closer if the measured safe region cannot be reached at the
+    // current zoom; bounded steps preserve the user's flow/scale settings.
+    for(let attempts=0;attempts<5;attempts++) {
+      const point=currentMap.project(coordinate);
+      currentMap.panBy([point.x-right/2,point.y-(top+bottom)/2],{duration:0});
+      if(fits(currentMap.project(coordinate)))break;
+      const zoom=Math.min(currentMap.getMaxZoom(),currentMap.getZoom()+1);
+      if(zoom<=currentMap.getZoom())break;
+      currentMap.jumpTo({center:coordinate,zoom});
+    }
+  }
   // A panel over the map must not hide the zone or link it describes.
   $effect(() => {
     const id=selected,series=selectedSeries,{right,bottom}=covered,open=panelOpen,ready=!!snapshot?.zones.length;
+    const request=reveal;
     if(!loaded||!map||!open||!ready)return;
+    if(request?.zone===id&&!series){
+      const currentMap=map;let cancelled=false;
+      void tick().then(()=>{if(!cancelled&&map===currentMap&&panelOpen)revealPickedZone(currentMap,id,request.sequence);});
+      return ()=>{cancelled=true;};
+    }
     untrack(()=>{
       if(!map)return;
       // The window bindings may update before MapLibre's ResizeObserver.
@@ -541,7 +596,7 @@
   {#if unavailable}
     <div class="map-fallback" role="status"><strong>Map unavailable</strong><p>WebGL could not be opened. All readings remain available in the text tables.</p></div>
   {:else if !bare}
-    <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button></div>
+    <div class="map-buttons"><button type="button" onclick={() => zoom('nordic')}>Nordics</button><button type="button" onclick={() => zoom('europe')}>Europe</button>{@render controls?.()}</div>
     <span class="map-reference">{zoomedOut&&!allFlows?'ZOOM IN FOR MORE FLOWS':'SCHEMATIC FLOW · NOT CABLE ROUTES'}</span>
   {/if}
   {@render overlay?.()}
@@ -567,10 +622,12 @@
   .map { width:100%; height:100%; }
   .map.unavailable { visibility:hidden; }
   .map-fallback { position:absolute; inset:0; display:grid; place-content:center; text-align:center; padding:24px; color:#d5e0ea; }
-  .map-buttons { position:absolute; left:12px; top:12px; display:flex; gap:5px; }
+  .map-buttons { position:absolute; left:12px; top:12px; display:flex; align-items:center; gap:5px; }
+  .map-buttons:has(:global(.zone-picker-trigger[aria-expanded=true])) { z-index:8; }
   .map-buttons, .map-reference, .map-wrap :global(.maplibregl-ctrl) { zoom:var(--s,1); }
   .map-wrap.bare :global(.maplibregl-ctrl) { zoom:calc(var(--s,1) * .7); }
   .map-buttons button { padding: 7px 10px; }
+  @media(max-width:680px), (max-width:980px) and (max-height:430px) and (orientation:landscape) and (pointer:coarse) { .map-buttons { left:8px;top:8px; } .map-buttons button { min-height:44px;min-width:44px;padding:6px; font-size:13px; } }
   .map-reference { position:absolute; bottom:34px; right:10px; font-size:10px; font-weight:700; letter-spacing:.1em; background:#071624e8; padding:6px; border-radius:4px; color:#bcd3de; pointer-events:none; }
   .map-wrap :global(.zone-marker) { display:grid; justify-items:center; padding:0 3px; min-width:0; background:transparent; border:0; text-align:center; color:var(--map-ink,#fff); line-height:1.05; text-shadow:var(--map-halo); cursor:pointer; }
   /* Close to the text, or the ring would cross the net below. */
