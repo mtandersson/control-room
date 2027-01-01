@@ -321,7 +321,11 @@ impl Service {
         reading: bool,
     ) -> Result<Arc<Kinds>, sqlx::Error> {
         let known = {
-            let known = self.known.lock().expect("never held across a panic");
+            let mut known = self.known.lock().expect("never held across a panic");
+            // Each validated zone's derived normal is valid only for this
+            // local day. Drop all older entries on the next derived read,
+            // without revalidating a same-day hit in SQLite.
+            known.retain(|_, (day, _)| *day == today);
             known.get(zone).cloned()
         };
         if let Some((_, kinds)) = known.filter(|(day, _)| *day == today) {
@@ -584,6 +588,29 @@ mod tests {
         assert_eq!(sample.range(&recent, first, now).unwrap().normal, 14.5);
         assert_eq!(sample.range(&recent, last, now).unwrap().normal, 14.5);
         assert_eq!(sample.range(&recent[..7], last, now), None);
+    }
+
+    #[tokio::test]
+    async fn old_derived_days_are_evicted_without_revalidating_a_current_hit() {
+        let store = Store::in_memory().await.unwrap();
+        let service = Service::new(
+            super::super::net::no_fetch(),
+            Arc::new(Pace::new(false)),
+            store.clone(),
+        );
+        let today = local_date(Utc::now());
+        let current: Arc<Kinds> = Arc::default();
+        {
+            let mut known = service.known.lock().unwrap();
+            known.insert("FR".into(), (today, current.clone()));
+            known.insert("BE".into(), (today - Duration::days(1), Arc::default()));
+        }
+        store.reader_pool().close().await;
+        let result = service.kinds("FR", today, false).await.unwrap();
+        assert!(Arc::ptr_eq(&current, &result));
+        let known = service.known.lock().unwrap();
+        assert_eq!(known.len(), 1);
+        assert!(!known.contains_key("BE"));
     }
 
     #[test]
