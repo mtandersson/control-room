@@ -1,20 +1,19 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import type { EChartsType } from 'echarts/core';
   import { dashboardData, reasonOf } from '../api/client';
   import { getPriceChart } from '../api/generated/sdk.gen';
-  import type { PriceChartData, PriceChartPoint } from '../api/generated/types.gen';
+  import type { PriceChartData, PriceChartPoint, Credit } from '../api/generated/types.gen';
   import PriceChart from './PriceChart.svelte';
   import ValuesDisclosure from './ValuesDisclosure.svelte';
-  import HistoricalCredits from './HistoricalCredits.svelte';
   import { AREA_RANGES, calendarWindow, brushedWindow, readingAt, windowKey, livePricePoints, type AreaDays, type ChartWindow } from './area-chart';
   import { dayStart, formatDay, formatInstant, formatValue, iso, period, type Reading } from './model';
   import { provider } from './live-text';
   import type { Theme } from './theme';
 
-  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError, historical }: {
+  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError, historical, afterChart }: {
     zone:string; now:number; selectedAt:number|null; colorFor:(value:number)=>string; theme:Theme;
-    onSelect:(instant:number, actual:PriceChartPoint|null)=>void; onNow:()=>void; liveReadings:Reading[]; liveReady:boolean; liveError:string; historical:boolean;
+    onSelect:(instant:number, actual:PriceChartPoint|null)=>void; onNow:()=>void; liveReadings:Reading[]; liveReady:boolean; liveError:string; historical:boolean; afterChart:Snippet<[Credit[]]>;
   } = $props();
   let days = $state<AreaDays>(1);
   let anchor = $state<number|null>(untrack(() => selectedAt));
@@ -194,9 +193,9 @@
         <tbody>{#each current.points as p (p.start)}<tr><th scope="row">{#if p.sample_at && p.value!==null}<button type="button" class="plain-link" onclick={()=>selectPoint(p)}>{period(p)}</button>{:else}{period(p)}{/if}</th><td>{p.value===null?'No value':formatValue(p.value)}</td><td>{p.value===null?'Unavailable':p.partial?`Partial · ${coverage(p)}%`:'Recorded'}{#if current.resolution!=='interval' && p.sample_at}<small>Sample {formatInstant(p.sample_at)}</small>{/if}</td><td>{p.source?provider(p.source):p.value!==null?'Mixed sources':'—'}</td></tr>{/each}</tbody>
       </table>
     </ValuesDisclosure>
-    <HistoricalCredits label="Price chart sources" sources={current.sources}/>
   {/if}
 </section>
+{@render afterChart(current?.sources??[])}
 <style>
   .area-price-navigator { margin:12px 0 16px; min-width:0; }
   .chart-toolbar,.range-summary,.chart-keyboard { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }

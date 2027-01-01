@@ -1,5 +1,6 @@
 <script lang="ts">
   import SourceCredit from './SourceCredit.svelte';
+  import SourceSummary from './SourceSummary.svelte';
   import type { Credit } from '../api/generated/types.gen';
   import { fromNed } from './live-power';
   import NedCredit from './NedCredit.svelte';
@@ -7,11 +8,14 @@
 </script>
 {#if sources.length}
   <div class="historical-credits" aria-label={label}>
-    {#if !compact}<span>{label}: </span>{/if}
-    {#each sources as source,i (JSON.stringify([source.attribution,source.source,source.terms]))}
-      {#if i>0}<span> · </span>{/if}<SourceCredit credit={source}/>
-    {/each}
-    {#if !compact && fromNed(sources)}<div class="ned-credit"><NedCredit/></div>{/if}
+    {#if compact}
+      {#each sources as source,i (JSON.stringify([source.attribution,source.source,source.terms]))}
+        {#if i>0}<span> · </span>{/if}<SourceCredit credit={source} short/>
+      {/each}
+    {:else}
+      <SourceSummary {label} entries={sources.map(credit=>({credit}))}/>
+      {#if fromNed(sources)}<div class="ned-credit"><NedCredit/></div>{/if}
+    {/if}
   </div>
 {/if}
 <style>

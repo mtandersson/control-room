@@ -446,6 +446,47 @@ mod tests {
     use super::*;
     use crate::rights::Operation;
 
+    const SOURCE_CATALOG: &str = "frontend/src/dashboard/source-catalog.json";
+
+    // Only the already-public, reviewed source descriptions are projected into
+    // the static UI catalogue. No observations, enabled providers, keys,
+    // permissions, private configuration or cohort identifiers are exported.
+    fn source_catalog() -> String {
+        let mut rows: Vec<_> = GRANTS.iter().collect();
+        rows.sort_by_key(|grant| (grant.key.provider, grant.key.series, grant.key.scope));
+        let catalog: Vec<_> = rows
+            .into_iter()
+            .map(|grant| {
+                serde_json::json!({
+                    "provider": grant.key.provider,
+                    "series": grant.key.series,
+                    "scope": grant.key.scope,
+                    "audience": match grant.audience {
+                        AudiencePolicy::Public => "public",
+                        AudiencePolicy::Restricted(_) => "owner-only",
+                    },
+                    "credit": grant.credit,
+                })
+            })
+            .collect();
+        serde_json::to_string_pretty(&catalog).unwrap() + "\n"
+    }
+
+    #[test]
+    #[ignore = "Explicitly regenerates the static source catalogue"]
+    fn export_source_catalog() {
+        std::fs::write(SOURCE_CATALOG, source_catalog()).unwrap();
+    }
+
+    #[test]
+    fn source_catalog_is_up_to_date() {
+        assert_eq!(
+            std::fs::read_to_string(SOURCE_CATALOG).unwrap_or_default(),
+            source_catalog(),
+            "run just sources and commit the regenerated catalogue"
+        );
+    }
+
     #[test]
     fn only_the_local_owner_can_read_private_values() {
         let registry = private_live_registry();

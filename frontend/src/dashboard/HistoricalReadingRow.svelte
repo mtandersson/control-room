@@ -1,22 +1,18 @@
 <script lang="ts">
-  import SourceCredit from './SourceCredit.svelte';
   import type { Credit } from '../api/generated/types.gen';
   import { formatValue } from './model';
-  import { fromNed } from './live-power';
-  import NedCredit from './NedCredit.svelte';
   let { label, reading, absent = 'Not reported for this hour.' }: {
     label: string; reading: { mw:number|null; estimated:boolean; source:Credit|null; missing?:string[] }|null; absent?:string;
   } = $props();
 </script>
 <div class="history-reading">
   <dt>{label}</dt>
-  <dd>{reading?.mw == null ? '—' : `${formatValue(reading.mw)} MW`}
+  <dd title={reading?.mw!=null && reading.source?`Source: ${reading.source.attribution}`:undefined}>{reading?.mw == null ? '—' : `${formatValue(reading.mw)} MW`}
     {#if reading?.mw == null}<small>{reading?.missing?.length ? reading.missing.join(', ') : absent}</small>
     {:else}
       {#if reading.estimated}<small class="note">Estimated / provisional</small>{/if}
       {#if reading.missing?.length}<small class="note">Incomplete scope: {reading.missing.join(', ')}</small>{/if}
-      {#if reading.source}<small><SourceCredit credit={reading.source}/></small>{:else}<small>Source not stated.</small>{/if}
-      {#if reading.source && fromNed([reading.source])}<div><NedCredit/></div>{/if}
+      {#if reading.source}<span class="sr-only">Source: {reading.source.attribution}</span>{:else}<small>Source not stated.</small>{/if}
     {/if}
   </dd>
 </div>

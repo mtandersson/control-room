@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   // Before the views, so that their own rules win a tie.
   import './dashboard.css';
   import './live.css';
@@ -15,6 +15,7 @@
   import type { ConnectionScale } from './connection-capacity';
   import MapView from './MapView.svelte';
   import SourcesView from './SourcesView.svelte';
+  import { sourcesNavigation } from './source-display';
   import WallPanel from './WallPanel.svelte';
   import { LiveData } from './live-data.svelte';
   import { findLink, seriesZoneForLink } from './link-model';
@@ -26,9 +27,9 @@
   import { initialThemeMode, systemTheme, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
-  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data'],['coverage','Coverage']] as const;
-  type View = typeof VIEWS[number][0]|'sources'|'wall';
-  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'sources' || asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
+  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data'],['coverage','Coverage'],['sources','Sources']] as const;
+  type View = typeof VIEWS[number][0]|'wall';
+  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
   let view = $state<View>(viewFrom());
   // Phones in landscape can be wider than the portrait breakpoint. Do not
   // replace desktop tabs just because a desktop window happens to be short.
@@ -37,7 +38,7 @@
   let menuOpen = $state(false);
   let navElement = $state<HTMLElement>();
   let menuToggle = $state<HTMLButtonElement>();
-  let activeViewName = $derived(view === 'sources' ? 'Sources' : VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
+  let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
   let allFlows = $state(recall('flows.all', false, flag));
@@ -51,9 +52,9 @@
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
   const data = new LiveData(() => view === 'map' || view === 'area', () => panel || view === 'area', () => view === 'area');
-  // The audit is a separate stored-only view. It must not start or keep
-  // the normal map/frequency/SSE readers running while it is open.
-  const liveReads = $derived(view !== 'coverage');
+  // The audit is stored-only and the catalogue is static. Neither should
+  // start or keep the normal map/frequency/SSE readers running.
+  const liveReads = $derived(view !== 'coverage' && view !== 'sources');
   $effect(() => { if (liveReads) return untrack(() => data.start()); });
   let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme, scaleMode));
   // A link that names a zone wins over the saved one. Set before the views are
@@ -96,8 +97,9 @@
   function show(next: View) {
     closeMenu();
     if (next !== 'area') data.areaFuture = null;
-    address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
+    address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && next !== 'sources' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
   }
+  setContext(sourcesNavigation, () => { show('sources'); void tick().then(() => document.getElementById('sources-heading')?.focus()); });
   function selectZone(id: string) {
     chosenLink = null; data.linkZone = null;
     data.zone = liveZone(id);
@@ -164,7 +166,7 @@
       view = viewFrom(); if (view !== 'area') data.areaFuture = null; clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) data.zone = asked;
-      if (view !== 'coverage' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked)) data.readEurope();
+      if (view !== 'coverage' && view !== 'sources' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked)) data.readEurope();
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
@@ -227,9 +229,9 @@
         {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
       {/if}
     </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && view !== 'sources'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
-  {#if view !== 'coverage' && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if liveReads && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:connectionScale bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>
@@ -244,7 +246,7 @@
   {:else if view === 'history'}
     <HistoryView {data} {theme} onSelect={selectZone}/>
   {:else}
-    <SourcesView {data}/>
+    <SourcesView {data} onCoverage={()=>show('coverage')}/>
   {/if}
   {/if}
 </main>

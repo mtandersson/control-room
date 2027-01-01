@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
-  import type { ZoneHistory, Production, Usual, FlowSeries } from '../api/generated/types.gen';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
+  import type { ZoneHistory, Production, Usual, FlowSeries, Credit } from '../api/generated/types.gen';
   import { getZoneHistory } from '../api/generated/sdk.gen';
   import { dashboardData, reasonOf } from '../api/client';
   import { historyFrames, type HistoryKey, type HistoryState } from './history-frames';
@@ -9,9 +9,9 @@
   import type { LiveData } from './live-data.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
   import ProductionBars from './ProductionBars.svelte';
-  import HistoricalCredits from './HistoricalCredits.svelte';
+  import { fromNed, latestMix } from './live-power';
 
-  let { data }: { data:LiveData } = $props();
+  let { data, footer }: { data:LiveData; footer:Snippet<[Credit[],boolean,boolean]> } = $props();
   const HOUR = 3_600_000;
   let at = $derived(data.when === null ? null : Math.floor(data.when/HOUR)*HOUR);
   let response = $state<{key:HistoryKey; answer:HistoryState<ZoneHistory>}|null>(null);
@@ -61,6 +61,10 @@
     const facts=historicalBalance(frame);
     return uniqueCredits([...facts.selectedSources,...facts.dailySources,...historicalMix(frame).sources]);
   });
+  let liveNed=$derived.by(()=>{
+    if(shown.historical || !shown.production || !fromNed(shown.production.sources))return false;
+    const mix=latestMix(shown.production,shown.usual);return !!(mix.rows.length||mix.silent.length);
+  });
 </script>
 
 <div class="power-slot">
@@ -72,12 +76,10 @@
   {/if}
   <div class={[previous && 'retained']} inert={!!previous} aria-hidden={previous?'true':undefined}>
     <ZoneBalance zone={shown.zone} now={shown.now} production={shown.production} usual={shown.usual} flows={shown.flows} flowStale={shown.flowStale} error={shown.balanceError} historical={shown.historical}/>
-    <ProductionBars production={shown.production} usual={shown.usual} error={shown.productionError} historical={shown.historical}/>
-    {#if shown.historical?.frame}
-      <HistoricalCredits label="Stored balance, production and normal sources" sources={credits}/>
-    {/if}
+    <ProductionBars production={shown.production} usual={shown.usual} error={shown.productionError} historical={shown.historical} deferNed/>
   </div>
 </div>
+{@render footer(credits,!!previous,liveNed)}
 <style>
   /* Keep the same margin boundary whether a zero-height sticky status is
      present or not: the first balance heading must not suddenly add 12px. */

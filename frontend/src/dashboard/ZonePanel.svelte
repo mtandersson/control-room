@@ -1,5 +1,8 @@
 <script lang="ts">
-  import SourceCredit from './SourceCredit.svelte';
+  import SourceSummary from './SourceSummary.svelte';
+  import HistoricalCredits from './HistoricalCredits.svelte';
+  import NedCredit from './NedCredit.svelte';
+  import { creditKey } from './source-display';
   import MapDetailPanel from './MapDetailPanel.svelte';
   import CapacityShareBar from './CapacityShareBar.svelte';
   import DayPrices from './DayPrices.svelte';
@@ -50,7 +53,7 @@
       const ref = observedFor(b);
       if (!ref) continue;
       const credit = ref.source;
-      const id = credit.attribution + credit.terms + credit.source;
+      const id = creditKey(credit);
       const group = sources.get(id) ?? { ...credit, neighbors: [] };
       group.neighbors.push(shortZone(b.a === data.zoneId ? b.b : b.a));
       sources.set(id, group);
@@ -89,16 +92,25 @@
       <CapacityShareBar direction={bar.direction} width={bar.width}/>
       <span class={['share', connectionScale === 'observed' ? loadLevel(bar.share) : bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
   {:else}<li>{!ready ? data.loading?'Reading selected connections…':'Map connections unavailable for this instant.':`No measured connections${historical?' for this instant':''}.`}</li>{/each}</ul>
-  {#if connectionScale === 'observed' && peakSources.length}
-    <ul class="peak-sources" aria-label="Observed peak sources">{#each peakSources as credit}
-      <li><strong>{credit.neighbors.join(', ')}:</strong> <SourceCredit {credit} dot/></li>
-    {/each}</ul>
-  {/if}
   {#if shown}<NetLine {data} reading={shown}/>{/if}
   </div>
   </div>
-  <ZonePowerSlot {data}/>
-  <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
+  <ZonePowerSlot {data}>
+    {#snippet footer(powerCredits,powerRetained,liveNed)}
+      <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
+      {#if powerCredits.length || liveNed || connectionScale==='observed' && peakSources.length}
+        <div class="source-footer" aria-label="Zone data sources">
+          {#if powerCredits.length || liveNed}<div class={[powerRetained&&'retained']} inert={powerRetained} aria-hidden={powerRetained?'true':undefined}>
+            <HistoricalCredits label="Stored balance, production and normal sources" sources={powerCredits}/>
+            {#if liveNed}<NedCredit/>{/if}
+          </div>{/if}
+          {#if connectionScale==='observed' && peakSources.length}<div class={['peak-sources',retained&&'retained']} inert={retained} aria-hidden={retained?'true':undefined}>
+            <SourceSummary label="Observed peak sources" entries={peakSources.map(credit=>({credit,context:credit.neighbors.join(', ')}))} grouped/>
+          </div>{/if}
+        </div>
+      {/if}
+    {/snippet}
+  </ZonePowerSlot>
 </MapDetailPanel>
 
 <style>
@@ -124,7 +136,7 @@
   @media (max-width: 380px) { .connections li, .connection-scale { grid-template-columns: 68px 44px minmax(0,1fr) 58px; gap: 4px; } }
   .share.warn { color: var(--map-warn); font-weight: 700; }
   .share.full { color: var(--map-full); font-weight: 700; }
-  .peak-sources { margin: 8px 0; padding: 0; list-style: none; font-size: 10px; color: var(--muted); }
-  .peak-sources li { margin: 4px 0; overflow-wrap: anywhere; }
+  .source-footer { border-top:1px solid var(--line); margin-top:8px; padding-top:6px; }
+  .peak-sources { margin: 4px 0; padding: 0; list-style: none; font-size: 10px; color: var(--muted); }
   .panel-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 </style>

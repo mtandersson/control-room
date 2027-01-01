@@ -3,3 +3,6 @@
 /frontend/src/api/generated/**/*.ts linguist-generated=true
 # Deterministic SQL descriptions, verified by `just check-sqlx`.
 /.sqlx/query-*.json linguist-generated=true
+
+# Static source metadata derived from the reviewed rights registry.
+/frontend/src/dashboard/source-catalog.json linguist-generated=true

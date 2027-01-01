@@ -2,7 +2,6 @@
   import type { HistoricalUsual, HistoricalUsualType } from '../api/generated/types.gen';
   import { formatValue } from './model';
   import { typeName } from './live-power';
-  import HistoricalCredits from './HistoricalCredits.svelte';
   let { usual, absent }: {usual:HistoricalUsual | null; absent:string} = $props();
   const seasonCount = (row:HistoricalUsualType) => row.seasons.filter(s=>s.used).length;
 </script>
@@ -17,9 +16,9 @@
           <dt>{typeName(row.type)}</dt>
           <dd>
             {#if row.range}
-              <strong>{formatValue(row.range.normal)} MW</strong> <span>median</span>
+              <strong title={row.source?`Source: ${row.source.attribution}`:undefined}>{formatValue(row.range.normal)} MW</strong> <span>median</span>
               <p>5–95% range: {formatValue(row.range.low)} to {formatValue(row.range.high)} MW · {row.days} days from {seasonCount(row)} seasons</p>
-              {#if row.source}<HistoricalCredits sources={[row.source]} label="Usual production source"/>{/if}
+              {#if row.source}<span class="sr-only">Source: {row.source.attribution}</span>{/if}
             {:else}<span>Unavailable</span>{#if !usual.unavailable && row.unavailable}<p>{row.unavailable}</p>{/if}{/if}
             {#if row.seasons.length}
               <details>

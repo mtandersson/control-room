@@ -1,7 +1,7 @@
 <script lang="ts">
   import ChoiceGroup from './ChoiceGroup.svelte';
   import { onDestroy, untrack } from 'svelte';
-  import type { ZoneHistory } from '../api/generated/types.gen';
+  import type { ZoneHistory, Credit } from '../api/generated/types.gen';
   import { getZoneHistory } from '../api/generated/sdk.gen';
   import { dashboardData, reasonOf } from '../api/client';
   import type { Theme } from './theme';
@@ -12,7 +12,10 @@
   import type { HistoryMetric } from './history-model';
   import { MIN_DAY_HOURS } from './balance';
   import { shortZone } from './price-scale';
-  import { typeName } from './live-power';
+  import { typeName, fromNed } from './live-power';
+  import { groupSourceContexts } from './source-display';
+  import SourceSummary from './SourceSummary.svelte';
+  import NedCredit from './NedCredit.svelte';
   import BalanceOperator from './BalanceOperator.svelte';
   import HistoricalReadingRow from './HistoricalReadingRow.svelte';
   import HistoricalUsualDetails from './HistoricalUsualDetails.svelte';
@@ -46,6 +49,32 @@
   let from = $derived(at-24*3_600_000);
   let start = $derived(at-3_600_000);
   const direction = (value:number|null,other:string) => value===null ? `With ${other}` : value===0 ? `With ${other} · no net flow` : value>0 ? `To ${other}` : `From ${other}`;
+  // Every reading's exact source remains associated with its component in the
+  // footer disclosure. Only credits for content actually shown are included.
+  let footerSources=$derived.by(()=>{
+    const entries:{credit:Credit;context:string}[]=[];
+    const add=(context:string, credit:Credit|null|undefined)=>{if(credit)entries.push({credit,context});};
+    const measured=(context:string, reading:{mw:number|null;source:Credit|null}|null|undefined)=>{
+      if(reading?.mw!=null && Number.isFinite(reading.mw))add(context,reading.source);
+    };
+    if(facts){
+      for(const source of facts.selectedSources)add('Completed-hour balance',source);
+      for(const source of facts.dailySources)add('Comparable-hour balance',source);
+      for(const row of facts.hour.generation)measured('Production · '+typeName(row.type),row);
+      if(showDetails){
+        for(const flow of facts.hour.flows){
+          const other=shortZone(flow.a===zone?flow.b:flow.a),value=borderNet(zone,flow);
+          measured('Connection · '+direction(value,other),{mw:value,source:flow.source});
+        }
+        measured('Load',facts.hour.load);
+        for(const row of facts.hour.storage)measured('Storage · '+typeName(row.type),row);
+      }
+    }
+    for(const row of frame?.usual.types??[])if(row.range)add('Normal · '+typeName(row.type),row.source);
+    if(showDetails)for(const source of chartSources)add('Hourly chart · '+metrics.find(([id])=>id===metric)![1],source);
+    return groupSourceContexts(entries);
+  });
+
 </script>
 
 <div class="history-details">
@@ -64,7 +93,6 @@
       {#if facts.hour.missing.length}<p class="warn">Missing or incomplete: {facts.hour.missing.join('; ')}.</p>{/if}
       {#if facts.estimated}<p class="notice">Includes stored estimated or provisional readings.</p>{/if}
       <p class="notice">A comparable hour covers all known expected components without disclosed gaps; this does not prove that the sources report all physical production or use.</p>
-      <HistoricalCredits label="Completed-hour balance sources" sources={facts.selectedSources}/>
       <div class="coverage-head"><h4>Last 24 completed hours</h4><span class="coverage" aria-hidden="true"><i style:width={`${facts.day.hours/24*100}%`}></i></span></div>
       <p>{facts.day.hours}/24 comparable hours, window ending {formatInstant(iso(at))}.{#if facts.day.last!==null && facts.day.last+3_600_000<at} Latest comparable hour started {formatInstant(iso(facts.day.last))}.{/if}</p>
       {#if facts.day.hours<MIN_DAY_HOURS}<p>Not enough comparable hours for a daily estimate.</p>
@@ -74,7 +102,6 @@
           {#if facts.day.estimate}Reported {facts.day.estimate} may be too low. Other differences in flows, storage, losses or reporting could explain the gap.{:else}No persistent gap detected.{/if}</p>
         {#if facts.dayEstimated}<p>Some comparable hours include estimated or provisional readings.</p>{/if}
       {/if}
-      <HistoricalCredits label="Comparable-hour sources" sources={facts.dailySources}/>
     {:else}
       <dl>{#each ['In','Out','Production','Import','Consumption','Into storage','Export','Net exchange','Not accounted for (in − out)'] as label (label)}
         <HistoricalReadingRow {label} reading={null} absent={unavailable}/>
@@ -114,7 +141,6 @@
         {#if frame && readings.some(r=>r.value!==null)}
           <PriceChart {readings} from={iso(from)} to={iso(at)} reference={iso(at)} referenceLabel="Shown" ink={theme} height={160}/>
         {:else}<p class="empty">{frame ? 'No comparable readings for this measure.' : unavailable}</p>{/if}
-        <HistoricalCredits label="Plotted sources" sources={chartSources}/>
         <p class="notice">{metric==='exchange'?'Positive export, negative import. Complete incident border coverage required.':'Totals of known reported components; incomplete generation or load scope remains a gap.'} Missing intervals are not zero.</p>
         {#if frame}
           <ValuesDisclosure className="history-table" title="Hourly values as a table (24)" scrollClass="scroll" label="Historical hourly values" maxHeight="240px" fontSize="12px"><table>
@@ -139,9 +165,14 @@
       </section>
     {/if}
   </details>
+  {#if footerSources.length}<div class="source-footer" aria-label="Completed-hour data sources">
+    <SourceSummary label="Completed-hour reading sources" entries={footerSources} grouped/>
+    {#if fromNed(footerSources.map(entry=>entry.credit))}<NedCredit/>{/if}
+  </div>{/if}
 </div>
 <style>
   .history-details { font-size:12px; }
+  .source-footer { border-top:1px solid var(--line); margin-top:10px; padding-top:6px; }
   .history-head { margin:0 0 6px; }
   .history-head button { font-size:11px; }
   h3 { font-size:13px; margin:0 0 6px; }
