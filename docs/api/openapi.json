@@ -510,6 +510,95 @@
         }
       }
     },
+    "/api/v1/live/links/{id}": {
+      "get": {
+        "tags": [],
+        "summary": "Get a link by ID",
+        "description": "Use the canonical ID from the Europe map, for example SE3-SE4.\nReads cached and stored data without scheduling provider requests.",
+        "operationId": "getLink",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Canonical link ID from the Europe map.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "RFC 3339 instant. Defaults to now and clamps future times to now.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One link",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown link ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/mix": {
       "get": {
         "tags": [],
@@ -1591,6 +1680,7 @@
         "type": "object",
         "description": "Flow and transfer capacity between two zones. `a` and `b` give the direction\nand nothing else.",
         "required": [
+          "id",
           "price_spread",
           "a",
           "b",
@@ -1657,11 +1747,15 @@
             "$ref": "#/components/schemas/Status",
             "description": "How the reads of the flow are doing. It can be `ok` while `flow` is\nnull. For a time more than five days back it tells whether there are\nstored values around it."
           },
+          "id": {
+            "type": "string",
+            "description": "Canonical link identifier for GET /api/v1/live/links/{id}."
+          },
           "observed_peak": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ObservedPeak",
-                "description": "Optional historic measured reference for selected-zone borders, from\nreported completed intervals at or before the snapshot (all retained\nhistory). A peak is supported by a separate interval from the same\npublisher within 20% of its magnitude among the top three; not a rating."
+                "description": "Optional historic measured reference for each border, from\nreported completed intervals at or before the snapshot (all retained\nhistory). A peak is supported by a separate interval from the same\npublisher within 20% of its magnitude among the top three; not a rating."
               },
               {
                 "type": "null"
@@ -2418,6 +2512,33 @@
             "type": "number",
             "format": "double",
             "description": "In the unit that the field holding the interval states. Zero is a real\nvalue; an interval that lacks a value is left out."
+          }
+        }
+      },
+      "LinkSnapshot": {
+        "type": "object",
+        "description": "A single interconnector and the publishers behind its measurements.",
+        "required": [
+          "at",
+          "link",
+          "sources"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Effective instant for the lookup and historical peak cutoff."
+          },
+          "link": {
+            "$ref": "#/components/schemas/EuropeBorder",
+            "description": "Flow, capacity and observed peaks in canonical direction order."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credit"
+            },
+            "description": "Attribution for the values returned."
           }
         }
       },

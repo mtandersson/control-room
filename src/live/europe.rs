@@ -1,6 +1,6 @@
 //! The map: day-ahead prices, physical flows and transfer capacity for all of
 //! Europe, now or at an earlier time.
-use super::catalog::Kind;
+use super::catalog::{CatalogBorder, Kind};
 use super::choice::{Capacity, Flow, Maximum, Point, Price, Used, credits};
 use super::collect::{Cache, Collector, Progress, allowed, on_map, reviewed};
 use super::frequency_history::{self, HistoricalFrequency};
@@ -48,31 +48,7 @@ async fn snapshot(
     let empty = frame.borders.iter().all(|b| b.flow.is_none());
     frame.next_change_ms = next_change(collector, &cache, now, &frame.progress, empty);
     drop(cache);
-    // Only selected-zone connections need this extra stored-history reference.
-    // These are indexed local reads, never provider calls, and do not hold the
-    // collector's cache lock. Failure leaves the optional comparison absent.
-    if let Some(zone) = zone {
-        for border in frame
-            .borders
-            .iter_mut()
-            .filter(|b| b.a == zone || b.b == zone)
-        {
-            if let Ok((peak, credits)) =
-                observed::of(&collector.store, border.a, border.b, at.unwrap_or(now)).await
-            {
-                border.observed_peak = Some(peak);
-                for credit in credits {
-                    if !frame
-                        .sources
-                        .iter()
-                        .any(|c| c.attribution == credit.attribution)
-                    {
-                        frame.sources.push(credit);
-                    }
-                }
-            }
-        }
-    }
+    attach_peaks(collector, &mut frame, at.unwrap_or(now)).await;
     if let Some(at) = at {
         let (history, credits) = frequency_history::at(&collector.store, at).await;
         frame.historical_frequency = Some(history);
@@ -87,6 +63,29 @@ async fn snapshot(
         }
     }
     Ok(frame)
+}
+
+async fn attach_peaks(collector: &Collector, frame: &mut Snapshot, cutoff: DateTime<Utc>) {
+    // Share one read transaction across links regardless of zone selection.
+    // These are indexed local reads, never provider calls, and do not hold the
+    // collector's cache lock. Failure leaves the optional comparison absent.
+    if let Ok(mut tx) = collector.store.reader_pool().begin().await {
+        for border in &mut frame.borders {
+            if let Ok((peak, credits)) = observed::of(&mut tx, border.a, border.b, cutoff).await {
+                border.observed_peak = Some(peak);
+                for credit in credits {
+                    if !frame
+                        .sources
+                        .iter()
+                        .any(|c| c.attribution == credit.attribution)
+                    {
+                        frame.sources.push(credit);
+                    }
+                }
+            }
+        }
+        let _ = tx.commit().await;
+    }
 }
 
 /// Reuse the collector's pacing and single in-flight read per series.
@@ -164,6 +163,17 @@ fn view(
     generated_at: DateTime<Utc>,
     at: Option<DateTime<Utc>>,
 ) -> Snapshot {
+    scoped_view(collector, cache, selected, generated_at, at, None)
+}
+
+fn scoped_view(
+    collector: &Collector,
+    cache: &Cache,
+    selected: Option<&str>,
+    generated_at: DateTime<Utc>,
+    at: Option<DateTime<Utc>>,
+    only: Option<&'static CatalogBorder>,
+) -> Snapshot {
     let (now, past) = (at.unwrap_or(generated_at), at.is_some());
     let (catalog, keys) = (collector.catalog, collector.keys);
     let mut used: Vec<Used> = Vec::new();
@@ -172,6 +182,9 @@ fn view(
     let mut zones = Vec::new();
     let mut prices = std::collections::HashMap::new();
     for zone in &catalog.zones {
+        if only.is_some_and(|link| link.a != zone.id && link.b != zone.id) {
+            continue;
+        }
         let Some(place) = PLACES.iter().find(|p| p.id == zone.id) else {
             continue;
         };
@@ -198,7 +211,7 @@ fn view(
     }
     let mut borders = Vec::new();
     let mut flow_series = Vec::new();
-    for border in &catalog.borders {
+    for border in only.map_or(catalog.borders.as_slice(), std::slice::from_ref) {
         let chosen = Flow::of(border, cache, now, past);
         let flow = chosen.reading.map(|v| Reading {
             at: v.start,
@@ -235,6 +248,7 @@ fn view(
             Some((at_flow(&border.b)? - at_flow(&border.a)?) * f.mw.signum())
         });
         borders.push(BorderView {
+            id: link_id(border),
             price_spread,
             a: &border.a,
             b: &border.b,
@@ -345,6 +359,8 @@ struct Reading {
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = EuropeBorder))]
 struct BorderView {
+    /// Canonical link identifier for GET /api/v1/live/links/{id}.
+    id: String,
     /// Price where the power goes minus price where it comes from, in EUR/MWh,
     /// at the time of the flow. Negative when it goes towards the lower price.
     /// Null when a price is not known or nothing flows.
@@ -375,7 +391,7 @@ struct BorderView {
     /// flow or a measure of capacity.
     #[cfg_attr(test, schema(required = true))]
     capacity_at_flow: Option<Maximum>,
-    /// Optional historic measured reference for selected-zone borders, from
+    /// Optional historic measured reference for each border, from
     /// reported completed intervals at or before the snapshot (all retained
     /// history). A peak is supported by a separate interval from the same
     /// publisher within 20% of its magnitude among the top three; not a rating.
@@ -507,16 +523,86 @@ async fn europe(
     ))
 }
 
+fn link_id(border: &CatalogBorder) -> String {
+    format!("{}-{}", border.a, border.b)
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::IntoParams))]
+#[cfg_attr(test, into_params(parameter_in = Query))]
+struct LinkQuery {
+    /// RFC 3339 instant. Defaults to now and clamps future times to now.
+    at: Option<DateTime<Utc>>,
+}
+
+/// A single interconnector and the publishers behind its measurements.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+struct LinkSnapshot {
+    /// Effective instant for the lookup and historical peak cutoff.
+    at: DateTime<Utc>,
+    /// Flow, capacity and observed peaks in canonical direction order.
+    link: BorderView,
+    /// Attribution for the values returned.
+    sources: Vec<Credit>,
+}
+
+/// Get a link by ID
+///
+/// Use the canonical ID from the Europe map, for example SE3-SE4.
+/// Reads cached and stored data without scheduling provider requests.
+#[cfg_attr(test, utoipa::path(
+    get, path = "/api/v1/live/links/{id}", operation_id = "getLink",
+    params(("id" = String, Path, description = "Canonical link ID from the Europe map."), LinkQuery),
+    responses(
+        (status = 200, description = "One link", body = LinkSnapshot, headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 404, description = "Unknown link ID", body = ApiError),
+        crate::error::responses::Denied,
+        crate::error::responses::Invalid,
+        crate::error::responses::Database,
+    )
+))]
+async fn link(
+    _: Local,
+    State(collector): State<Arc<Collector>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(query): Query<LinkQuery>,
+) -> Result<Response, ApiError> {
+    let border = collector
+        .catalog
+        .borders
+        .iter()
+        .find(|b| link_id(b) == id)
+        .ok_or(ApiError::NOT_FOUND)?;
+    let now = Utc::now();
+    let at = query.at.map(|t| t.clamp(DateTime::UNIX_EPOCH, now));
+    let read = |cache: &Cache| scoped_view(&collector, cache, None, now, at, Some(border));
+    let mut frame =
+        if let Some(t) = at.filter(|&t| t < now - Duration::days(KEPT_DAYS - 2) && reviewed()) {
+            read(&collector.past(t).await?)
+        } else {
+            read(&*collector.current().await)
+        };
+    let cutoff = at.unwrap_or(now);
+    attach_peaks(&collector, &mut frame, cutoff).await;
+    Ok(uncached(LinkSnapshot {
+        at: cutoff,
+        link: frame.borders.pop().ok_or(ApiError::NOT_FOUND)?,
+        sources: frame.sources,
+    }))
+}
+
 pub(super) fn router(collector: Arc<Collector>) -> Router {
     Router::new()
         .route("/api/v1/live/europe", get(europe))
+        .route("/api/v1/live/links/{id}", get(link))
         .with_state(collector)
 }
 
 #[cfg(test)]
 pub(super) fn openapi() -> utoipa::openapi::OpenApi {
     #[derive(utoipa::OpenApi)]
-    #[openapi(paths(europe))]
+    #[openapi(paths(europe, link))]
     struct Api;
     <Api as utoipa::OpenApi>::openapi()
 }
@@ -545,7 +631,11 @@ mod tests {
     }
 
     async fn request(app: &Router, host: &str) -> (StatusCode, Json_) {
-        let request = Request::get("/api/v1/live/europe?zone=FR")
+        request_path(app, host, "/api/v1/live/europe?zone=FR").await
+    }
+
+    async fn request_path(app: &Router, host: &str, path: &str) -> (StatusCode, Json_) {
+        let request = Request::get(path)
             .header(header::HOST, host)
             .body(Body::empty())
             .unwrap();
@@ -555,6 +645,49 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn link_by_id_matches_map_and_checks_access() {
+        let app = router(service(fake(Arc::default())).await).await;
+        let earlier =
+            (Utc::now() - Duration::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let (_, map) = request_path(
+            &app,
+            "localhost",
+            &format!("/api/v1/live/europe?at={earlier}"),
+        )
+        .await;
+        let expected = map["borders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "SE3-SE4")
+            .unwrap();
+        let path = "/api/v1/live/links/SE3-SE4";
+        let (status, body) = request_path(&app, "localhost", path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["link"]["id"], "SE3-SE4");
+        assert!(body.get("borders").is_none());
+        assert_eq!(
+            request_path(&app, "example.org", path).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            request_path(&app, "localhost", "/api/v1/live/links/unknown")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request_path(&app, "localhost", &format!("{path}?at=bad"))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let (_, past) = request_path(&app, "localhost", &format!("{path}?at={earlier}")).await;
+        assert_eq!(past["at"], earlier);
+        assert_eq!(&past["link"], expected);
     }
 
     #[tokio::test]
@@ -630,8 +763,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|b| b["a"] != "FR" && b["b"] != "FR")
-                .all(|b| b.get("observed_peak").is_none())
+                .all(|b| b["observed_peak"].is_object())
         );
         assert!(!body["series"].as_array().unwrap().is_empty());
     }

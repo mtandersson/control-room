@@ -18,8 +18,9 @@
   import { provider, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
   import { priceCue, flowCues } from './reading-cues';
-  let { data, scale, theme, onClose, onArea }: { data: LiveData; scale: PriceScale; theme: Theme; onClose: () => void; onArea: () => void } = $props();
-  let connectionScale = $state<ConnectionScale>('mw');
+  let { connectionScale = $bindable(), data, scale, theme, onClose, onArea }: { connectionScale: ConnectionScale; data: LiveData; scale: PriceScale; theme: Theme; onClose: () => void; onArea: () => void } = $props();
+  import { loadLevel } from './price-scale';
+  import { observedFor } from './connection-capacity';
   let historical = $derived(data.when !== null);
   let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
   type Connections = {zone:string; at:number|null; rows:LiveData['zoneFlows'];net:LiveData['net'];unread:LiveData['unread'];statuses:Map<string,EuropeBorder['flow_status']>};
@@ -43,10 +44,6 @@
   let retained = $derived(!ready && !!shown);
   let rows = $derived(shown?.rows??[]);
   let maxMw = $derived(commonMwScale(rows.map(b => b.rawFlowMw ?? b.flow.value)));
-  const observedFor = (b: (typeof data.zoneFlows)[number]) => {
-    const flow = b.rawFlowMw ?? b.flow.value;
-    return flow === null || flow === 0 ? null : flow > 0 ? b.observedPeak?.a_to_b : b.observedPeak?.b_to_a;
-  };
   let peakSources = $derived.by(() => {
     const sources = new Map<string, { attribution: string; terms: string; source: string; neighbors: string[] }>();
     for (const b of rows) {
@@ -90,7 +87,7 @@
     {const cues = $derived(flowCues(b.flow.source, shown?.statuses.get(b.id), shown?.at!=null))}
     <li><span>{bar.fromTo} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong>{#if cues.length}<small class="reading-cue">{cues.join(' · ')}</small>{/if}</span><strong class="mw">{connectionMagnitude(flow)}</strong>
       <CapacityShareBar direction={bar.direction} width={bar.width}/>
-      <span class={['share', bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
+      <span class={['share', connectionScale === 'observed' ? loadLevel(bar.share) : bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
   {:else}<li>{!ready ? data.loading?'Reading selected connections…':'Map connections unavailable for this instant.':`No measured connections${historical?' for this instant':''}.`}</li>{/each}</ul>
   {#if connectionScale === 'observed' && peakSources.length}
     <ul class="peak-sources" aria-label="Observed peak sources">{#each peakSources as credit}

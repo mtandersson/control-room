@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionCapacity, connectionMagnitude } from '../src/dashboard/connection-capacity.ts';
+import { connectionCapacity, connectionMagnitude, observedShare } from '../src/dashboard/connection-capacity.ts';
 
 import { europeMap } from '../src/dashboard/europe-model.ts';
 
@@ -76,4 +76,11 @@ test('observed reference retains direction, unknowns, and no overload warning', 
   assert.equal(unknown.share,undefined);
   assert.equal(unknown.width,0);
   assert.equal(unknown.level,'normal');
+});
+
+test('map uses only the observed peak along the unrounded flow', () => {
+  const border = {flow:{value:0},rawFlowMw:-0.41,observedPeak:{b_to_a:{mw:0.4}}};
+  assert.equal(observedShare(border),103);
+  assert.equal(observedShare({...border,rawFlowMw:0.41}),undefined);
+  assert.equal(observedShare({...border,rawFlowMw:0}),undefined);
 });

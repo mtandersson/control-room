@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
+import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetLinkData, GetLinkErrors, GetLinkResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -102,6 +102,14 @@ export const getEurope = <ThrowOnError extends boolean = false>(options?: Option
  * share the cache with on-demand refreshes (at most once a minute).
  */
 export const getFrequency = <ThrowOnError extends boolean = false>(options?: Options<GetFrequencyData, ThrowOnError>): RequestResult<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError> => (options?.client ?? client).get<GetFrequencyResponses, GetFrequencyErrors, ThrowOnError>({ url: '/api/v1/live/frequency', ...options });
+
+/**
+ * Get a link by ID
+ *
+ * Use the canonical ID from the Europe map, for example SE3-SE4.
+ * Reads cached and stored data without scheduling provider requests.
+ */
+export const getLink = <ThrowOnError extends boolean = false>(options: Options<GetLinkData, ThrowOnError>): RequestResult<GetLinkResponses, GetLinkErrors, ThrowOnError> => (options.client ?? client).get<GetLinkResponses, GetLinkErrors, ThrowOnError>({ url: '/api/v1/live/links/{id}', ...options });
 
 /**
  * Get production per month

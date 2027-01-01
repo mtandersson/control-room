@@ -12,6 +12,7 @@
   import DataView from './DataView.svelte';
   import CoverageView from './CoverageView.svelte';
   import LinksView from './LinksView.svelte';
+  import type { ConnectionScale } from './connection-capacity';
   import MapView from './MapView.svelte';
   import SourcesView from './SourcesView.svelte';
   import WallPanel from './WallPanel.svelte';
@@ -40,6 +41,7 @@
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
   let allFlows = $state(recall('flows.all', false, flag));
+  let connectionScale = $state<ConnectionScale>(recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')));
   let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
   // On a phone the legend shows only the price scale until it is opened.
   let legendOpen = $state(recall('legend.open', false, flag));
@@ -61,6 +63,7 @@
   $effect(() => remember('zone', data.zone));
   $effect(() => remember('theme', mode));
   $effect(() => remember('price.scale', scaleMode));
+  $effect(() => remember('flows.scale', connectionScale));
   $effect(() => remember('flows.all', allFlows));
   $effect(() => remember('legend.open', legendOpen));
   function address(next: View, open: boolean) {
@@ -220,7 +223,7 @@
   </header>
   {#if view !== 'coverage' && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
-    <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
+    <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:connectionScale bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>
   {:else if view === 'area'}
     <AreaView {data} {scale} {theme} onSelect={selectZone}/>

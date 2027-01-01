@@ -833,6 +833,11 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   requests the Europe snapshot with `stored_only=true`, which uses existing
   cached/stored values without scheduling missing-flow reads. Ordinary map
   requests keep their gap recovery.
+- `GET /api/v1/live/links/SE3-SE4` returns a single link, its lookup time
+  and sources. Use the exact `id` from the map's `borders` array. The ID
+  stays fixed when flow reverses. Read `link.observed_peak.a_to_b.mw` or
+  `link.observed_peak.b_to_a.mw` when available. Add `?at=2026-01-01T12:00:00Z`
+  for a historical snapshot. Unknown IDs return 404.
 - `GET /api/v1/live/europe` has the map. `GET /api/v1/live/se` has what only
   Sweden has: consumption, settled and monthly figures, the SouthWest Link, how
   its sources are doing, and the prices of all four zones from the start of
