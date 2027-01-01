@@ -207,7 +207,23 @@ try {
         return control.getBoundingClientRect().top >= document.querySelector('.panel-head').getBoundingClientRect().bottom;
       })()`),'focused select clears the sticky header');
     }
-    await backByTouch(); await closeByTouch();
+    if(w===320 && !localBasemap){
+      const previous=await evaluate("document.querySelector('.panel-head h2').textContent");
+      const other='.zone-marker:not([data-zone="SE4"])';
+      await until(`document.querySelector('${other}') !== null`);
+      await evaluate(`document.querySelector('${other}').click()`);
+      await until(`document.querySelector('.panel-head h2')?.textContent !== ${JSON.stringify(previous)}`);
+      const switched=(await metrics()).boxes;
+      assert.ok(switched['.panel-head h2'].hit && switched['.panel-head button'].hit);
+      await backByTouch();
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await until("!document.querySelector('.zone-panel') && document.activeElement.matches('.zone-marker,.map canvas')");
+      await open('/?zone=SE4');
+      await closeByTouch();
+    }else{
+      await backByTouch();
+      await closeByTouch();
+    }
     await openLink();
     checkLayout(await capture(`${w}x${h}-link-now`),{selected:true});
     await earlierByTouch();
