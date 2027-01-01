@@ -10,6 +10,7 @@
   import HistoricalZoneDetails from './HistoricalZoneDetails.svelte';
   import HistoricalCredits from './HistoricalCredits.svelte';
   import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
+  import FrequencyChip from './FrequencyChip.svelte';
   import AreaPriceNavigator from './AreaPriceNavigator.svelte';
   import type { PriceScale } from './price-scale';
   import { gridArea } from './price-scale';
@@ -107,6 +108,7 @@
     {:else}<p class="notice">No connections for this zone.</p>{/if}
     <NetLine {data}/>
   {/if}
+  {#if !historical&&!future}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={gridArea(data.zoneId)} detail/>{/if}
       {#if priceCredits.length}<div class="source-footer" aria-label="Area price sources"><HistoricalCredits label="Price chart sources" sources={priceCredits}/></div>{/if}
     {/snippet}
   </AreaPriceNavigator>

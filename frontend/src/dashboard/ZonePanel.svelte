@@ -97,7 +97,7 @@
   </div>
   <ZonePowerSlot {data}>
     {#snippet footer(powerCredits,powerRetained,liveNed)}
-      <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
+      <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={gridArea(data.zoneId)} footer/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
       {#if powerCredits.length || liveNed || connectionScale==='observed' && peakSources.length}
         <div class="source-footer" aria-label="Zone data sources">
           {#if powerCredits.length || liveNed}<div class={[powerRetained&&'retained']} inert={powerRetained} aria-hidden={powerRetained?'true':undefined}>

@@ -6,6 +6,7 @@
   import AreaView from './AreaView.svelte';
   import EnergyMap from './EnergyMap.svelte';
   import FrequencyChip from './FrequencyChip.svelte';
+  import { gridArea, type GridArea } from './frequency-model';
   import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
   import ThemeButton from './ThemeButton.svelte';
   import HistoryView from './HistoryView.svelte';
@@ -43,6 +44,7 @@
   let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
+  let overviewArea = $state<GridArea>('NSA');
   let allFlows = $state(recall('flows.all', false, flag));
   let connectionScale = $state<ConnectionScale>(recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')));
   let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
@@ -54,6 +56,9 @@
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
   const data = new LiveData(() => view === 'map' || view === 'area', () => panel || view === 'area', () => view === 'area');
+  let zoneFrequency = $derived(view==='area'||view==='history'||view==='map'&&panel);
+  let headerArea = $derived(zoneFrequency?gridArea(data.zoneId):overviewArea);
+  let chooseOverviewArea = $derived(zoneFrequency?undefined:(area:GridArea)=>overviewArea=area);
   // The audit is stored-only and the catalogue is static. Neither should
   // start or keep the normal map/frequency/SSE readers running.
   const liveReads = $derived(view !== 'coverage' && view !== 'sources');
@@ -245,7 +250,7 @@
     <div class="wall-map">
       <EnergyMap bare {theme} {display} snapshot={data.shown} selected="" onSelect={() => {}} colorFor={scale.color}/>
     </div>
-    <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} bind:scaleMode onExit={closeWall}/></div>
+    <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} frequencyFailed={data.frequencyFailed} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} bind:scaleMode onExit={closeWall}/></div>
   {:else}
   <header class="topbar">
     <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
@@ -263,7 +268,7 @@
         {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
       {/if}
     </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && view !== 'sources'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && view !== 'sources'}{#if data.future !== null}<FrequencyChip frequency={null} area={headerArea} future/>{:else if data.when === null}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={headerArea} chooseArea={chooseOverviewArea}/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area={headerArea} compact chooseArea={chooseOverviewArea}/>{/if}{/if}</div>
   </header>
   {#if routeError}<div class="route-notice" role="alert">{routeError}{#if invalidTime} Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button></div>{/if}
   {#if liveReads && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
@@ -306,7 +311,7 @@
   .view-options button { min-height: 44px; padding: 8px 12px; font-size: 14px; text-align: left; }
   @media (orientation: landscape) { .view-options { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 480px; margin-inline: auto; } }
   @media (max-width: 680px) {
-    .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 6px 0; }
+    .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 4px 0; }
     .live .brand p, .live .brand-mark { display: none; }
     .live .brand h1 { font-size: 16px; letter-spacing: .08em; }
     .live .topbar, .live .top-meta { flex-wrap: nowrap; gap: 8px; }
@@ -316,6 +321,9 @@
      privacy notice must not squeeze the actual map beneath its controls. */
   @media (max-width: 680px) and (max-height: 720px) {
     .live.map-view:has(:global(.online-choice)) { height: auto; min-height: 100svh; }
+    /* The fixed bottom bar is 57px including its border. Scrollable map
+       layouts need a full clearance, even after fractional header rounding. */
+    .live.map-view.with-mobile-nav:has(:global(.online-choice)) { padding-bottom: 58px; }
   }
   @media (max-width: 340px) {
     .live .brand h1 { font-size: 13px; letter-spacing: 0; }

@@ -12,8 +12,8 @@
   import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
   import { fullestConnections, isOld, priceBars } from './wall-model';
-  let { snapshot, map, scale, theme, frequency, error, europeError, mapError, europeAt, scaleMode = $bindable(), onExit }: {
-    snapshot: LiveSnapshot|null; map: MapSnapshot; scale: PriceScale; theme: Theme; frequency: Frequency|null; scaleMode: ScaleMode; error: string; europeError: string; mapError: boolean; europeAt: string|null; onExit: () => void;
+  let { snapshot, map, scale, theme, frequency, frequencyFailed, error, europeError, mapError, europeAt, scaleMode = $bindable(), onExit }: {
+    snapshot: LiveSnapshot|null; map: MapSnapshot; scale: PriceScale; theme: Theme; frequency: Frequency|null; frequencyFailed:boolean; scaleMode: ScaleMode; error: string; europeError: string; mapError: boolean; europeAt: string|null; onExit: () => void;
   } = $props();
   const WIDTH = 220, HEIGHT = 46;
   let clock = $state(Date.now());
@@ -21,7 +21,6 @@
   let marker = $derived((clock - from) / (to - from) * WIDTH);
   let zones = $derived((snapshot?.zones ?? []).map(z => ({ id: z.id, now: at(z.price, clock)?.value ?? null, load: latest(z.load), late: z.load.status !== 'ok',
     bars: priceBars(z.price.points, from, to, WIDTH, HEIGHT) })));
-  let hz = $derived(frequency?.areas.find(a => a.id === 'NSA'));
   // The clock alone is no sign of life: say when anything behind it has stopped.
   const day = (instant: string) => dayStart(Date.parse(instant)) === dayStart(clock) ? '' : `${formatDay(instant).replace(/ \d{4}$/, '')} `;
   const hour = (instant: string) => `${day(instant)}${formatTime(instant).split(' ')[0]}`;
@@ -75,8 +74,7 @@
     {#if aged}<p class={{ old: aged > drawn.length / 2 }}>{aged} of {drawn.length} flows on the map are over 3 hours old</p>{/if}
   </section>
   <footer>
-    {#if hz?.latest}<FrequencyChip {frequency} area="NSA"/>{#if hz.status !== 'ok' || isOld(hz.latest.at, clock, 0.5)}<p class="old">Frequency from {hour(hz.latest.at)}</p>{/if}
-    {:else if frequency}<p>Nordic grid frequency unavailable</p>{/if}
+    <FrequencyChip {frequency} failed={frequencyFailed} area="NSA" footer/>
     <ColourLegend variant="wall" bins={scale.bins}/>
     <ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/>
     <p>Map colours: day-ahead price, €/MWh. Arrows: MW, <b class="warn">70–90&nbsp;%</b> and <b class="full">over 90&nbsp;%</b> of capacity.</p>
