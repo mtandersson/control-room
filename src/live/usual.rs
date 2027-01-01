@@ -27,7 +27,9 @@ const SIDE_DAYS: i64 = 15;
 /// Read beyond that, so that a zone is not read again every day.
 const MARGIN_DAYS: i64 = 14;
 /// Fewer days than this, or a single year, do not tell what is usual.
-const FEWEST_DAYS: usize = 30;
+pub(super) fn sufficient_history(days: usize, seasons: usize) -> bool {
+    days >= 30 && seasons >= 2
+}
 /// Nine days in ten are between these shares of the days.
 const LOW: f64 = 0.05;
 const HIGH: f64 = 0.95;
@@ -95,7 +97,7 @@ fn usual(years: &[Vec<Value>]) -> Hours {
     }
     std::array::from_fn(|hour| {
         let days = &mut hours[hour];
-        if days.len() < FEWEST_DAYS || counted[hour] < 2 {
+        if !sufficient_history(days.len(), counted[hour]) {
             return None;
         }
         days.sort_by(f64::total_cmp);

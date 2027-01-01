@@ -655,9 +655,7 @@ export type HistoricalFrequencySample = {
 
 /**
  * Seasonal baseline for the last completed hour of the historical frame.
- * Only still-retained observations written by the selected cutoff can be used.
- * A later revision replaces the prior observation in SQLite; it is excluded,
- * never reconstructed. The actual history frame may itself show later revisions.
+ * Uses the latest stored observations, including later imports and revisions.
  */
 export type HistoricalUsual = {
     /**
@@ -679,12 +677,11 @@ export type HistoricalUsual = {
 };
 
 /**
- * Counts for one prior-year season. A season is used only if at least
- * 15 comparable day-hours survive the time, scope and availability checks.
+ * Counts for one prior-year season.
  */
 export type HistoricalUsualSeason = {
     /**
-     * Complete retained day-hours not flagged as estimated, written by the cutoff.
+     * Complete retained day-hours not flagged as estimated.
      * A source may label its measured readings preliminary; see its credit.
      */
     comparable_days: number;

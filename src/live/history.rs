@@ -529,8 +529,8 @@ async fn history(store: &Store, id: &str, at: DateTime<Utc>) -> Result<ZoneHisto
 ///
 /// The 24 completed UTC hours before the selected exclusive boundary. Every
 /// component is aligned to a full hour and carries its own source. The selected
-/// hour also has a stored-only prior-year usual-production baseline with as-of
-/// availability and comparable-sample coverage. No network
+/// hour also has a stored-only prior-year usual-production baseline with
+/// comparable-sample coverage. No network
 /// request is made; unavailable readings remain missing, never zero.
 #[cfg_attr(test, utoipa::path(
     get, path = "/api/v1/live/zone-history", operation_id = "getZoneHistory", params(Selection),

@@ -830,7 +830,7 @@ async fn historical_zone_frames_use_only_aligned_stored_hours_and_approved_sourc
 }
 
 #[tokio::test]
-async fn historical_usual_http_as_of_baseline_is_stored_only() {
+async fn historical_usual_http_includes_stored_backfills() {
     use chrono::{DateTime, Duration, Utc};
     let f = Fixture::new().await;
     let at = "2025-01-15T13:00:00Z".parse::<DateTime<Utc>>().unwrap();
@@ -856,8 +856,7 @@ async fn historical_usual_http_as_of_baseline_is_stored_only() {
             .await
             .unwrap();
     }
-    // Actual historical frame may contain a later revision, but the prior-year
-    // comparator must not mistake late backfills for as-of evidence.
+    // Both actuals and prior-year comparisons include later imports.
     row(&f.db, 3, at_s - 3600, 100.0, at_s + 900).await;
     row(&f.db, 4, at_s - 3600, 25.0, at_s).await;
     for (year, mw) in [(2024, 0.0), (2023, 20.0), (2022, 1000.0)] {
@@ -892,20 +891,15 @@ async fn historical_usual_http_as_of_baseline_is_stored_only() {
     let solar = types.iter().find(|r| r["type"] == "solar").unwrap();
     assert_eq!(
         solar["range"],
-        serde_json::json!({"low":0.0,"normal":10.0,"high":20.0})
+        serde_json::json!({"low":0.0,"normal":20.0,"high":1000.0})
     );
-    assert_eq!(solar["days"], 30);
-    assert_eq!(solar["seasons"][2]["comparable_days"], 0);
+    assert_eq!(solar["days"], 45);
+    assert_eq!(solar["seasons"][2]["comparable_days"], 15);
     assert!(solar["source"]["attribution"].is_string());
     let wind = types.iter().find(|r| r["type"] == "wind_onshore").unwrap();
-    assert!(wind["range"].is_null());
-    assert_eq!(wind["days"], 0);
-    assert!(
-        wind["unavailable"]
-            .as_str()
-            .unwrap()
-            .contains("Insufficient retained as-of history")
-    );
+    assert_eq!(wind["range"], solar["range"]);
+    assert_eq!(wind["days"], 45);
+    assert!(wind["unavailable"].is_null());
     let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM observations WHERE series_id>=3")
         .fetch_one(&f.db)
         .await

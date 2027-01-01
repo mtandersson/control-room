@@ -35,8 +35,8 @@
         </div>
       {/each}
     </dl>
-    <p>Three earlier years, ±15 calendar days at the same local hour. Requires at least 15 complete days not flagged as estimated in each of two seasons. Source-declared preliminary measurements may be included, with that status in the source credit. No repeated or skipped clock-change hours.</p>
-    <p>Stored as of this historical cutoff: later imports or revisions are excluded. Earlier versions replaced in the store cannot be reconstructed. Actual selected readings may themselves be revised later. Older Grid intervals may have inferred durations; stored coverage is not proof of complete underlying measurements.</p>
+    <p>Three earlier years, ±15 calendar days at the same local hour. Requires at least 30 complete, non-estimated hours on separate days across at least two prior years. Source-declared preliminary measurements may be included, with that status in the source credit. No repeated or skipped clock-change hours.</p>
+    <p>Normal and actual readings include later imports and revisions. Older Grid intervals may have inferred durations; stored coverage is not proof of complete underlying measurements.</p>
   {:else}
     <p>{absent}</p>
   {/if}

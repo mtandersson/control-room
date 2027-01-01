@@ -721,17 +721,12 @@ consumption, modeled NED generation and partial operator sums are not
 substituted; reported zero and negative generation retain their sign.
 Measurements from a source explicitly described as preliminary (such as
 Energinet) are allowed with that source credit, but any interval flagged as
-estimated or provisional is excluded. At least 15 comparable days in each
-of at least two seasons are needed for
-the median and 5th/95th percentiles. Sparse seasons are not used; the returned
-coverage counts show eligible, comparable and used days.
+estimated or provisional is excluded. The median and 5th/95th percentiles require at least
+30 comparable days across at least two prior years, just like live Normal.
+All qualifying days contribute once that threshold is met.
 
-This is a retained **as-of-cutoff** comparison: only delivery intervals
-ending at or before the selected cutoff with a stored write timestamp at or
-before it count. Later backfills or changed revisions are excluded; the store
-does not reconstruct overwritten earlier observation versions. The actual
-historical frame itself may contain later revisions, as described above.
-Recently populated history can therefore have no valid prior-year baseline.
+The selected hour determines the comparison windows. Both the actual readings
+and Normal use the latest stored values, including later imports and revisions.
 Older Grid observations may have inferred durations from before gap-safe
 parsing; the counts describe retained interval coverage, not independently
 verified source completeness. No provider reads are scheduled by the

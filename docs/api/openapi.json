@@ -1104,7 +1104,7 @@
       "get": {
         "tags": [],
         "summary": "Get a zone's stored historical detail frame",
-        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. The selected\nhour also has a stored-only prior-year usual-production baseline with as-of\navailability and comparable-sample coverage. No network\nrequest is made; unavailable readings remain missing, never zero.",
+        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. The selected\nhour also has a stored-only prior-year usual-production baseline with\ncomparable-sample coverage. No network\nrequest is made; unavailable readings remain missing, never zero.",
         "operationId": "getZoneHistory",
         "parameters": [
           {
@@ -2201,7 +2201,7 @@
       },
       "HistoricalUsual": {
         "type": "object",
-        "description": "Seasonal baseline for the last completed hour of the historical frame.\nOnly still-retained observations written by the selected cutoff can be used.\nA later revision replaces the prior observation in SQLite; it is excluded,\nnever reconstructed. The actual history frame may itself show later revisions.",
+        "description": "Seasonal baseline for the last completed hour of the historical frame.\nUses the latest stored observations, including later imports and revisions.",
         "required": [
           "timezone",
           "local_start",
@@ -2241,7 +2241,7 @@
       },
       "HistoricalUsualSeason": {
         "type": "object",
-        "description": "Counts for one prior-year season. A season is used only if at least\n15 comparable day-hours survive the time, scope and availability checks.",
+        "description": "Counts for one prior-year season.",
         "required": [
           "year",
           "eligible_days",
@@ -2251,7 +2251,7 @@
         "properties": {
           "comparable_days": {
             "type": "integer",
-            "description": "Complete retained day-hours not flagged as estimated, written by the cutoff.\nA source may label its measured readings preliminary; see its credit.",
+            "description": "Complete retained day-hours not flagged as estimated.\nA source may label its measured readings preliminary; see its credit.",
             "minimum": 0
           },
           "eligible_days": {

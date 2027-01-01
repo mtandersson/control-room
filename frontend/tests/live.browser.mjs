@@ -689,8 +689,8 @@ try {
   const storedFrame = (zone,at,off) => ({
     mode:'private-live-zone-history',zone,at,
     usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15 13:00 +01:00',unavailable:null,
-      types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:30,
-        seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:14,used:false}],unavailable:null},
+      types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:44,
+        seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:14,used:true}],unavailable:null},
         {type:'wind',range:null,source:null,days:0,seasons:[],unavailable:'No complete selected-hour production reading.'}]:
         off===6?[{type:'solar',range:{low:150,normal:200,high:250},source:storedCredit,days:30,
           seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true}],unavailable:null}]:
@@ -773,7 +773,7 @@ try {
   assert.match(await text(powerSlot+' .production-bars'),/Solar.*120.*Estimated \/ provisional.*Normal unavailable/s);
   assert.equal(await evaluate("document.querySelector('.power-slot .production-bars .track b')===null"),true);
   assert.match(await text(powerSlot+' .production-bars li'),/Source: Invented stored source/);
-  assert.match(await text(powerSlot),/later imports or revisions are excluded/);
+  assert.match(await text(powerSlot),/Normal uses the latest stored readings/);
   const storedSources=powerSlot+' [aria-label="Stored balance, production and normal sources"]';
   assert.match(await text(storedSources),/Invented stored source.*Invented earlier NED contribution/s);
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(storedSources)}).length`),1);
@@ -806,7 +806,7 @@ try {
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/51.99 Hz|49.91 Hz|50.02 Hz/);
   await until(`document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')`);
   assert.match(await text(powerSlot+' .production-head'),/0 MW, incomplete/);
-  assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Normal for the hour: 0 MW.*30 days from 2 seasons.*Wind.*—.*No stored wind interval/s);
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Normal for the hour: 0 MW.*44 days from 3 seasons.*Wind.*—.*No stored wind interval/s);
   assert.ok(await evaluate("document.querySelector('.power-slot .production-bars li:first-child .track b')?.style.left==='0%'"));
   assert.equal(await evaluate("document.querySelector('.power-slot .production-bars li:last-child .track i')===null"),true);
   assert.equal(requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length,usualBeforeHistory,'no live baseline reads while inspecting history');
@@ -817,7 +817,7 @@ try {
   await earlier();
   await until("document.querySelector('.power-slot [role=alert]')?.textContent.includes('Invented stored-history error') && !document.querySelector('.power-slot .retained')");
   assert.ok(await evaluate("!document.querySelector('.power-slot')?.textContent.includes('120 MW')"));
-  assert.doesNotMatch(await text(powerSlot),/30 days from 2 seasons/);
+  assert.doesNotMatch(await text(powerSlot),/44 days from 3 seasons/);
   assert.equal(await evaluate("document.querySelector('.power-slot .production-head h3').textContent"),'Production then');
   assert.ok(await noExtras());
 
