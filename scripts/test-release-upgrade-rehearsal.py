@@ -2,10 +2,13 @@
 """Local safety tests for the pinned-image rehearsal, without Docker resources."""
 
 import argparse
+from contextlib import closing
 import importlib.util
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +73,49 @@ class Safety(unittest.TestCase):
             self.assertFalse(self.test.cleanup(True))
         self.assertIn("attempted-container", self.test.cleanup_errors[0])
         self.assertEqual(self.test.preserved, ["attempted-volume"])
+
+
+class CooldownFixture(unittest.TestCase):
+    def test_separate_cooldown_copy_preserves_history_and_never_overwrites(self):
+        # Exercise the actual shipped migrations, not a duplicated table DDL.
+        paths = sorted((rehearsal.ROOT/"src/migrations").glob("*.sql"))
+        scripts = [p.read_text() for p in paths[:6]]
+        self.assertEqual(len(scripts), 6)
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work)/"source.sqlite"
+            rehearsal.fixture(source, scripts[:4])
+            expected = rehearsal.inspect(source, 4)
+            with closing(sqlite3.connect(source)) as db:
+                for migration in scripts[4:]:
+                    db.executescript(migration)
+                with db:
+                    db.execute("PRAGMA user_version=6")
+                    db.executemany("INSERT INTO schema_migrations VALUES(?,?,?)",
+                                   [(v, rehearsal.START, "fixture") for v in (5,6)])
+            self.assertEqual(rehearsal.inspect(source, 6), expected)
+            self.assertEqual(rehearsal.cooldown_rows(source), [])
+            before = rehearsal.digest(source)
+            for state, row in rehearsal.COOLDOWN_STATES:
+                with self.subTest(state=state):
+                    seeded = Path(work)/f"seeded-{state}.sqlite"
+                    rehearsal.cooldown_fixture(source, seeded, row)
+                    self.assertEqual(rehearsal.digest(source), before)
+                    self.assertEqual(rehearsal.inspect(seeded, 6), expected)
+                    self.assertEqual(rehearsal.cooldown_rows(seeded), [row])
+                    seeded_before = rehearsal.digest(seeded)
+                    with self.assertRaisesRegex(RuntimeError, "new stopped synthetic copy"):
+                        rehearsal.cooldown_fixture(source, seeded, row)
+                    self.assertEqual(rehearsal.digest(seeded), seeded_before)
+                    another = Path(work)/f"another-{state}.sqlite"
+                    with self.assertRaisesRegex(RuntimeError, "initially empty"):
+                        rehearsal.cooldown_fixture(seeded, another, row)
+                    self.assertFalse(another.exists())
+                    self.assertEqual(rehearsal.digest(source), before)
+                    self.assertEqual(rehearsal.digest(seeded), seeded_before)
+            invalid = Path(work)/"invalid.sqlite"
+            with self.assertRaisesRegex(RuntimeError, "known invented cooldown"):
+                rehearsal.cooldown_fixture(source, invalid, ("other.invalid", 1, 0, 0))
+            self.assertFalse(invalid.exists())
 
 
 if __name__ == "__main__":

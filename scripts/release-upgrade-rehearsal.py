@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse a v4 -> v5 upgrade/rollback using only invented data and pinned images.
+"""Rehearse supported SQLite upgrades/rollback using invented data and pinned images.
 
 This is an operator/release test, not a production migration tool. Pull the
 verified published manifests separately. Every container has --network none;
@@ -7,6 +7,7 @@ no host ports, deployment volumes, configuration or provider keys are used.
 """
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -67,7 +68,7 @@ def migrations(revision, expected):
 
 
 def fixture(path, scripts):
-    with sqlite3.connect(path) as con:
+    with closing(sqlite3.connect(path)) as con, con:
         for script in scripts:
             con.executescript(script)
         con.executescript("PRAGMA application_id=1131703378; PRAGMA user_version=4;")
@@ -91,7 +92,7 @@ def fixture(path, scripts):
 
 
 def inspect(path, version):
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         require(db.execute("PRAGMA user_version").fetchone() == (version,), "Wrong schema version.")
         require(db.execute("PRAGMA application_id").fetchone() == (0x43746c52,), "Wrong application ID.")
         require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "Integrity check failed.")
@@ -104,11 +105,44 @@ def inspect(path, version):
             "SELECT * FROM fetches ORDER BY job",
             "SELECT * FROM frequency_samples ORDER BY area,source,minute_s",
         )]
-        if version == 5:
+        if version >= 5:
             require(db.execute("SELECT series_id,grid_interval_unverified FROM observations "
                                "ORDER BY series_id,start_s").fetchall() == [(1,0),(1,0),(2,1),(3,0)],
                     "Unexpected legacy interval provenance.")
+        if version == 6:
+            require([column[1] for column in db.execute("PRAGMA table_info(source_cooldowns)")]
+                    == ["host", "not_before_s", "streak", "uncertain"], "Unexpected cooldown schema.")
         return rows
+
+
+# Invented accepted host states, no provider connection. Known finite/maximum
+# Retry-After deadlines and an unresolved reservation are distinct persisted
+# records, including the shared maximum second with different uncertainty.
+# The production gate's network-free tests verify its decision logic; this
+# rehearsal verifies durable storage only, not sudden OS/power-loss safety.
+COOLDOWN_STATES = (
+    ("known", ("api.energidataservice.dk", START+86400, 2, 0)),
+    ("known-max", ("api.energidataservice.dk", 8210266876799, 2, 0)),
+    ("unresolved", ("api.energidataservice.dk", 8210266876799, 0, 1)),
+)
+
+
+def cooldown_rows(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT host,not_before_s,streak,uncertain FROM source_cooldowns ORDER BY host").fetchall()
+
+
+def cooldown_fixture(source, destination, row):
+    require(row in dict(COOLDOWN_STATES).values(), "Only known invented cooldown states may be seeded.")
+    require(not destination.exists(), "Cooldown fixture must be a new stopped synthetic copy.")
+    require(cooldown_rows(source) == [], "Migrated cooldown table must be initially empty.")
+    destination.write_bytes(source.read_bytes())
+    with closing(sqlite3.connect(destination)) as db:
+        with db:
+            db.execute("INSERT INTO source_cooldowns VALUES(?,?,?,?)", row)
+    wal = destination.with_name(destination.name + "-wal")
+    require(not wal.exists() or wal.stat().st_size == 0, "Cooldown snapshot is not checkpointed.")
+    require(cooldown_rows(destination) == [row], "Invented cooldown was not stored.")
 
 
 def digest(path):
@@ -293,36 +327,59 @@ class Rehearsal:
         self.results.append(dict(phase=label, actual_exit=state, health=health, catalog_ids=sorted(ids),
                                  summary=summary, page=page, other=other, historical_flow=flow))
 
-    def rehearse(self, old_scripts):
-        path = self.directory/"fixture-v4.sqlite"
-        fixture(path, old_scripts)
-        expected = inspect(path, 4)
-        for volume in (self.upgrade, self.restore):
-            require(self.owner("volume", volume) is None, f"Volume name already exists: {volume}.")
-            # Track the planned name so a timeout during creation can be
-            # diagnosed, but never clean up without the matching owner label.
-            self.volumes.append(volume)
-            docker("volume", "create", "--name", volume, "--label", self.label, timeout=10)
-            require(self.owner("volume", volume) == self.token, f"Volume ownership not established: {volume}.")
-        self.seed("install-previous", self.old, self.upgrade, path)
-        self.check_api("previous-before-upgrade", self.old, self.upgrade, False)
-        before = self.copy("before", self.upgrade, image=self.old)
-        require(inspect(before, 4) == expected, "Previous fixture changed logically.")
-        self.recovery_point = dict(created_at=datetime.now(timezone.utc).isoformat(), schema=4,
-                                   stopped_snapshot_sha256=digest(before))
-        refused = self.run("offline-refusal", self.new, self.upgrade, expect=1, env=(
-            "CONTROL_ROOM_OFFLINE=1", "CONTROL_ROOM_DATABASE=/data/fixture.sqlite", "CONTROL_ROOM_BIND=127.0.0.1:0"))
-        require(b"offline inspection requires the current schema" in refused
-                or "offline inspection requires the current schema" in self.results[-1]["stderr"], "Wrong refusal reason.")
-        require(digest(before) == digest(self.copy("refused", self.upgrade)), "Read-only refusal changed the database.")
-        migrated_log = self.run("explicit-migrate", self.new, self.upgrade, env=(
+    def create_volume(self, volume):
+        require(self.owner("volume", volume) is None, f"Volume name already exists: {volume}.")
+        # Track the planned name so a timeout during creation can be
+        # diagnosed, but never clean up without the matching owner label.
+        self.volumes.append(volume)
+        docker("volume", "create", "--name", volume, "--label", self.label, timeout=10)
+        require(self.owner("volume", volume) == self.token, f"Volume ownership not established: {volume}.")
+
+    def migrate(self, label, image, volume):
+        migrated_log = self.run(label, image, volume, env=(
             "CONTROL_ROOM_MIGRATE_ONLY=1", "CONTROL_ROOM_DATABASE=/data/fixture.sqlite"))
         log = migrated_log.decode(errors="replace") + self.results[-1]["stderr"]
         require("Database setup/migration complete" in log and "Control Room: http://" not in log,
                 "Migration must complete without starting HTTP.")
-        migrated = self.copy("migrated", self.upgrade)
-        backup = self.copy("backup", self.upgrade, "fixture.sqlite.v4.bak")
-        require(inspect(backup, 4) == inspect(migrated, 5) == expected, "Upgrade/backup changed raw logical rows.")
+
+    def rehearse(self, old_scripts, previous_schema, candidate_schema):
+        path = self.directory/"fixture-v4.sqlite"
+        fixture(path, old_scripts[:4])
+        expected = inspect(path, 4)
+        for volume in (self.upgrade, self.restore):
+            self.create_volume(volume)
+        self.seed("install-previous", self.old, self.upgrade, path)
+        # Use the actual previous image to create its own current schema from
+        # the same invented v4 fixture; no hand-reconstructed migration ledger.
+        if previous_schema > 4:
+            self.migrate("previous-migrate", self.old, self.upgrade)
+            previous_backup = self.copy("previous-v4-backup", self.upgrade, "fixture.sqlite.v4.bak", image=self.old)
+            require(inspect(previous_backup, 4) == expected, "Previous image changed original logical rows.")
+        previous_rights = previous_schema >= 5  # v0.10+ fixture contract
+        self.check_api("previous-before-upgrade", self.old, self.upgrade, previous_rights)
+        before = self.copy("before", self.upgrade, image=self.old)
+        require(inspect(before, previous_schema) == expected, "Previous fixture changed logically.")
+        if previous_schema == 6:
+            require(cooldown_rows(before) == [], "Previous image invented cooldown state.")
+        self.recovery_point = dict(created_at=datetime.now(timezone.utc).isoformat(), schema=previous_schema,
+                                   stopped_snapshot_sha256=digest(before))
+        if candidate_schema > previous_schema:
+            refused = self.run("offline-refusal", self.new, self.upgrade, expect=1, env=(
+                "CONTROL_ROOM_OFFLINE=1", "CONTROL_ROOM_DATABASE=/data/fixture.sqlite", "CONTROL_ROOM_BIND=127.0.0.1:0"))
+            require(b"offline inspection requires the current schema" in refused
+                    or "offline inspection requires the current schema" in self.results[-1]["stderr"], "Wrong refusal reason.")
+            require(digest(before) == digest(self.copy("refused", self.upgrade)), "Read-only refusal changed the database.")
+            self.migrate("explicit-migrate", self.new, self.upgrade)
+            migrated = self.copy("migrated", self.upgrade)
+            backup = self.copy("backup", self.upgrade, f"fixture.sqlite.v{previous_schema}.bak")
+        else:
+            # Same-schema candidate: the stopped pre-upgrade snapshot is the
+            # recovery point. Do not expect a migration-generated backup.
+            migrated = backup = before
+        require(inspect(backup, previous_schema) == inspect(migrated, candidate_schema) == expected,
+                "Upgrade/backup changed raw logical rows.")
+        if candidate_schema == 6:
+            require(cooldown_rows(migrated) == [], "Migration invented cooldown state.")
         for i in (1,2):
             self.check_api(f"candidate-restart-{i}", self.new, self.upgrade, True)
             require(digest(migrated) == digest(self.copy(f"restart-{i}", self.upgrade)), "Offline restart changed the migrated DB.")
@@ -331,9 +388,30 @@ class Rehearsal:
         self.seed("restore-previous", self.old, self.restore, backup)
         require(digest(backup) == digest(self.copy("restore-before-start", self.restore, image=self.old)),
                 "Restored volume does not contain the exact verified backup bytes.")
-        self.check_api("previous-after-restore", self.old, self.restore, False)
-        require(inspect(self.copy("restored", self.restore, image=self.old), 4) == expected, "Restored logical history changed.")
+        self.check_api("previous-after-restore", self.old, self.restore, previous_rights)
+        restored = self.copy("restored", self.restore, image=self.old)
+        require(inspect(restored, previous_schema) == expected, "Restored logical history changed.")
+        if previous_schema == 6:
+            require(cooldown_rows(restored) == [], "Restored previous cooldown state changed.")
         require(digest(migrated) == digest(self.copy("upgraded-retained", self.upgrade)), "Rollback touched the upgraded volume.")
+        if candidate_schema == 6:
+            # Preserve the upgraded/rollback volumes untouched. Each cooldown
+            # state gets its own dedicated synthetic copy of the stopped snapshot.
+            for state, row in COOLDOWN_STATES:
+                label = f"cooldown-{state}"
+                volume = f"{self.prefix}-{label}"
+                seeded = self.directory/f"fixture-{label}.sqlite"
+                cooldown_fixture(migrated, seeded, row)
+                require(inspect(seeded, 6) == expected, "Seeding cooldown changed logical history.")
+                self.create_volume(volume)
+                self.seed(f"install-{label}", self.new, volume, seeded)
+                for i in (1,2):
+                    self.check_api(f"{label}-restart-{i}", self.new, volume, True)
+                    recovered = self.copy(f"{label}-restart-{i}", volume)
+                    require(digest(seeded) == digest(recovered) and cooldown_rows(recovered) == [row]
+                            and inspect(recovered, 6) == expected, "Offline restart changed the persisted cooldown or history.")
+                self.results.append(dict(phase=f"{label}-persisted", row=row,
+                                         stopped_snapshot_sha256=digest(seeded)))
 
     def cleanup(self, passed):
         def attempt(kind, name):
@@ -365,23 +443,29 @@ class Rehearsal:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--previous-image", required=True, help="Pulled previous v0.9.0 amd64 manifest digest")
+    parser.add_argument("--previous-image", required=True, help="Pulled previous release amd64 manifest digest")
     parser.add_argument("--previous-revision", required=True, help="Full Git revision of that image")
     parser.add_argument("--candidate-image", required=True, help="Pulled exact candidate amd64 manifest digest")
     parser.add_argument("--candidate-revision", required=True, help="Full Git revision of candidate")
+    parser.add_argument("--previous-schema", type=int, choices=(4, 5, 6), default=4,
+                        help="Known previous release schema (default: 4, v0.9.0)")
+    parser.add_argument("--candidate-schema", type=int, choices=(5, 6), default=5,
+                        help="Known candidate schema (default: 5)")
     args = parser.parse_args()
+    require(args.previous_schema <= args.candidate_schema, "Do not open a newer schema with an older candidate.")
     os.umask(0o077)
     previous = image_evidence(args.previous_image, args.previous_revision)
     candidate = image_evidence(args.candidate_image, args.candidate_revision)
     require(previous["revision"] != candidate["revision"], "Choose distinct previous and candidate revisions.")
-    old_scripts = migrations(previous["revision"], 4)
-    migrations(candidate["revision"], 5)
+    old_scripts = migrations(previous["revision"], args.previous_schema)
+    new_scripts = migrations(candidate["revision"], args.candidate_schema)
+    require(new_scripts[:args.previous_schema] == old_scripts, "Previously shipped migration scripts changed.")
     directory = Path(tempfile.mkdtemp(prefix="control-room-upgrade-rehearsal-"))
     print("Invented-data evidence directory:", directory, flush=True)
     test = Rehearsal(args, directory)
     passed = False
     try:
-        test.rehearse(old_scripts)
+        test.rehearse(old_scripts, args.previous_schema, args.candidate_schema)
         passed = True
     finally:
         try:
@@ -390,6 +474,7 @@ def main():
             clean = False
             test.cleanup_errors.append(str(error))
         evidence = {"pass": passed and clean, "previous": previous, "candidate": candidate,
+                    "previous_schema": args.previous_schema, "candidate_schema": args.candidate_schema,
                     "cleaned": passed and clean, "owned_resource_label": test.label,
                     "volumes": test.volumes, "preserved_volumes": test.preserved,
                     "cleanup_errors": test.cleanup_errors,

@@ -266,30 +266,45 @@ issues; running these smokes does not close those issues.
   migrated production database. #374 storage readiness and #375 recovery
   acceptance are release blockers, not substitutes for this image drill.
 
-  For the current schema 4 → 5 transition (#406), pull the exact previous
-  `v0.9.0` and candidate **platform manifest digests** independently, verify
-  their published CI/revision, and make both Git revisions available locally.
-  The reusable rehearsal checks these full revisions against the pulled image
-  labels and the respective schema files. First run the resource-ownership and
-  no-pull safety self-tests (no Docker resources used):
+  For #406, rehearse from the exact published `v0.9.0` (schema 4) and latest
+  previous compatible release (for example `v0.10.0`, schema 5) to the exact
+  candidate (schema 6 after #439). Pull each **platform manifest digest**
+  independently, verify its published CI/revision, and make both Git revisions
+  available locally. The reusable rehearsal verifies the pulled image labels,
+  known schema lengths and unchanged previously shipped migrations. It expects
+  an explicitly selected known schema and refuses a downgrade or unknown
+  schema. First run the resource-ownership and no-pull safety self-tests (no
+  Docker resources used):
 
   ```sh
   python3 scripts/test-release-upgrade-rehearsal.py
   python3 scripts/release-upgrade-rehearsal.py \
     --previous-image "$PREVIOUS_IMAGE_BY_DIGEST" \
     --previous-revision "$PREVIOUS_FULL_GIT_SHA" \
+    --previous-schema "$PREVIOUS_SCHEMA" \
     --candidate-image "$CANDIDATE_IMAGE_BY_DIGEST" \
-    --candidate-revision "$CANDIDATE_FULL_GIT_SHA"
+    --candidate-revision "$CANDIDATE_FULL_GIT_SHA" \
+    --candidate-schema "$CANDIDATE_SCHEMA"
   ```
 
   Supply full `ghcr.io/mtandersson/control-room@sha256:…` references, not
   mutable tags. The script creates its own labelled, named resources and only invented
-  values; no implicit image pulling or network access. Cleanup verifies its
-  unique ownership label before deleting any resource. It verifies previous-image historical API/export, offline refusal of
-  the older schema, explicit migration and backup, two byte-stable read-only
-  restarts, qualified vs legacy/denied raw values and source credit, and
-  rollback into a separate volume while preserving the upgraded one until
-  verification. Its temporary private evidence directory records image IDs,
+  values; no implicit image pulling or network access. Repeat with schema 4
+  and the actual latest previous compatible schema; defaults retain the
+  earlier schema 4 → 5 rehearsal. Cleanup verifies its unique ownership label
+  before deleting any resource. It verifies previous-image historical
+  API/export, offline refusal of an older schema, explicit migration and
+  backup (or stopped pre-upgrade snapshot for same-schema rehearsal), two
+  byte-stable read-only restarts, qualified vs legacy/denied raw values and
+  source credit, and rollback into a separate volume while preserving the
+  upgraded one until verification. For schema 6 it also confirms the new
+  cooldown table is initially empty, seeds each invented state (known finite
+  deadline, known maximum deadline, unresolved reservation with the same
+  maximum second but different uncertainty) in a separate disposable stopped
+  copy, and verifies exact persistence and unchanged history across two
+  offline restarts per state. This is storage evidence, not proof of live
+  request behavior or sudden OS/power loss; the separate network-free #439
+  gate tests cover request decisions and process-crash/restart behavior. Its temporary private evidence directory records image IDs,
   digests, Git revisions, process exits, API results and snapshot checksums.
   SQLite's consistent snapshots may have different bytes despite identical
   raw logical rows; compare both where appropriate. On failure it preserves
