@@ -43,7 +43,7 @@ async function boundedBody(response:Response,limit:number):Promise<ArrayBuffer> 
   for(const chunk of chunks){out.set(chunk,offset);offset+=chunk.length;}
   return out.buffer;
 }
-const options=(signal:AbortSignal):RequestInit=>({signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),credentials:'omit',redirect:'error',referrerPolicy:'strict-origin'});
+const options=(signal:AbortSignal):RequestInit=>({signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
 
 /** Called only after operator capability AND explicit browser choice. The
  * stable provider TileJSON points to the current reviewed-format snapshot. */

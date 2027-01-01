@@ -245,7 +245,7 @@ test('online map transport denies redirects and credentials, bounds bodies, neve
  const requests=[];
  const fetcher=async(url,options)=>{
    requests.push(url);
-   assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(options.referrerPolicy,'strict-origin');assert.ok(options.signal instanceof AbortSignal && !options.signal.aborted);
+   assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(options.referrerPolicy,'no-referrer');assert.ok(options.signal instanceof AbortSignal && !options.signal.aborted);
    return url===ONLINE_TILEJSON?new Response(JSON.stringify(inventedTileJson)):new Response(new Uint8Array([1,2,3]));
  };
  const tiles=await fetchOnlineTileJson(signal,fetcher);

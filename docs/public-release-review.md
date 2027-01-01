@@ -115,9 +115,10 @@ texts in `src/rights/private_live.rs` are a good base. To change first:
 
 ## Access control
 
-The live routes have no authentication. Those that return data answer only requests addressed to
-`localhost`, `127.0.0.1` or `::1`, which limits exposure but does not identify
-anyone. Before a public release:
+The live routes have no application authentication. The loopback Host and
+same-origin browser checks are not peer identity. Remote self-hosting requires
+an independently protected owner-only boundary, such as the tested [reference
+TLS proxy](private-access.md). Before a public release:
 
 1. Give the public version its own registry with `Public` grants for the Yes rows
    only. Do not widen the private grants. A series without a grant should never
@@ -129,8 +130,8 @@ anyone. Before a public release:
    should not let visitors decide when they happen.
 4. Limit requests per address in the reverse proxy in front of the server.
 
-Whether the private view should also get a login, for use outside the machine it
-runs on, is a separate decision.
+There is no public real-data mode; code and image distribution are distinct
+from publishing live values.
 
 ## Third-party notices
 
@@ -139,7 +140,7 @@ runs on, is a separate decision.
 | Libraries in the executable and web bundle | The image build collects their licences, fails if one is missing and serves them at `/third-party-licenses.txt`. An executable built outside the image does not have the file |
 | Zone boundaries | CC BY 4.0, Electricity Spot and Natural Earth. Credited on the map and in the [notice](../frontend/src/dashboard/assets/NOTICE.md), which is part of the served file |
 | Optional basemap | OpenStreetMap data under ODbL. Not part of the image; the map shows the credit when it is used. The online variant (OpenFreeMap) also sends each visitor's IP address and map position to OpenFreeMap, see [local basemap](local-basemap.md) |
-| Debian packages in the image | Their copyright files are in the image. Whether publishing the image also requires offering source code for them is still open |
+| Debian packages in the image | Copyright files verified in the prior public and local candidate images. [Debian distributor guidance](https://www.debian.org/CD/vendors/legal) requires providing matching corresponding source for GPL binary redistribution; implementing/verifying exact source availability, including the public cache's distributed intermediate components, remains #387. Notices alone do not close this obligation. |
 
 ## When the reviews expire
 
@@ -197,3 +198,78 @@ grant expires, and a whole view is emptied when its main flow grant does
 [litgrid]: https://www.litgrid.eu/en/open-data
 [eurostat]: https://ec.europa.eu/eurostat/web/main/help/copyright-notice
 [nordpool]: https://www.nordpoolgroup.com/en/services/power-market-data-services/faq/faq-premium-container/what-kind-of-redistribution-licences-do-you-have/
+
+
+## 1 January 2027: release-gate spot check
+
+The full 30 December per-series review and exact dated registry remain the
+basis, not a new licence grant. Public-data publication remains unsupported.
+Re-read the official OPEM terms, EPİAŞ API documentation, JAO general terms and
+Nordic RCC answer at this check. The MAVIR page and Rebase source-list page could
+not be re-confirmed at this pass, so do not mark those terms newly verified.
+The static [Sources catalogue](provider-rights.md) is not evidence that an
+adapter is currently enabled or that every private operation is cleared.
+
+| Exact disputed path | Evidence and limitation to resolve |
+| --- | --- |
+| Direct JAO Nordic capacity | General terms restrict automated collection; Nordic RCC's answer expressly addresses conservative API research access. It does not settle every JAO automated production use. Obtain appropriate written clarification before relying on direct automation or disable that path; assess the Rebase Nordic/Core path separately, never treat aggregation as extra rights. |
+| OPEM Moldova day-ahead price | Terms restrict modification and public dissemination. Attributed, internal noncommercial data is the starting position, not a clearance for transformed/derived EUR prices. Clarify conversion/derivative use or hide unsupported results. |
+| EPİAŞ direct price and Rebase generation/load | API docs and possession of a credential establish technical access, not all legal permissions. Review applicable account/data terms and Rebase's publisher-specific evidence before eligible opt-in; do not infer direct entitlement from aggregator access. |
+| MAVIR frequency via Rebase | Prior review noted data/private re-use is unclear. Spot check could not re-read the terms; keep that uncertainty explicit and choose lawful permission or unsupported measurement. |
+
+A safe implementation must be **source-specific**: denying one of these
+uncertain operations cannot silently disable or discard other providers' valid
+history. The current `can_cache_live()` decision aggregates all grants; native
+issue #388 tracks the required per-source deny/eligibility split through fetch,
+retained reads, coverage, derivatives and export/metadata, coordinated with
+#376. Until that is settled, these specific uses are unresolved, not certified
+for a 1.0 release. Keep all data owner-only, do not introduce new collectors,
+and operate only within confirmed permissions. The review does not change
+existing grants/expiry or broaden access. No provider data requests were made
+for this spot check.
+
+### Distributable image evidence (not a legal opinion)
+
+The local candidate built from the public 3f5f9b1 source archive (application
+0.9.0, runtime Debian 12) was inspected with a **network-disabled, read-only**
+container: 91 binary packages / 65 unique source versions, their copyright files,
+third-party compiled/bundled software notices and the project licence were present;
+UID/GID non-root and image `/data` empty. The known provider credential environment
+names are absent from image config. The earlier public v0.8.0 image produced the
+same package counts. This check is not a comprehensive secret scanner; the build
+context and #372 cache trust checks remain separate. Use the actual image ID and
+Git revision in the review, not a moving tag.
+
+The [Debian Security Tracker](https://security-tracker.debian.org/tracker) public
+JSON dated 1 January 2027 was compared by exact Debian **source** package version
+using `dpkg --compare-versions` in both inspected images. The review produced
+151 open/undetermined source-level entries for triage: 41 marked unimportant,
+1 low, 108 open without urgency assigned and 1 undetermined without urgency
+assigned. No tracked resolved entry had a fixed version newer than the installed
+source versions in that snapshot. These are not 151 demonstrated exploitable
+runtime vulnerabilities, nor a zero-risk certification; review applicability,
+Debian's no-DSA/limited support decisions, and actual security updates again for
+the final release. Rust/JS lockfile advisory findings/remediation are #386.
+
+Repeat the inventory for the exact approved final distribution image; acquire
+the public Debian tracker JSON separately and record retrieval time. The review
+script does not download data or run the application:
+
+```sh
+curl -fsS https://security-tracker.debian.org/tracker/data/json -o debian-tracker.json
+bash scripts/review-distribution-image.sh control-room:ci review-output debian-tracker.json
+```
+
+This produces binary/source-version TSV manifests, image/revision metadata,
+notice/OS digest information and exact-version Debian security review for triage.
+It is not a source offer. For GPL-covered binary distribution, use exact
+corresponding source (including applicable packaging patches/build instructions),
+not just the latest upstream files or a generic Debian link. The practical
+path in #387 is an integrity-verified manifest and durable matching source
+availability for each redistributed artifact, including public intermediate
+build-cache components where applicable. [Debian Sources](https://sources.debian.org/doc/overview/)
+and [Debian archives](https://www.debian.org/doc/manuals/debian-faq/ftparchives)
+help identify the source version (which may differ from the binary version); the
+release process must verify access and applicable retention requirements. Do not
+claim this obligation has been completed until that path is verified. Code
+and image distribution never confer permission to distribute private live data.

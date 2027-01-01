@@ -66,6 +66,11 @@ impl ApiError {
         Code::AccessDenied,
         "The server only answers requests made to localhost.",
     );
+    pub const CROSS_ORIGIN: Self = Self::new(
+        StatusCode::FORBIDDEN,
+        Code::AccessDenied,
+        "Private data requires a same-origin browser request.",
+    );
     pub const NO_RIGHTS: Self = Self::new(
         StatusCode::FORBIDDEN,
         Code::AccessDenied,

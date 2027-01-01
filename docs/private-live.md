@@ -144,8 +144,11 @@ docker run --rm -v control-room-live:/data -p 127.0.0.1:8080:8080 \
 
 Without `ALLOW_REMOTE` the server refuses to start on anything but loopback. The
 flag removes that check only. The route still answers
-requests for `localhost`, `127.0.0.1` or `::1` and nothing else, so a LAN name or
-address is refused. There is no authentication, so keep the port on loopback.
+private requests with a valid loopback `Host` (`localhost`, `127.0.0.1` or `[::1]`)
+and no explicit cross-origin browser context. This is DNS-rebinding/browser
+protection, not peer authentication: direct callers can choose the Host header.
+Keep the port on loopback or unreachable except through an authenticated owner-only
+reverse proxy. See the [network boundary and verified reference proxy](private-access.md).
 
 ## Sources
 

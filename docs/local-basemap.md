@@ -91,7 +91,7 @@ provider's [terms](https://openfreemap.org/tos/) and
 [privacy notice](https://openfreemap.org/privacy/) before enabling it. Public
 interactive tile service availability is best effort. The browser sends
 normal viewport tile requests directly to OpenFreeMap: IP address and map
-area and, according to browser referrer policy, site origin may be visible
+area and the CORS Origin header (the browser sends no Referer) may be visible
 to the provider. No energy readings, database paths, tokens, user selection
 or historical timestamps are included in tile URLs. The application does
 not proxy, download archives, harvest tiles, prefetch offline regions or

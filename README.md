@@ -79,7 +79,7 @@ docker run --rm -v control-room-live:/data -p 127.0.0.1:8080:8080 \
   -e CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE=1 control-room:local
 ```
 
-Publish the port on loopback only: there is no authentication. The server listens on every address inside the container, and refuses to start there without the flag that says you restrict access yourself. See [settings](docs/private-live.md#settings-in-env).
+Publish the port on loopback only: there is no application authentication. The server listens on every address inside the container, and refuses to start there without the flag that says you restrict access yourself. For remote use, protect the entire application behind an owner-only authenticated boundary; do not publish the backend port. See [network boundary and verified reference proxy](docs/private-access.md).
 
 Build from a clean source checkout. The build context includes only compile-time inputs; local databases, archives, credentials and nested environment files are excluded. Keep those files outside the checkout anyway. The final image has one non-root executable and a writable `/data` directory for the database; see [container persistence and non-root ownership](docs/container-persistence.md).
 
@@ -104,6 +104,7 @@ The default map uses bundled approximate bidding-zone geometry, not an external 
 - [Frontend and visual design](docs/frontend.md)
 - [Optional local basemap](docs/local-basemap.md)
 - [Private live view](docs/private-live.md)
+- [Owner-only network boundary](docs/private-access.md)
 - [Public display: rights per source](docs/public-release-review.md)
 - [Container persistence and ownership](docs/container-persistence.md)
 - [Price-source release decision](docs/price-source-decision.md)
