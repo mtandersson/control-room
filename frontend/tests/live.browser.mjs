@@ -1091,7 +1091,7 @@ try {
   answers = { ...normal,
     '/api/v1/live/data/chart': (_,request) => {
       const q=JSON.parse(request.postData);chartCalls.push(q);
-      return denyChart ? failing(503,'database_unavailable','Invented fault.')() : chartHasValues ? {body:{covered:120,count:2,points:[[q.ids[0],q.from,q.from+60,0,0,q.from],[q.ids[0],q.from+120,q.from+180,12,0,q.from+120]]}} : {body:{covered:0,count:0,points:[]}};
+      return denyChart ? failing(503,'database_unavailable','Invented fault.')() : chartHasValues ? {body:{covered:60,legacy_unverified:60,legacy_rows:[{series_id:q.ids[0],start_s:q.from+120}],count:2,points:[[q.ids[0],q.from,q.from+60,0,0,q.from],[q.ids[0],q.from+120,q.from+180,12,1,q.from+120]]}} : {body:{covered:0,legacy_unverified:0,count:0,points:[]}};
     },
     '/api/v1/live/data': (_,request) => {
       if (request.method === 'GET') return {body:catalog};
@@ -1100,9 +1100,9 @@ try {
       if (denyPage) return {status:403};
       const rows=Array.from({length:q.after?1:100},(_,i)=>{
         const start=q.from+(q.after?100:i)*60;
-        return [1,start,start+60,q.status?null:i,q.status?null:0,q.status?null:start];
+        return q.status==='Unverified legacy' ? [1,start,start+60,-42,1,start] : [1,start,start+60,q.status?null:i,q.status?null:0,q.status?null:start];
       });
-      return {body:{rows,next:q.after||(q.export&&completeExport)?null:{key:99,series_id:1,start_s:q.from+99*60}}};
+      return {body:{rows,legacy_rows:q.status==='Unverified legacy'?rows.map(r=>({series_id:r[0],start_s:r[1]})):[],next:q.after||(q.export&&completeExport)?null:{key:99,series_id:1,start_s:q.from+99*60}}};
     },
   };
   await click('nav button','Data');
@@ -1161,6 +1161,23 @@ try {
   const csv=await evaluate("window.exportedCsv.text");
   assert.match(csv,/^series_id,measure,area_kind,area,/);
   assert.match(csv,/,"Missing",/);
+  await evaluate("(()=>{const s=document.querySelector('.explorer section select');s.value='Unverified legacy';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await until("document.querySelector('.explorer tbody')?.textContent.includes('Unverified legacy')");
+  await evaluate(`(() => {
+    const original = HTMLAnchorElement.prototype.click;
+    window.exportedCsv = null;
+    HTMLAnchorElement.prototype.click = function() {
+      if (!this.download) return original.call(this);
+      HTMLAnchorElement.prototype.click = original;
+      window.exportedCsv = {name:this.download, text:fetch(this.href).then(r=>r.text())};
+    };
+  })()`);
+  await click('.explorer button','Export CSV');
+  await until("!!window.exportedCsv");
+  assert.match(await evaluate("window.exportedCsv.text"), /,"Unverified legacy",[^,]+,1,1/);
+  await evaluate("(()=>{const s=document.querySelector('.explorer section select');s.value='Missing';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await until("document.querySelector('.explorer td.missing')");
+
   // A refresh repeats the existing window; failures without JSON are not empty results.
   denyPage=denyChart=true;
   await click('.explorer button','Refresh');

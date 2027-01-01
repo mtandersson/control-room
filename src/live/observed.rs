@@ -89,12 +89,12 @@ pub(super) async fn of(
         for (reference, sql, sign) in [
             (
                 &mut peak.a_to_b,
-                "SELECT value,start_s FROM observations WHERE series_id=? AND estimated=0 AND value<>0 AND value>0 AND end_s<=? ORDER BY value DESC LIMIT 3",
+                "SELECT value,start_s FROM observations WHERE series_id=? AND estimated=0 AND grid_interval_unverified=0 AND value<>0 AND value>0 AND end_s<=? ORDER BY value DESC LIMIT 3",
                 1.0,
             ),
             (
                 &mut peak.b_to_a,
-                "SELECT value,start_s FROM observations WHERE series_id=? AND estimated=0 AND value<>0 AND value<0 AND end_s<=? ORDER BY value ASC LIMIT 3",
+                "SELECT value,start_s FROM observations WHERE series_id=? AND estimated=0 AND grid_interval_unverified=0 AND value<>0 AND value<0 AND end_s<=? ORDER BY value ASC LIMIT 3",
                 -1.0,
             ),
         ] {
@@ -151,7 +151,7 @@ mod tests {
              (2,'physical_flow','border','A','B','','rebase-entsoe','MW'),
              (3,'physical_flow','border','A','B','','entsoe','kW'),
              (4,'physical_flow','border','A','B','','denied','MW');
-             INSERT INTO observations VALUES
+             INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES
              (1,0,10,100,0,0),(1,10,20,110,0,0),(1,20,30,99999,0,0),
              (1,30,40,-180,0,0),(1,40,50,-200,0,0),(1,50,60,-5000,1,0),
              (1,60,70,-700,0,0),(1,70,80,-720,0,0),
@@ -162,6 +162,8 @@ mod tests {
         .execute(store.reader_pool())
         .await
         .unwrap();
+        sqlx::raw_sql("INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) VALUES(2,30,40,1200,0,0,1),(2,40,50,1300,0,0,1),(2,50,60,-1600,0,0,1),(2,60,70,-1700,0,0,1);")
+            .execute(store.reader_pool()).await.unwrap();
         let mut tx = store.reader_pool().begin().await.unwrap();
         let at = |s| DateTime::from_timestamp(s, 0).unwrap();
         let (peak, credits) = of(&mut tx, "A", "B", at(60)).await.unwrap();

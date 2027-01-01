@@ -5,7 +5,8 @@
   import { LineChart } from 'echarts/charts';
   import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components';
   import { SVGRenderer } from 'echarts/renderers';
-  import type { Observation, StoredSeries } from '../api/generated/types.gen.ts';
+  import type { StoredSeries } from '../api/generated/types.gen.ts';
+  import type { Observation } from './explorer';
   import { place, stamp } from './explorer';
   import type { Theme } from './theme';
   echarts.use([LineChart,GridComponent,LegendComponent,TooltipComponent,SVGRenderer]);
@@ -35,9 +36,11 @@
         for(const row of points){
           if(row[0]!==s.id) continue;
           if(row[1]>last) data.push({value:[last*1000,null]});
-          data.push({value:[Math.max(from,row[1])*1000,row[3]],row});
+          // Keep the original value inspectable in Data, but never plot a
+          // legacy duration as continuous measured power.
+          data.push({value:[Math.max(from,row[1])*1000,row[6]?null:row[3]],row});
           last=Math.min(to,row[2]);
-          data.push({value:[last*1000,row[3]],row});
+          data.push({value:[last*1000,row[6]?null:row[3]],row});
         }
         return {name:[place(s),s.source,s.variant].filter(Boolean).join(' · '),type:'line',symbolSize:5,data,
           tooltip:{formatter:(p:{data:{row:Observation}})=>{

@@ -16,11 +16,11 @@ async function call(method,params={}){
   ws.send(JSON.stringify({id:key,method,params}));return promise;
 }
 const DAY=86400,to=Date.UTC(2026,11,31,15)/1000,from=to-7*DAY;
-const row=(variant,seconds,estimated=0,last=to)=>({variant,unit:'MW',days:Array.from({length:7},(_,i)=>({covered_seconds:seconds,estimated_seconds:estimated,first:seconds?from+i*DAY:null,last:seconds?from+i*DAY+seconds:null})),latest_end:last,latest_written:last,min_interval_seconds:900,max_interval_seconds:900,latest_interval_seconds:900});
+const row=(variant,seconds,estimated=0,last=to,legacy=0)=>({variant,unit:'MW',days:Array.from({length:7},(_,i)=>({covered_seconds:seconds,estimated_seconds:estimated,legacy_unverified_seconds:legacy,first:seconds?from+i*DAY:null,last:seconds?from+i*DAY+seconds:null})),latest_end:last,latest_written:last,min_interval_seconds:900,max_interval_seconds:900,latest_interval_seconds:900});
 const source=(area,series,configured=true)=>({area,source:'invented',series,configured,note:'Invented coverage',credit:{attribution:'Invented source credit',source:'https://example.invalid/',terms:'https://example.invalid/terms'}});
 const profile=(measure,sources=[])=>({measure,sources});
 const fixture={from,to,generated_at:to,collection:{offline:true,durable:false,recent_power:false,history:false,history_days:400,flow_days:30},zones:[
-  {zone:'SE4',profiles:[profile('day_ahead_price',[source('SE4',[row('',DAY)])]),profile('load',[source('SE4',[row('',DAY/2,3600,to-2*DAY)])]),profile('generation',[source('SE4',[row('solar',DAY),row('wind_onshore',0,0,null)])])]},
+  {zone:'SE4',profiles:[profile('day_ahead_price',[source('SE4',[row('',DAY)])]),profile('load',[source('SE4',[row('',DAY/2,3600,to-2*DAY,DAY/2)])]),profile('generation',[source('SE4',[row('solar',DAY),row('wind_onshore',0,0,null)])])]},
   {zone:'SE3',profiles:[profile('day_ahead_price',[source('SE3',[],false)]),profile('load'),profile('generation',[source('SE3',[])])]},
 ],borders:[{a:'SE3',b:'SE4',flow:profile('physical_flow',[source('SE3',[row('',DAY)])]),forward_capacity:profile('transfer_capacity'),reverse_capacity:profile('transfer_capacity',[source('SE4',[row('ntc',DAY/2)])])}]};
 ws.addEventListener('message',event=>{
@@ -66,6 +66,7 @@ try {
   assert.ok(await evaluate('document.querySelector(".period").textContent.includes("2026-12-24 15:00 UTC – 2026-12-31 15:00 UTC")'));
   assert.ok(await evaluate('document.querySelector(".legend").textContent.includes("aggregate proportions")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("100% stored")'));
+  assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("50.0% unverified legacy")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Missing · 0% stored")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Not configured")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("stale")'));

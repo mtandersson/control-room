@@ -130,7 +130,8 @@ pub(super) fn hourly(points: &[Value], start: DateTime<Utc>, at: DateTime<Utc>) 
     let mut energy = 0.0;
     let mut estimated = false;
     for p in points.iter().filter(|p| p.start < end && p.end > start) {
-        if p.end > at
+        if p.legacy_unverified
+            || p.end > at
             || p.end <= p.start
             || p.end - p.start > Duration::hours(1)
             || !p.value.is_finite()
@@ -231,9 +232,11 @@ fn for_origin<'a>(
 // Only historically applicable sub-hourly/hourly series establish a roster.
 // A future-only interval or a daily average cannot make a type look expected.
 fn known(points: &[Value], at: DateTime<Utc>) -> bool {
-    points
-        .iter()
-        .any(|p| p.end <= at && p.end > p.start && p.end - p.start <= Duration::hours(1))
+    points.iter().any(|p| {
+        p.end <= at
+            && p.end > p.start
+            && (p.legacy_unverified || p.end - p.start <= Duration::hours(1))
+    })
 }
 
 fn expected(types: &[Types<'_>]) -> BTreeSet<String> {
@@ -429,7 +432,7 @@ async fn history(store: &Store, id: &str, at: DateTime<Utc>) -> Result<ZoneHisto
         ));
     }
     let stored = store
-        .read_many(&needed.into_iter().collect::<Vec<_>>(), from, at)
+        .read_many_raw(&needed.into_iter().collect::<Vec<_>>(), from, at)
         .await?;
     let types = |kind, measure| {
         origins
@@ -500,6 +503,26 @@ async fn history(store: &Store, id: &str, at: DateTime<Utc>) -> Result<ZoneHisto
                 "Flow {}–{}: no complete hourly reading",
                 border.a, border.b
             ));
+        }
+        if stored.iter().any(|((measure, _), series)| {
+            series.iter().any(|s| {
+                let allowed = match measure {
+                    Measure::Generation => {
+                        allowed_in(PRIVATE_LIVE_POWER_SCOPE, &s.source, "generation")
+                    }
+                    Measure::Load | Measure::StorageLoad => {
+                        allowed_in(PRIVATE_LIVE_POWER_SCOPE, &s.source, "total-load")
+                    }
+                    Measure::PhysicalFlow => collect::allowed(&s.source, "physical-flow"),
+                    _ => None,
+                };
+                allowed.is_some()
+                    && s.values.iter().any(|p| {
+                        p.legacy_unverified && p.start < start + Duration::hours(1) && p.end > start
+                    })
+            })
+        }) {
+            missing.push("Unverified legacy Grid interval; see Data explorer".into());
         }
         let comparable = missing.is_empty();
         hours.push(HistoryHour {

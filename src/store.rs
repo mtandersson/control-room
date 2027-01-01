@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0002_schema_migrations.sql"),
     include_str!("migrations/0003_observation_extrema.sql"),
     include_str!("migrations/0004_frequency_samples.sql"),
+    include_str!("migrations/0005_grid_interval_provenance.sql"),
 ];
 /// The first version that keeps a list of them.
 const LISTED_FROM: i64 = 2;
@@ -126,6 +127,10 @@ pub struct Value {
     pub value: f64,
     #[serde(skip)]
     pub estimated: bool,
+    /// A retained legacy Grid interval whose original resolution is unknown.
+    /// Raw inspection exposes it separately; normal reads exclude it.
+    #[serde(skip)]
+    pub(crate) legacy_unverified: bool,
 }
 
 /// A stored series, as found by [`Store::read`].
@@ -144,6 +149,7 @@ impl Value {
             end,
             value,
             estimated: false,
+            legacy_unverified: false,
         }
     }
 }
@@ -630,6 +636,17 @@ impl Store {
                 && let Some((from, to)) = new.first().zip(new.last()).map(|(a, b)| (a.start, b.end))
             {
                 let old = values(&mut tx, id, from, to).await?;
+                // An exact native reread may certify the retained interval
+                // without altering the original value or written timestamp.
+                for v in &new {
+                    if old
+                        .binary_search_by_key(&v.start, |p| p.start)
+                        .ok()
+                        .is_some_and(|i| old[i].legacy_unverified && same_interval(&old[i], v))
+                    {
+                        verify_interval(&mut tx, id, v.start).await?;
+                    }
+                }
                 new.retain(|v| {
                     let before = old.partition_point(|p| p.start < v.end);
                     before == 0 || old[before - 1].end <= v.start
@@ -644,6 +661,9 @@ impl Store {
             for id in ids {
                 let mut until = from;
                 for value in values(&mut tx, id, from, to).await? {
+                    if value.legacy_unverified {
+                        continue;
+                    }
                     if value.start > until {
                         break;
                     }
@@ -751,10 +771,36 @@ impl Store {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Vec<Series>, sqlx::Error> {
+        self.read_intervals(measure, area, from, to, false).await
+    }
+
+    /// Include legacy observations for reporting their unverified spans, never
+    /// directly in a measured answer.
+    pub(crate) async fn read_raw(
+        &self,
+        measure: Measure,
+        area: &Area,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<Series>, sqlx::Error> {
+        self.read_intervals(measure, area, from, to, true).await
+    }
+
+    async fn read_intervals(
+        &self,
+        measure: Measure,
+        area: &Area,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        raw: bool,
+    ) -> Result<Vec<Series>, sqlx::Error> {
         let mut connection = self.readers.acquire().await?;
         let mut found = Vec::new();
         for (id, series) in named(&mut connection, measure, area).await? {
-            let values = values(&mut connection, id, from, to).await?;
+            let mut values = values(&mut connection, id, from, to).await?;
+            if !raw {
+                values.retain(|v| !v.legacy_unverified);
+            }
             if !values.is_empty() {
                 found.push(Series { values, ..series });
             }
@@ -770,12 +816,36 @@ impl Store {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<BTreeMap<(Measure, Area), Vec<Series>>, sqlx::Error> {
+        self.read_many_intervals(keys, from, to, false).await
+    }
+
+    /// Historical balances need the known type roster even if an old type's
+    /// readings are wholly unverified. Keep flags on these internal values.
+    pub(crate) async fn read_many_raw(
+        &self,
+        keys: &[(Measure, Area)],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<BTreeMap<(Measure, Area), Vec<Series>>, sqlx::Error> {
+        self.read_many_intervals(keys, from, to, true).await
+    }
+
+    async fn read_many_intervals(
+        &self,
+        keys: &[(Measure, Area)],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        raw: bool,
+    ) -> Result<BTreeMap<(Measure, Area), Vec<Series>>, sqlx::Error> {
         let mut tx = self.readers.begin().await?;
         let mut all = BTreeMap::new();
         for (measure, area) in keys {
             let mut found = Vec::new();
             for (id, series) in named(&mut tx, *measure, area).await? {
-                let values = values(&mut tx, id, from, to).await?;
+                let mut values = values(&mut tx, id, from, to).await?;
+                if !raw {
+                    values.retain(|v| !v.legacy_unverified);
+                }
                 if !values.is_empty() {
                     found.push(Series { values, ..series });
                 }
@@ -877,7 +947,7 @@ async fn verify_current_schema(connection: &mut SqliteConnection) -> Result<(), 
     // Explicit column lists must be in sync with the current migration schema.
     for query in [
         "SELECT id,measure,area_kind,area,to_area,variant,source,unit FROM series LIMIT 1",
-        "SELECT series_id,start_s,end_s,value,estimated,written_s FROM observations LIMIT 1",
+        "SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM observations LIMIT 1",
         "SELECT job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s FROM fetches LIMIT 1",
         "SELECT area,source,minute_s,measured_ns,hz FROM frequency_samples LIMIT 1",
         "SELECT version,applied_s,app_version FROM schema_migrations LIMIT 1",
@@ -1109,7 +1179,7 @@ async fn series_id(connection: &mut SqliteConnection, key: &Key) -> Result<i64, 
 
 /// They never overlap, so of those that begin before the range only the nearest
 /// can reach into it.
-const VALUES: &str = "SELECT start_s,end_s,value,estimated FROM observations WHERE series_id=?1
+const VALUES: &str = "SELECT start_s,end_s,value,estimated,grid_interval_unverified FROM observations WHERE series_id=?1
      AND start_s>=coalesce((SELECT max(start_s) FROM observations
                             WHERE series_id=?1 AND start_s<=?2),?2)
      AND start_s<?3 AND end_s>?2 ORDER BY start_s";
@@ -1121,22 +1191,42 @@ async fn values(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    sqlx::query_as::<_, (i64, i64, f64, bool)>(VALUES)
+    sqlx::query_as::<_, (i64, i64, f64, bool, bool)>(VALUES)
         .bind(series)
         .bind(from.timestamp())
         .bind(to.timestamp())
         .fetch_all(connection)
         .await?
         .into_iter()
-        .map(|(start, end, value, estimated)| {
+        .map(|(start, end, value, estimated, legacy_unverified)| {
             Ok(Value {
                 start: time(start)?,
                 end: time(end)?,
                 value,
                 estimated,
+                legacy_unverified,
             })
         })
         .collect()
+}
+
+fn same_interval(old: &Value, new: &Value) -> bool {
+    !new.legacy_unverified
+        && old.start == new.start
+        && old.end == new.end
+        && old.value == new.value
+        && old.estimated == new.estimated
+}
+
+/// The numeric observation and its original write time are deliberately unchanged.
+async fn verify_interval(
+    connection: &mut SqliteConnection,
+    series: i64,
+    start: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE observations SET grid_interval_unverified=0 WHERE series_id=? AND start_s=? AND grid_interval_unverified=1")
+        .bind(series).bind(start.timestamp()).execute(connection).await?;
+    Ok(())
 }
 
 /// `new` is tidy. Stored values within `complete` that it lacks are removed.
@@ -1164,6 +1254,10 @@ async fn write(
                     .is_none_or(|(&next, _)| next >= old.end)
         });
         if repeated {
+            if old.legacy_unverified && new.get(&old.start).is_some_and(|v| same_interval(&old, v))
+            {
+                verify_interval(connection, series, old.start).await?;
+            }
             new.remove(&old.start);
             continue;
         }
@@ -1182,6 +1276,11 @@ async fn write(
         }
     }
     for value in new.into_values() {
+        if value.legacy_unverified {
+            return Err(sqlx::Error::Protocol(
+                "legacy observation is not an authoritative new read".into(),
+            ));
+        }
         sqlx::query!(
             "INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s)
              VALUES(?,?,?,?,?,?)",
@@ -1393,12 +1492,12 @@ mod tests {
             [value(0, 45, 1.0), value(45, 105, 2.0), value(200, 215, 8.0)]
         );
         for (start, end) in [(10, 20), (-10, 10), (100, 110), (-10, 300)] {
-            let row = sqlx::query("INSERT INTO observations VALUES(1,?,?,0,0,0)")
+            let row = sqlx::query("INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(1,?,?,0,0,0)")
                 .bind(at(start).timestamp())
                 .bind(at(end).timestamp());
             assert!(row.execute(&store.writer).await.is_err(), "{start}");
         }
-        let row = sqlx::query("INSERT INTO observations VALUES(1,?,?,0,0,0)")
+        let row = sqlx::query("INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(1,?,?,0,0,0)")
             .bind(at(105).timestamp())
             .bind(at(200).timestamp());
         row.execute(&store.writer).await.unwrap();
@@ -1592,6 +1691,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_grid_migration_preserves_rows_and_only_exact_rereads_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        prepare(&mut connection, &path, &MIGRATIONS[..4])
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO series VALUES(1,'generation','zone','SE3','','','rebase-entsoe','MW'),
+                                      (2,'generation','zone','SE3','','','svk','MW');
+             INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES
+               (1,1800000000,1800000900,0,0,123),
+               (1,1800000900,1800007200,-5,1,124),
+               (1,1800007200,1800010800,7,0,125),
+               (2,1800000000,1800003600,9,0,126);",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+        let store = Store::open(&path).await.unwrap();
+        let raw_rows =
+            || {
+                sqlx::query_as::<_, (i64,i64,i64,f64,bool,i64,bool)>(
+            "SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified
+             FROM observations ORDER BY series_id,start_s").fetch_all(&store.readers)
+            };
+        assert_eq!(
+            raw_rows().await.unwrap(),
+            [
+                (1, 1800000000, 1800000900, 0.0, false, 123, true),
+                (1, 1800000900, 1800007200, -5.0, true, 124, true),
+                (1, 1800007200, 1800010800, 7.0, false, 125, true),
+                (2, 1800000000, 1800003600, 9.0, false, 126, false),
+            ]
+        );
+        assert_eq!(
+            all(&store).await,
+            [("svk".into(), "".into(), vec![value(0, 60, 9.0)])]
+        );
+        let raw = store
+            .read_raw(
+                Measure::Generation,
+                &Area::Zone("SE3".into()),
+                at(0),
+                at(180),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            raw.iter()
+                .find(|series| series.source == "rebase-entsoe")
+                .unwrap()
+                .values
+                .len(),
+            3
+        );
+
+        let mut shorter = value(15, 30, -5.0);
+        shorter.estimated = true;
+        store
+            .fill_gaps(
+                answer(vec![(
+                    key("rebase-entsoe", ""),
+                    vec![value(0, 15, 0.0), shorter, value(120, 180, 8.0)],
+                )]),
+                at(200),
+            )
+            .await;
+        let rows = raw_rows().await.unwrap();
+        assert_eq!(rows[0], (1, 1800000000, 1800000900, 0.0, false, 123, false));
+        assert_eq!(rows[1], (1, 1800000900, 1800007200, -5.0, true, 124, true));
+        assert_eq!(rows[2], (1, 1800007200, 1800010800, 7.0, false, 125, true));
+        store
+            .save(
+                answer(vec![(key("rebase-entsoe", ""), vec![value(120, 180, 8.0)])]),
+                at(201),
+            )
+            .await;
+        let rows = raw_rows().await.unwrap();
+        assert_eq!(
+            rows[2],
+            (
+                1,
+                1800007200,
+                1800010800,
+                8.0,
+                false,
+                at(201).timestamp(),
+                false
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn an_older_file_is_copied_and_upgraded_with_its_values() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db.sqlite");
@@ -1605,7 +1802,7 @@ mod tests {
             .unwrap();
         sqlx::raw_sql(
             "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
-             INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+             INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(1,1799996400,1800000000,5,0,0);",
         )
         .execute(&mut connection)
         .await
@@ -1636,7 +1833,8 @@ mod tests {
                 (1, false, None),
                 (2, true, own.clone()),
                 (3, true, own.clone()),
-                (4, true, own.clone())
+                (4, true, own.clone()),
+                (5, true, own.clone())
             ]
         );
         store.writer.close().await;
@@ -1649,6 +1847,7 @@ mod tests {
                 MIGRATIONS[1],
                 MIGRATIONS[2],
                 MIGRATIONS[3],
+                MIGRATIONS[4],
                 last,
             ]
         };
@@ -1694,14 +1893,15 @@ mod tests {
                 (2, true, own.clone()),
                 (3, true, own.clone()),
                 (4, true, own.clone()),
-                (5, true, own)
+                (5, true, own.clone()),
+                (6, true, own)
             ]
         );
         connection.close().await.unwrap();
 
         // The file is now too new for this version.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(5))));
-        let copy = dir.path().join("db.sqlite.v4.bak");
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(6))));
+        let copy = dir.path().join("db.sqlite.v5.bak");
         assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
@@ -1770,7 +1970,10 @@ mod tests {
         .fetch_all(&store.readers)
         .await
         .unwrap();
-        assert_eq!(rows, [(1, true), (2, true), (3, true), (4, true)]);
+        assert_eq!(
+            rows,
+            [(1, true), (2, true), (3, true), (4, true), (5, true)]
+        );
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&store.readers)
             .await
@@ -1793,7 +1996,7 @@ mod tests {
                 .unwrap();
             sqlx::raw_sql(
                 "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
-                INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+                INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(1,1799996400,1800000000,5,0,0);",
             )
             .execute(&mut connection)
             .await

@@ -1376,7 +1376,7 @@
           "covered_seconds": {
             "type": "integer",
             "format": "int64",
-            "description": "Seconds covered by stored intervals clipped to this block, including estimated and zero."
+            "description": "Seconds covered by non-legacy stored intervals clipped to this block, including estimated and zero."
           },
           "estimated_seconds": {
             "type": "integer",
@@ -1398,6 +1398,14 @@
             ],
             "format": "int64",
             "description": "Latest covered exclusive end in this day, in Unix seconds, or null."
+          },
+          "legacy_unverified_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds covered by retained legacy Grid intervals of unknown native duration; excluded from covered_seconds."
           }
         }
       },
@@ -1438,7 +1446,7 @@
       },
       "CoverageSeries": {
         "type": "object",
-        "description": "A single persisted series. Known intervals may overlap the right edge;\nonly the part inside the selected window counts. Earlier imported intervals may have inferred\nduration through source gaps, so this is not independently validated\nupstream completeness. Durations are not added across publishers,\ntypes or directions; the calendar window is the denominator of each row.",
+        "description": "A single persisted series. Known intervals may overlap the right edge;\nonly the part inside the selected window counts. Legacy Grid intervals are reported separately\nfrom covered seconds; even non-legacy coverage is not independently\nvalidated upstream completeness. Durations are not added across publishers,\ntypes or directions; the calendar window is the denominator of each row.",
         "required": [
           "variant",
           "unit",
@@ -1465,7 +1473,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "End of the latest stored interval completed at the window end, even before the window, in Unix seconds."
+            "description": "End of the latest non-legacy stored interval completed at the window end, even before the window, in Unix seconds."
           },
           "latest_interval_seconds": {
             "type": [
@@ -2515,6 +2523,26 @@
           }
         }
       },
+      "LegacyRow": {
+        "type": "object",
+        "description": "Identity of a raw observation whose native Grid delivery interval is unverified.",
+        "required": [
+          "series_id",
+          "start_s"
+        ],
+        "properties": {
+          "series_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID of this stored series."
+          },
+          "start_s": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Beginning of the raw stored interval in Unix seconds."
+          }
+        }
+      },
       "LinkSnapshot": {
         "type": "object",
         "description": "A single interconnector and the publishers behind its measurements.",
@@ -3286,6 +3314,17 @@
             },
             "description": "Who is to be credited for the values in the answer. The same can occur\nmore than once."
           },
+          "unverified_hours": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "UTC hour starts (Unix seconds) where a retained legacy Grid generation or load/storage interval prevents confirmed energy totals. Raw values are only in Data."
+          },
           "zone": {
             "type": "string",
             "description": "The zone as named in the request."
@@ -3413,6 +3452,16 @@
           "next"
         ],
         "properties": {
+          "legacy_rows": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/LegacyRow"
+            },
+            "description": "Native interval provenance for observations in this page, keyed by series ID and start."
+          },
           "next": {
             "oneOf": [
               {
@@ -3496,7 +3545,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Only rows that are `Recorded`, `Estimated` or `Missing`. Null or omitted\ngives all."
+                "description": "Only rows that are `Recorded`, `Estimated`, `Unverified legacy` or `Missing`. Null or omitted\ngives all."
               }
             }
           }
@@ -3554,7 +3603,7 @@
       },
       "StoredSort": {
         "type": "string",
-        "description": "What the rows are ordered by. Ties are in series and time order.\n\n- `start`: when the value begins to apply.\n- `area`: the area, or both zones of a border.\n- `source`: the provider.\n- `variant`: type of production or measure of capacity.\n- `value`: the value.\n- `status`: `Estimated`, `Missing` or `Recorded`.\n- `written`: when the value was stored.",
+        "description": "What the rows are ordered by. Ties are in series and time order.\n\n- `start`: when the value begins to apply.\n- `area`: the area, or both zones of a border.\n- `source`: the provider.\n- `variant`: type of production or measure of capacity.\n- `value`: the value.\n- `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.\n- `written`: when the value was stored.",
         "enum": [
           "start",
           "area",
@@ -3582,7 +3631,25 @@
           "covered": {
             "type": "integer",
             "format": "int64",
-            "description": "Seconds with a value inside the window, summed over the series."
+            "description": "Seconds with a non-legacy value inside the window, summed over the series."
+          },
+          "legacy_rows": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/LegacyRow"
+            },
+            "description": "Native interval provenance for observations in points, keyed by series ID and start."
+          },
+          "legacy_unverified": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds of stored legacy Grid intervals, excluded from covered."
           },
           "points": {
             "type": "array",

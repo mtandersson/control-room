@@ -6,7 +6,8 @@
   import ScrollRegion from './ScrollRegion.svelte';
   import SortHeader from './SortHeader.svelte';
   import { csv, detail, measureLabel, place, readCatalog, readChart, readPage, stamp, status, unique } from './explorer';
-  import type { Cursor, Observation, StoredSeries, StoredSummary } from '../api/generated/types.gen.ts';
+  import type { Observation } from './explorer';
+  import type { Cursor, StoredSeries } from '../api/generated/types.gen.ts';
   import type { Theme } from './theme';
   let {theme}:{theme:Theme}=$props();
   const columns = [['start','Interval · UTC'],['area','Area'],['source','Source'],['variant','Variant'],
@@ -29,7 +30,7 @@
   let refresh=$state(0);
   let range=$derived(chosen.length && from>=0 && to>from ? {ids:chosen.map(s=>s.id),from,to} : null);
   let request=$derived(range && { ...range, sort, desc, status:quality||null, min:low, max:high, search:search.trim() });
-  let summary=$state.raw<StoredSummary>(), chartError=$state('');
+  let summary=$state.raw<Awaited<ReturnType<typeof readChart>>>(), chartError=$state('');
   let rows=$state.raw<Observation[]>([]), next=$state.raw<Cursor|null>(null);
   let busy=$state(false), error=$state(''), exportError=$state(''), exporting=$state(false);
   let scroller=$state<HTMLDivElement>(), dialog:HTMLDialogElement;
@@ -141,7 +142,7 @@
       <div class="section-header"><h2>{measureLabel(measure)} · {unit}</h2>
         {#if summary}
           <span>{chosen.length} series · {summary.count.toLocaleString('en-US')} observations ·
-            <strong>{(100*summary.covered/((to-from)*chosen.length)).toFixed(1)}% time coverage</strong></span>
+            <strong>{(100*summary.covered/((to-from)*chosen.length)).toFixed(1)}% time coverage excluding unverified intervals</strong>{#if summary.legacy_unverified} · <strong>{(100*summary.legacy_unverified/((to-from)*chosen.length)).toFixed(1)}% unverified legacy</strong>{/if}</span>
         {/if}
       </div>
       {#if !chosen.length}<p>No matching series. Check your selections.</p>
@@ -155,7 +156,7 @@
     <section class="panel">
       <div class="section-header"><h2>Observations</h2><span aria-live="polite">{rows.length} loaded{busy?' · Loading…':next?' · Scroll for more':''}</span></div>
       <div class="filters">
-        <label>Status<select bind:value={quality}><option value="">All statuses</option><option>Recorded</option><option>Estimated</option><option>Missing</option></select></label>
+        <label>Status<select bind:value={quality}><option value="">All statuses</option><option>Recorded</option><option>Estimated</option><option>Unverified legacy</option><option>Missing</option></select></label>
         <label>From · UTC<input type="time" bind:value={start}/></label>
         <label>Until · UTC<input type="time" bind:value={end}/></label>
         <label>Min value<input type="number" step="any" placeholder="No limit" bind:value={low}/></label>
@@ -163,7 +164,7 @@
         <label>Search<input type="search" maxlength="120" placeholder="Area, source, value" bind:value={search}/></label>
         <button onclick={()=>{clear();low=high=undefined;}}>Clear filters</button>
       </div>
-      <p class="hint">Coverage uses the full time window. Missing marks uncovered time, including future intervals. Positive flows follow the arrow.</p>
+      <p class="hint">Coverage excludes unverified legacy Grid intervals. Their raw values are retained in the table and export but are not drawn as measured values. Missing marks uncovered time, including future intervals. Positive flows follow the arrow.</p>
       <ScrollRegion className="scroll" bind:element={scroller} onscroll={more} maxHeight="58vh" marginBottom="10px">
         <table>
           <thead><tr>{#each columns as [key,title]}
@@ -173,7 +174,7 @@
             <tr onclick={()=>inspect(row)}>
               <td><button class="plain-link" onclick={e=>{e.stopPropagation();inspect(row);}}>{stamp(row[1])} – {stamp(row[2]).slice(row[2]>=Date.parse(day)/1000+86400?0:11)}</button></td>
               <td>{place(byId.get(row[0])!)}</td><td>{byId.get(row[0])!.source}</td><td>{byId.get(row[0])!.variant||'—'}</td>
-              <td>{row[3]??'—'}</td><td class={{missing:row[3]===null, estimated:row[4]===1}}>{status(row)}</td>
+              <td>{row[3]??'—'}</td><td class={{missing:row[3]===null, estimated:row[4]===1, unverified:row[6]===1}}>{status(row)}{#if row[6] && row[4]} · Estimated{/if}</td>
               <td>{row[5]===null?'—':stamp(row[5])}</td>
             </tr>
           {/each}</tbody>
@@ -212,6 +213,7 @@
   strong,td:nth-child(6){color:var(--accent)}
   td.missing{color:var(--map-warn)}
   td.estimated{color:var(--below)}
+  td.unverified{color:var(--map-warn)}
   dialog{width:min(500px,94%);background:var(--card);color:inherit;border:1px solid var(--line);border-radius:12px}
   dialog::backdrop{background:#020a13bb}
   pre{overflow:auto;background:var(--track);padding:12px;color:var(--accent)}

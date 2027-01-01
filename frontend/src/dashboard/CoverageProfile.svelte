@@ -2,7 +2,7 @@
   import type { CoverageProfile } from '../api/generated/types.gen';
   import CoverageBars from './CoverageBars.svelte';
   import NedCredit from './NedCredit.svelte';
-  import { DAY, age, covered, estimated, percentage, stamp, title } from './coverage-model';
+  import { DAY, age, covered, estimated, legacy, percentage, stamp, title } from './coverage-model';
   let { profile, from, to, label }:{profile:CoverageProfile;from:number;to:number;label?:string}=$props();
   const cadence=(seconds:number|null)=>seconds===null?'—':seconds%3600===0?seconds/3600+'h':seconds%60===0?seconds/60+'m':seconds+'s';
 </script>
@@ -27,10 +27,10 @@
               <td><strong>{percentage(covered(series))}</strong><CoverageBars {series} {from}/>
                 <small>{stamp(series.days.find(d=>d.first!==null)?.first ?? null)} → {stamp(series.days.findLast(d=>d.last!==null)?.last ?? null)}</small>
                 <details class="day-details"><summary>Daily totals</summary><ul>
-                  {#each series.days as day,i}<li>{stamp(from+i*DAY)} – {stamp(from+(i+1)*DAY)}: <strong>{percentage(day.covered_seconds,DAY)}</strong> stored, {percentage(day.estimated_seconds,DAY)} marked estimated{#if day.first!==null}<small>First to last: {stamp(day.first)} – {stamp(day.last)}</small>{/if}</li>{/each}
+                  {#each series.days as day,i}<li>{stamp(from+i*DAY)} – {stamp(from+(i+1)*DAY)}: <strong>{percentage(day.covered_seconds,DAY)}</strong> stored, {percentage(day.estimated_seconds,DAY)} marked estimated, {percentage(day.legacy_unverified_seconds ?? 0,DAY)} unverified legacy{#if day.first!==null}<small>First to last: {stamp(day.first)} – {stamp(day.last)}</small>{/if}</li>{/each}
                 </ul></details>
               </td>
-              <td>{percentage(estimated(series))}</td>
+              <td>{percentage(estimated(series))}{#if legacy(series)}<small>{percentage(legacy(series))} unverified legacy</small>{/if}</td>
               <td>{cadence(series.min_interval_seconds)}{series.min_interval_seconds!==series.max_interval_seconds?' – '+cadence(series.max_interval_seconds):''}</td>
               <td>{stamp(series.latest_end)}{#if series.latest_end!==null}<small>{age(to-series.latest_end)} old{to-series.latest_end>86400?' · stale (>24h)':''} · {cadence(series.latest_interval_seconds)} interval</small>{/if}<small>Written {stamp(series.latest_written)}</small></td>
             </tr>

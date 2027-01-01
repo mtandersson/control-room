@@ -71,10 +71,12 @@ impl CoverageMeasure {
 #[derive(Clone, Serialize, Default)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct CoverageDay {
-    /// Seconds covered by stored intervals clipped to this block, including estimated and zero.
+    /// Seconds covered by non-legacy stored intervals clipped to this block, including estimated and zero.
     covered_seconds: i64,
     /// Subset of covered seconds where the publisher marked the value estimated.
     estimated_seconds: i64,
+    /// Seconds covered by retained legacy Grid intervals of unknown native duration; excluded from covered_seconds.
+    legacy_unverified_seconds: Option<i64>,
     /// Earliest covered instant in this day, in Unix seconds, or null.
     #[cfg_attr(test, schema(required = true))]
     first: Option<i64>,
@@ -84,9 +86,9 @@ struct CoverageDay {
 }
 
 /// A single persisted series. Known intervals may overlap the right edge;
-/// only the part inside the selected window counts. Earlier imported intervals may have inferred
-/// duration through source gaps, so this is not independently validated
-/// upstream completeness. Durations are not added across publishers,
+/// only the part inside the selected window counts. Legacy Grid intervals are reported separately
+/// from covered seconds; even non-legacy coverage is not independently
+/// validated upstream completeness. Durations are not added across publishers,
 /// types or directions; the calendar window is the denominator of each row.
 #[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -104,7 +106,7 @@ struct CoverageSeries {
     /// Longest included delivery interval in this window, in seconds.
     #[cfg_attr(test, schema(required = true))]
     max_interval_seconds: Option<i64>,
-    /// End of the latest stored interval completed at the window end, even before the window, in Unix seconds.
+    /// End of the latest non-legacy stored interval completed at the window end, even before the window, in Unix seconds.
     #[cfg_attr(test, schema(required = true))]
     latest_end: Option<i64>,
     /// When the latest completed interval was written, in Unix seconds.
@@ -434,7 +436,7 @@ fn profile(
         if !source.note.is_empty() {
             source.note.push(' ');
         }
-        source.note.push_str("Earlier imports may have inferred intervals across provider gaps; audit describes stored data only.");
+        source.note.push_str("Legacy imports without native-duration provenance are counted separately from confirmed intervals.");
     }
     CoverageProfile {
         measure,
@@ -452,20 +454,21 @@ WITH RECURSIVE days(n,lo,hi) AS (
 ),
 selected AS (SELECT id,measure FROM series WHERE id IN (SELECT value FROM json_each(?1)))
 SELECT s.id,d.n,
- coalesce(sum(min(o.end_s,d.hi)-max(o.start_s,d.lo)),0),
- coalesce(sum(CASE WHEN o.estimated=1 THEN min(o.end_s,d.hi)-max(o.start_s,d.lo) ELSE 0 END),0),
- min(max(o.start_s,d.lo)),max(min(o.end_s,d.hi)),
- min(o.end_s-o.start_s),max(o.end_s-o.start_s)
+ coalesce(sum(CASE WHEN o.grid_interval_unverified=0 THEN min(o.end_s,d.hi)-max(o.start_s,d.lo) ELSE 0 END),0),
+ coalesce(sum(CASE WHEN o.grid_interval_unverified=0 AND o.estimated=1 THEN min(o.end_s,d.hi)-max(o.start_s,d.lo) ELSE 0 END),0),
+ coalesce(sum(CASE WHEN o.grid_interval_unverified=1 THEN min(o.end_s,d.hi)-max(o.start_s,d.lo) ELSE 0 END),0),
+ min(CASE WHEN o.grid_interval_unverified=0 THEN max(o.start_s,d.lo) END),max(CASE WHEN o.grid_interval_unverified=0 THEN min(o.end_s,d.hi) END),
+ min(CASE WHEN o.grid_interval_unverified=0 THEN o.end_s-o.start_s END),max(CASE WHEN o.grid_interval_unverified=0 THEN o.end_s-o.start_s END)
 FROM selected s CROSS JOIN days d
 LEFT JOIN observations o ON o.series_id=s.id
  AND o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<d.lo),d.lo)
  AND o.start_s<d.hi AND o.end_s>d.lo
- AND (s.measure IN ('settled_generation','transfer_capacity') OR o.end_s-o.start_s<=3600)
+ AND (o.grid_interval_unverified=1 OR s.measure IN ('settled_generation','transfer_capacity') OR o.end_s-o.start_s<=3600)
 GROUP BY s.id,d.n ORDER BY s.id,d.n";
 const LATEST: &str = "
 SELECT s.id,o.end_s,o.written_s,o.end_s-o.start_s
 FROM series s LEFT JOIN observations o ON o.series_id=s.id
- AND o.start_s=(SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<?2 AND end_s<=?2)
+ AND o.start_s=(SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<?2 AND end_s<=?2 AND grid_interval_unverified=0)
 WHERE s.id IN (SELECT value FROM json_each(?1))";
 
 async fn audit(
@@ -533,6 +536,7 @@ async fn audit(
         i64,
         i64,
         i64,
+        i64,
         Option<i64>,
         Option<i64>,
         Option<i64>,
@@ -544,11 +548,12 @@ async fn audit(
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    for (id, n, covered, estimated, first, last, min, max) in days {
+    for (id, n, covered, estimated, legacy_unverified, first, last, min, max) in days {
         if let Some(s) = summaries.get_mut(&id) {
             s.days[n as usize] = CoverageDay {
                 covered_seconds: covered,
                 estimated_seconds: estimated,
+                legacy_unverified_seconds: Some(legacy_unverified),
                 first,
                 last,
             };
@@ -780,6 +785,8 @@ mod tests {
         store
             .save(Answer::new("production/consumption/SE3", vec![]), now)
             .await;
+        sqlx::query("UPDATE observations SET grid_interval_unverified=1 WHERE start_s=? AND end_s=? AND value=7.0")
+            .bind(from+DAY+3600).bind(from+DAY+10800).execute(store.reader_pool()).await.unwrap();
         let a = audit(&store, Keys::default(), config(), now).await.unwrap();
         let load = &source(zone(&a, "SE4", CoverageMeasure::Load), "rebase-entsoe").series[0];
         assert_eq!(a.to - a.from, 7 * DAY);
@@ -788,11 +795,12 @@ mod tests {
         assert_eq!(load.days[0].first, Some(from));
         assert_eq!(load.days[0].last, Some(from + DAY));
         assert_eq!(load.days[1].covered_seconds, 900);
+        assert_eq!(load.days[1].legacy_unverified_seconds, Some(7200));
         assert_eq!(load.days[6].covered_seconds, 900);
         assert_eq!(load.min_interval_seconds, Some(900));
         assert_eq!(load.max_interval_seconds, Some(1800));
-        assert_eq!(load.latest_end, Some(from + DAY + 10800));
-        assert_eq!(load.latest_interval_seconds, Some(7200));
+        assert_eq!(load.latest_end, Some(from + DAY + 900));
+        assert_eq!(load.latest_interval_seconds, Some(1800));
         let generation = source(
             zone(&a, "SE4", CoverageMeasure::Generation),
             "rebase-entsoe",
@@ -978,7 +986,7 @@ mod tests {
         sqlx::raw_sql(
             "INSERT INTO series VALUES(1,'load','zone','SE4','','','rebase-entsoe','MW');
             WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<99999)
-            INSERT INTO observations SELECT 1,i*900,i*900+900,0.0,0,i*900 FROM n;",
+            INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) SELECT 1,i*900,i*900+900,0.0,0,i*900 FROM n;",
         )
         .execute(store.reader_pool())
         .await

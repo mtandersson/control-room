@@ -307,9 +307,25 @@ resolutions across pages is still represented at those declared durations.
 Where the label is wrong but there is no evidence of the actual duration,
 coverage remains incomplete rather than implying a measured hour.
 
-Older stored rows do not record the original Grid slot and label; previously
-inferred longer intervals cannot safely be distinguished from actual hourly
-measurements. This change does not delete or rewrite historical storage or
-reset backfill jobs. Any corrective historical reread must use bounded source
-requests, preserve a backup, verify the original delivery coverage, and
-reconcile the affected rows and backfill markers explicitly.
+Schema version 5 conservatively marks every earlier `rebase-*` observation
+as `grid_interval_unverified=1`. The original numeric value, interval,
+estimated flag and written timestamp are retained; there is no reliable
+historical native-duration label and we do not infer one from deployment
+dates or timestamp spacing. A migration backup remains available. The
+ordinary reads omit these rows, and they cannot establish confirmed balance,
+historical normal, observed peak or measured coverage. The Data explorer
+lists retained raw values with an explicit Unverified legacy status and CSV
+provenance columns; charts leave the corresponding intervals blank. The v1
+Observation six-tuple remains unchanged; optional `legacy_rows` metadata
+identifies raw rows by `series_id` and `start_s` in each chart or page response.
+Consumers displaying historical coverage should use this provenance. Coverage
+reports unverified seconds separately.
+
+No new historical sweep or repair command is started by the migration. On
+normal bounded reads, an identical native interval with identical value and
+estimated flag may clear the marker without changing the original write
+time. Gap-only backfill never replaces contradictory or narrower overlaps.
+Normal authoritative replacement follows the existing storage policy. Do
+not manually infer a shorter interval or clear markers in bulk: unresolved
+observations remain inspectable and uncertain until authoritative evidence
+is available.

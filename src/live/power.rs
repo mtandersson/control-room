@@ -95,12 +95,14 @@ struct Samples {
 struct Dataset<T> {
     data: Vec<T>,
     read: Option<Fetched>,
+    unverified_hours: std::collections::BTreeSet<i64>,
 }
 impl<T> Default for Dataset<T> {
     fn default() -> Self {
         Self {
             data: Vec::new(),
             read: None,
+            unverified_hours: Default::default(),
         }
     }
 }
@@ -889,9 +891,20 @@ impl Power {
         // this origin's rolling-window job has ever succeeded.
         let area = origin.area(zone);
         for &measure in measures(origin.kind) {
-            for mut series in self.store.read(measure, &area, from, now).await? {
+            for mut series in self.store.read_raw(measure, &area, from, now).await? {
+                if series.source != origin.source {
+                    continue;
+                }
+                if origin.kind != Kind::Settled {
+                    for p in series.values.iter().filter(|v| v.legacy_unverified) {
+                        let first = p.start.max(from).timestamp().div_euclid(3600) * 3600;
+                        let end = p.end.min(now).timestamp();
+                        found.unverified_hours.extend((first..end).step_by(3600));
+                    }
+                }
                 series.values.retain(|v| {
-                    v.start >= from
+                    !v.legacy_unverified
+                        && v.start >= from
                         && (origin.kind == Kind::Settled || v.end - v.start <= Duration::hours(1))
                 });
                 if series.source == origin.source && !series.values.is_empty() {
@@ -930,6 +943,7 @@ impl Power {
         let mut consumption = Part::default();
         let mut settled = Part::default();
         let (mut sources, mut waits) = (Vec::new(), Vec::new());
+        let mut unverified_hours = std::collections::BTreeSet::new();
         for origin in origins(zone) {
             if allowed(origin.source, origin.rights).is_none() {
                 continue;
@@ -940,6 +954,7 @@ impl Power {
                 Kind::Settled => (&mut settled, first),
             };
             let found = self.stored(origin, zone, from, now).await?;
+            unverified_hours.extend(found.unverified_hours.iter().copied());
             if online {
                 waits.push(found.read.map_or(Duration::zero(), |r| {
                     r.left(now, PRODUCTION_TTL, PRODUCTION_RETRY)
@@ -989,6 +1004,7 @@ impl Power {
             generation_status,
             generation_fetched_at: generation.read.and_then(|r| r.succeeded),
             generation: shown(generation.data, sums),
+            unverified_hours: Some(unverified_hours.into_iter().collect()),
             consumption_status: consumption.status(online),
             consumption: shown(consumption.data, consumption.partial),
             settled_status: settled.status(online),
@@ -1202,6 +1218,8 @@ pub(super) struct Production {
     /// Actual production per type. Types can end at different times. A type
     /// that the zone does not report is left out.
     generation: Vec<Shown>,
+    /// UTC hour starts (Unix seconds) where a retained legacy Grid generation or load/storage interval prevents confirmed energy totals. Raw values are only in Data.
+    unverified_hours: Option<Vec<i64>>,
     /// How the reads of consumption are doing.
     consumption_status: Status,
     /// `load`, and what storage took in per type, which `load` leaves out.
@@ -2222,6 +2240,7 @@ mod tests {
                     failed,
                     covered: None,
                 }),
+                unverified_hours: Default::default(),
             }
         };
         let [own, .., after, _] = origins("NL") else {
