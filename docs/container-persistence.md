@@ -156,3 +156,5 @@ bash scripts/database-container-smoke.sh control-room:local \
 
 These tests create and clean up their own unnamed scratch volumes; no
 deployment, production data, provider traffic or remote writes are involved.
+For the exact previous-release and candidate image rehearsal with v4 → v5
+historical API and rollback assertions, see [stable release acceptance](release-acceptance.md#installation-data-rights-and-intentional-publish).
