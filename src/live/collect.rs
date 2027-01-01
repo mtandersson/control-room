@@ -40,6 +40,9 @@ const ANSWER: Duration = Duration::seconds(10);
 const FILLING: Duration = Duration::seconds(5);
 const EMPTY: Duration = Duration::seconds(1);
 const EMPTY_LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bound memory even when a source stops answering and its series no longer
+/// gets replaced from storage. This never requires an observation read.
+const PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Default)]
 pub(super) struct Entry {
@@ -97,6 +100,7 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Cache {
     pub entries: BTreeMap<SeriesId, Entry>,
+    last_pruned: Option<Instant>,
 }
 impl Cache {
     pub fn get(&self, entity: &str, name: &str) -> Option<&Entry> {
@@ -267,7 +271,10 @@ impl Collector {
             exchanges,
             catalog: &CATALOG,
             specs,
-            cache: Mutex::new(Cache { entries }),
+            cache: Mutex::new(Cache {
+                entries,
+                ..Cache::default()
+            }),
             access,
             began: OnceLock::new(),
             store,
@@ -779,6 +786,7 @@ impl Collector {
         }
         let mut cache = self.cache.lock().await;
         let now = Utc::now();
+        self.prune_recent(&mut cache, now, Instant::now());
         let next = self.due(&cache, now)?;
         for spec in self.sharing(next) {
             let entry = cache.entries.entry(spec.id.clone()).or_default();
@@ -823,6 +831,47 @@ impl Collector {
         let entries = self.specs.iter().map(|s| (s.id.clone(), entry()));
         Cache {
             entries: entries.collect(),
+            ..Cache::default()
+        }
+    }
+
+    /// The configured catalog bounds the number of entries. Their vectors
+    /// are replaced on each durable read; trim any expired intervals that
+    /// remain when a provider is quiet. The exact window is the same as
+    /// `stored`, with the complete overlapping interval retained.
+    fn prune_recent(&self, cache: &mut Cache, now: DateTime<Utc>, tick: Instant) {
+        if cache
+            .last_pruned
+            .is_some_and(|last| tick.saturating_duration_since(last) < PRUNE_INTERVAL)
+        {
+            return;
+        }
+        cache.last_pruned = Some(tick);
+        for spec in &self.specs {
+            let Some(entry) = cache.entries.get_mut(&spec.id) else {
+                continue;
+            };
+            let before = entry.status();
+            let Some(values) = entry.values.as_mut() else {
+                continue;
+            };
+            let from = now - spec.group.kept() - Duration::hours(1);
+            let to = now + Duration::days(KEPT_DAYS);
+            values.retain(|value| {
+                value.end.timestamp() > from.timestamp() && value.start.timestamp() < to.timestamp()
+            });
+            // Avoid frequent reallocations as a rolling window advances.
+            if values.capacity() > values.len().saturating_mul(2) {
+                values.shrink_to_fit();
+            }
+            if values.is_empty() {
+                entry.sources.clear();
+            }
+            // A previously successful empty answer remains answered; due,
+            // pending/reading and source failure/coverage are not changed.
+            if entry.status() != before {
+                self.tell(spec, false);
+            }
         }
     }
 
@@ -832,6 +881,7 @@ impl Collector {
         if !reviewed() {
             *cache = self.withheld();
         } else {
+            self.prune_recent(&mut cache, Utc::now(), Instant::now());
             for spec in &self.specs {
                 if !spec.coverage_permitted(&self.access)
                     && let Some(entry) = cache.entries.get_mut(&spec.id)
@@ -1144,6 +1194,7 @@ pub(super) mod tests {
             });
             Cache {
                 entries: entries.collect(),
+                ..Cache::default()
             }
         };
         let wait = |cache: &Cache, filling, empty| {
@@ -1182,6 +1233,101 @@ pub(super) mod tests {
         service.pace = Arc::new(Pace::of(std::time::Duration::from_secs(5), 1));
         let next = service.next_change(&queue, now, |_| true, false, false);
         assert_eq!(next.num_seconds(), 25);
+    }
+
+    #[tokio::test]
+    async fn rolling_cache_prunes_quiet_series_without_sql_or_schedule_changes() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut service = service(fake(calls.clone())).await;
+        // Cover the ordinary horizon and the longer, differently sized FX,
+        // settlement and monthly horizons rather than assuming seven days.
+        let mut seen = BTreeSet::new();
+        service.specs.retain(|spec| seen.insert(spec.group));
+        let now = Utc::now().duration_trunc(Duration::hours(1)).unwrap();
+        let to = now + Duration::days(KEPT_DAYS);
+        let tick = Instant::now();
+        let due = now + Duration::hours(1);
+        {
+            let mut cache = service.cache.lock().await;
+            for spec in &service.specs {
+                let from = now - spec.group.kept() - Duration::hours(1);
+                let mut values = Vec::with_capacity(100);
+                values.extend([
+                    Value::new(from - Duration::hours(1), from, 1.),
+                    Value::new(
+                        from - Duration::minutes(30),
+                        from + Duration::minutes(30),
+                        2.,
+                    ),
+                    Value::new(now, now + Duration::hours(1), 0.),
+                    Value::new(to - Duration::minutes(30), to + Duration::minutes(30), 3.),
+                    Value::new(to, to + Duration::hours(1), 4.),
+                ]);
+                cache.entries.insert(
+                    spec.id.clone(),
+                    Entry {
+                        values: Some(values),
+                        due: Some(due),
+                        reading: true,
+                        awaited: true,
+                        requested: Some(now),
+                        retry_gap: Some((from, due)),
+                        tried: Some(now),
+                        covered: Some(now),
+                        sources: vec![spec.source(false)],
+                        ..Entry::default()
+                    },
+                );
+            }
+            // Closing SQLite proves pruning and its skipped hot hit don't
+            // consult the store even after every source goes quiet.
+            service.store.reader_pool().close().await;
+            service.prune_recent(&mut cache, now, tick);
+            for spec in &service.specs {
+                let entry = &cache.entries[&spec.id];
+                assert_eq!(
+                    entry
+                        .values()
+                        .iter()
+                        .map(|value| value.value)
+                        .collect::<Vec<_>>(),
+                    [2., 0., 3.]
+                );
+                assert_eq!(entry.due, Some(due));
+                assert_eq!(
+                    (entry.requested, entry.tried, entry.covered),
+                    (Some(now), Some(now), Some(now))
+                );
+                assert!(
+                    entry.reading && entry.awaited && entry.retry_gap.is_some() && entry.answered()
+                );
+            }
+            let later = now + Duration::days(1000);
+            service.prune_recent(
+                &mut cache,
+                later,
+                tick + PRUNE_INTERVAL - std::time::Duration::from_secs(1),
+            );
+            assert!(
+                service
+                    .specs
+                    .iter()
+                    .all(|spec| cache.entries[&spec.id].values().len() == 3)
+            );
+            service.prune_recent(&mut cache, later, tick + PRUNE_INTERVAL);
+            for spec in &service.specs {
+                let entry = &cache.entries[&spec.id];
+                assert_eq!(entry.status(), Status::Unavailable);
+                assert!(entry.values().is_empty() && entry.sources.is_empty() && entry.answered());
+                assert_eq!(entry.due, Some(due));
+                assert_eq!(
+                    (entry.requested, entry.tried, entry.covered),
+                    (Some(now), Some(now), Some(now))
+                );
+                assert!(entry.reading && entry.awaited && entry.retry_gap.is_some());
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

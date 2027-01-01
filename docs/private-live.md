@@ -920,6 +920,18 @@ and `CONTROL_ROOM_DATABASE`. The Docker example mounts a named volume at `/data`
 so that the file survives container replacement. Keep the file private.
 Credentials and raw responses are never stored.
 
+Recent observations stay in a fixed catalog of in-process series so the first
+map can use them immediately after startup. The database is the durable source;
+collector turns replace each series with the stored rolling range (seven days
+plus an hour of overlap, with the established longer FX, settlement and monthly
+horizons, and at most seven days ahead). A monotonic, minute-gated housekeeping
+pass drops observations that fall outside that same range even when a provider
+stops answering; it does not read SQLite, contact providers or clear scheduler
+state. Hot map reads do not validate their cached observations against SQLite.
+Older map history remains a temporary stored read, not a growing cache keyed by
+time or zone. Derived normal-production summaries are loaded only when used;
+entries for other local days are discarded on the next derived read.
+
 Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
 `CONTROL_ROOM_LIVE_CACHE`. It is no longer read, and can be deleted.
 
