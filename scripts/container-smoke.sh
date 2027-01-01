@@ -29,6 +29,7 @@ for _ in 1 2; do
 done
 docker volume rm "$volume" >/dev/null
 volume=''
+bash "$(dirname "$0")/database-container-smoke.sh" "$image"
 # Listening on every address takes the owner's word that access is restricted.
 id=$(docker run -d --network none "$image")
 for _ in $(seq 1 50); do

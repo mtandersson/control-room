@@ -8,13 +8,121 @@ value keeps everything in memory only.
 Expect roughly 0.3–0.8 GB a year. Each zone whose production somebody opens adds
 the same weeks of three earlier years: a few MB, and up to 10 for Germany, or
 some 80 if it is opened all year round. Much of the history cannot be read from
-its source again, so take copies of the file now and then:
+its source again.
+
+## Private backup and recovery
+
+Take a consistent SQLite snapshot at least **daily**, before every application
+upgrade, and after major backfills. A reasonable starting retention is seven
+daily, four weekly and twelve monthly copies, with a pre-upgrade snapshot kept
+until the upgrade and a recovery drill have been verified. Store at least one
+encrypted copy on separate storage. Retain the data only under the
+[provider rights](provider-rights.md); do not upload a database or backup to a
+public issue, CI artifact, container layer or source checkout. Record the
+snapshot's creation time, SHA-256, schema version, and the exact running image
+tag **and digest** with it.
+
+Use SQLite's own consistent snapshot mechanism, not a file copy of a running
+database. This example assumes a new private backup directory, an absolute
+source path under the operator's control, and a system with the SQLite CLI.
+Choose a new filename (never overwrite the only known good copy):
 
 ```sh
-sqlite3 data/control-room.sqlite "VACUUM INTO 'control-room-copy.sqlite'"
+umask 077
+mkdir -m 0700 /private/control-room-backups
+cd /private/control-room-backups
+sqlite3 -readonly /path/to/data/control-room.sqlite \
+  "VACUUM INTO 'control-room-2027-01-01T120000Z.sqlite'"
+sqlite3 -readonly control-room-2027-01-01T120000Z.sqlite \
+  'PRAGMA integrity_check; PRAGMA foreign_key_check; PRAGMA application_id; PRAGMA user_version;'
+sha256sum control-room-2027-01-01T120000Z.sqlite
 ```
 
-This is safe while the server runs. Copying the file itself is not.
+Replace the example paths and timestamp with actual ones. For an existing
+backup directory, check private ownership and permissions rather than
+blindly changing them. Integrity must return `ok`, foreign-key check no rows,
+and application ID `1131703378` (`0x43746c52`); record the schema version.
+Check the command's exit status and sync the completed snapshot on persistent
+storage before relying on it. If space, permissions or integrity checks fail,
+stop and keep the original and the last verified snapshot. Allow space for both
+the snapshot and SQLite's temporary work files. Verify a separate stored copy's
+checksum again before recovery.
+
+`VACUUM INTO` sees a consistent database even with a running WAL transaction;
+copying the main database file at that time can lose committed observations.
+The SQLite connection still needs its usual locking/WAL sidecar access. If that
+is not available, stop the server cleanly and take a snapshot from the stopped
+database using SQLite. Do not use immutable mode on an active WAL database,
+remove `-wal` or `-shm` files, or copy only the main file during a running
+transaction.
+
+### Read-only inspection and deliberate migration
+
+`CONTROL_ROOM_OFFLINE=1` never contacts providers. If the selected existing
+database has the current schema, it uses SQLite read-only connections and
+never migrates it, changes its journal mode, creates a backup, or writes
+observations or fetch status. The standard SQLite WAL/locking sidecars may
+still need to exist or be created in a writable parent directory; read-only
+**database contents** do not mean the containing filesystem can always be
+mounted read-only. This is not SQLite immutable mode. Inspect an isolated,
+consistent snapshot when the live database is not safely accessible.
+
+An explicitly selected nonempty missing, foreign, invalid, older or newer
+database fails startup with an error. When no path is specified and the
+default file is absent, offline startup uses an ephemeral in-memory schema;
+`CONTROL_ROOM_DATABASE=` also requests memory-only storage. Neither creates
+a file or directory. An older image compatible with a retained snapshot can
+inspect it; do not silently migrate it just to inspect it.
+
+Normal writable startup still prepares the schema automatically. To initialize
+or migrate a **deliberately selected** database without starting the server or
+any provider, pass a nonempty explicit path to:
+
+```sh
+CONTROL_ROOM_DATABASE=/private/restore/control-room.sqlite \
+  CONTROL_ROOM_MIGRATE_ONLY=1 ./control-room
+```
+
+This exits after preparation; it creates a missing database or migrates an
+older one and retains a private pre-migration snapshot. It rejects
+`CONTROL_ROOM_OFFLINE=1` at the same time. It does not bypass retention rights.
+Take an independent backup first; check the exit status rather than treating
+a log message as a completed migration.
+
+### Upgrade, restore and rollback drill
+
+1. Note the running release and immutable image digest. Take and verify the
+   consistent snapshot above. Stop the only server using the old database;
+   preserve its directory or volume unchanged as a recovery option.
+2. Copy the **complete standalone SQLite snapshot** to a *new private* directory
+   or dedicated named volume. Never overwrite an existing DB, or mix files
+   with the old WAL/SHM sidecars. Keep the original snapshot separate. For
+   containers check the numerical UID/GID ownership and mode using
+   [the persistence guide](container-persistence.md).
+3. Recheck the snapshot hash, identity, version, foreign keys and integrity on
+   the copy. For a new release, use its exact image and migrate-only on the
+   copy; if this fails, keep the old snapshot and inspect the error. After
+   success, check integrity/version again, start the copied database in
+   offline mode and verify representative historic rows and missing/zero
+   intervals. A version-tagged image must match its recorded digest.
+4. Only after these checks, start normal operation with the selected copy.
+   One process per file. If rollback is needed, stop the new process and use
+   another fresh directory/volume created from the **pre-migration** snapshot
+   with the previous exact image digest. The old application may correctly
+   refuse the newly migrated schema. Never try to downgrade a migrated file
+   by editing `user_version`, delete its sidecars, or point an old binary at
+   an unknown newer schema.
+5. Verify the restored version, integrity and the historic rows before resuming
+   provider fetches, retaining the failed attempt for diagnosis. Rollback to a
+   snapshot loses writes since that snapshot; these might not be recoverable
+   from the original providers. Restore rehearsal uses a disposable copy, not
+   the live volume.
+
+The automated tests use invented observations. They cover failed migrations
+and unavailable backup destinations, read-only inspection (including live WAL
+reads and unchanged DB contents), and the actual non-root container with
+isolated named volumes, a full temporary filesystem and restart/restore.
+See [container recovery smoke](container-persistence.md#recovery-drill).
 
 ## Tables
 
@@ -76,7 +184,14 @@ ORDER BY start_s DESC LIMIT 10;
 Each change is a new numbered file in `src/migrations/`, added to the list in
 `src/store.rs`. A released file is never edited. At start the server runs the
 ones that a file lacks, all or none of them, after saving a copy beside it as
-`control-room.sqlite.v<version>.bak`.
+`control-room.sqlite.v<version>.bak`. SQLite writes the snapshot to a uniquely
+created private temporary file, verifies its identity/version and quick
+integrity check, syncs it, then atomically replaces the named backup before
+changing the source. If the backup cannot be completed, the migration does
+not begin. Before committing a migration, the target version, tables, ledger,
+required schema objects and foreign keys are checked in that same transaction;
+validation failure rolls back the migration, leaving the original version. Do not rely on an unfinished `.control-room-backup-*` file left
+after an interrupted process; keep the original database and verified backup.
 
 Which version a file has is `PRAGMA user_version`, which can be read before the
 server knows that the file is its own. The same transaction writes it and the

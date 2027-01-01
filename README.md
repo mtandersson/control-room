@@ -52,7 +52,7 @@ cargo run --locked
 
 Open <http://127.0.0.1:8080/>. Assets are embedded at build time: the executable needs neither Node nor frontend files at runtime. Run `npm run build --prefix frontend` before compiling Rust, including when frontend code changes. Set `CONTROL_ROOM_BIND` to an explicit socket address to change the listener.
 
-The server reads its sources from the start and keeps what it reads in `data/control-room.sqlite`; see [database](docs/database.md). Settings and optional keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). Set `CONTROL_ROOM_OFFLINE=1` to contact no source, for tests and for work on the page.
+The server reads its sources from the start and keeps what it reads in `data/control-room.sqlite`; see [database](docs/database.md). Settings and optional keys can be kept in an untracked `.env` file; see [`.env.example`](.env.example). Set `CONTROL_ROOM_OFFLINE=1` to contact no source and inspect an existing current-schema database read-only, or use ephemeral memory if the default file is absent. See the [backup and recovery runbook](docs/database.md#private-backup-and-recovery) for deliberate migrations and rollback.
 
 The checks below contact no source:
 

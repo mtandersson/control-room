@@ -35,6 +35,10 @@ pub enum OpenError {
     InvalidVersion(i64),
     #[error("the database was written by a newer version (schema {0}); it was left as it is")]
     Newer(i64),
+    #[error(
+        "offline inspection requires the current schema; found schema {0}. The file was left as it is. Use an older image or explicitly migrate a backup copy"
+    )]
+    Older(i64),
     #[error("the database cannot be opened: {0}")]
     Sql(#[from] sqlx::Error),
 }
@@ -323,6 +327,33 @@ impl Store {
         })
     }
 
+    /// Open an existing database without creating it, changing journal mode,
+    /// running migrations, or obtaining a writable SQLite connection. SQLite
+    /// still takes normal locks and may need WAL/SHM sidecars.
+    pub async fn open_read_only(path: &Path) -> Result<Self, OpenError> {
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(OpenError::Foreign);
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .create_if_missing(false)
+            .foreign_keys(true)
+            .pragma("query_only", "ON");
+        let readers = pool(4).connect_with(options).await?;
+        let mut connection = readers.acquire().await?;
+        verify_offline_schema(&mut connection).await?;
+        drop(connection);
+        Ok(Self {
+            writer: readers.clone(),
+            readers,
+            unsaved: Arc::default(),
+            only_read: true,
+            writes: Arc::default(),
+        })
+    }
+
     /// The same tables, gone when the process ends.
     pub async fn in_memory() -> Result<Self, OpenError> {
         // Every connection has a memory of its own, so there is only ever one.
@@ -382,6 +413,11 @@ impl Store {
         } else {
             writes.last_failed_at = Some(now);
         }
+    }
+
+    pub(crate) async fn close(self) {
+        self.writer.close().await;
+        self.readers.close().await;
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -851,6 +887,36 @@ async fn verify_current_schema(connection: &mut SqliteConnection) -> Result<(), 
     Ok(())
 }
 
+/// Check the file identity and version before using its tables. No migration
+/// or schema/journal setting is allowed on the inspection path.
+async fn verify_offline_schema(connection: &mut SqliteConnection) -> Result<(), OpenError> {
+    let id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| match error {
+            sqlx::Error::Database(e) if e.code().as_deref() == Some("26") => OpenError::Foreign,
+            error => error.into(),
+        })?;
+    if id != APPLICATION_ID {
+        return Err(OpenError::Foreign);
+    }
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    let newest = MIGRATIONS.len() as i64;
+    if version <= 0 {
+        return Err(OpenError::InvalidVersion(version));
+    }
+    if version < newest {
+        return Err(OpenError::Older(version));
+    }
+    if version > newest {
+        return Err(OpenError::Newer(version));
+    }
+    verify_current_schema(connection).await?;
+    Ok(())
+}
+
 async fn prepare(
     connection: &mut SqliteConnection,
     path: &Path,
@@ -894,37 +960,56 @@ async fn prepare(
     // Foreign keys are off on this connection, so that a migration can rebuild
     // a table that others refer to. They are checked before it is kept.
     let mut tx = connection.begin_with("BEGIN IMMEDIATE").await?;
-    for sql in &migrations[version as usize..] {
-        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
+    let migrated = async {
+        for sql in &migrations[version as usize..] {
+            sqlx::raw_sql(*sql).execute(&mut *tx).await?;
+        }
+        if newest >= LISTED_FROM {
+            for applied in version + 1..=newest {
+                sqlx::query(
+                    "INSERT INTO schema_migrations(version,applied_s,app_version) VALUES(?,?,?)
+                     ON CONFLICT(version) DO UPDATE SET
+                     applied_s=excluded.applied_s, app_version=excluded.app_version",
+                )
+                .bind(applied)
+                .bind(Utc::now().timestamp())
+                .bind(env!("CARGO_PKG_VERSION"))
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        if sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some()
+        {
+            return Err(sqlx::Error::Protocol("a migration broke a reference".into()).into());
+        }
+        // Constants only; a pragma takes no bound values.
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={newest};"
+        )))
+        .execute(&mut *tx)
+        .await?;
+        // A malformed older file may contain an object that none of the
+        // new migration statements touches. Check the actual target schema
+        // before committing the version change. Older/synthetic migration
+        // lists are used by tests to create and break historical fixtures.
+        if migrations == MIGRATIONS {
+            verify_current_schema(&mut tx).await?;
+        }
+        Ok::<(), OpenError>(())
     }
-    if newest >= LISTED_FROM {
-        for applied in version + 1..=newest {
-            sqlx::query(
-                "INSERT INTO schema_migrations(version,applied_s,app_version) VALUES(?,?,?)
-                 ON CONFLICT(version) DO UPDATE SET
-                 applied_s=excluded.applied_s, app_version=excluded.app_version",
-            )
-            .bind(applied)
-            .bind(Utc::now().timestamp())
-            .bind(env!("CARGO_PKG_VERSION"))
-            .execute(&mut *tx)
-            .await?;
+    .await;
+    match migrated {
+        Ok(()) => tx.commit().await?,
+        Err(error) => {
+            // Do not defer rollback to Drop: the caller must never close or
+            // reopen the file as a newer version after a failed migration.
+            tx.rollback().await?;
+            return Err(error);
         }
     }
-    if sqlx::query("PRAGMA foreign_key_check")
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_some()
-    {
-        return Err(sqlx::Error::Protocol("a migration broke a reference".into()).into());
-    }
-    // Constants only; a pragma takes no bound values.
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={newest};"
-    )))
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -935,26 +1020,56 @@ async fn back_up(
     path: &Path,
     version: i64,
 ) -> Result<(), OpenError> {
-    let beside = |suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".v{version}{suffix}"));
-        PathBuf::from(name)
-    };
-    let (unfinished, done) = (beside(".tmp"), beside(".bak"));
-    // SQLite only fills an empty file, and keeps the mode it already has.
-    let mut file = std::fs::OpenOptions::new();
-    file.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
-    file.open(&unfinished)?;
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".v{version}.bak"));
+    let done = PathBuf::from(name);
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    // A private, uniquely created file: never truncate an old .tmp or follow
+    // a symlink left by another attempt. The old named backup remains intact
+    // until the new snapshot has been fully written and synced.
+    let unfinished = tempfile::Builder::new()
+        .prefix(".control-room-backup-")
+        .tempfile_in(parent)?;
     let target = unfinished
+        .path()
         .to_str()
         .ok_or_else(|| std::io::Error::other("the path is not valid Unicode"))?;
     sqlx::query("VACUUM INTO ?")
         .bind(target)
         .execute(connection)
         .await?;
-    std::fs::rename(&unfinished, &done)?;
+    // A corrupted or incomplete snapshot must not be used as permission to
+    // change the original. VACUUM INTO does not fsync its destination itself.
+    let mut snapshot = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(unfinished.path())
+            .read_only(true),
+    )
+    .await?;
+    let snapshot_id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut snapshot)
+        .await?;
+    let snapshot_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut snapshot)
+        .await?;
+    let check: String = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_one(&mut snapshot)
+        .await?;
+    snapshot.close().await?;
+    if snapshot_id != APPLICATION_ID || snapshot_version != version || check != "ok" {
+        return Err(
+            sqlx::Error::Protocol("pre-migration backup verification failed".into()).into(),
+        );
+    }
+    unfinished.as_file().sync_all()?;
+    unfinished.persist(&done).map_err(|error| error.error)?;
+    // Make the completed backup's directory entry durable before altering
+    // the source. Directory sync is available on Unix filesystems.
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
     eprintln!("Saved a copy of the database before upgrading it.");
     Ok(())
 }
@@ -1539,6 +1654,25 @@ mod tests {
         };
         let broken = with("ALTER TABLE series ADD COLUMN x TEXT; nonsense;");
         assert!(prepare(&mut connection, &path, &broken).await.is_err());
+        // A failed migration must leave no partial column or version change.
+        connection.close().await.unwrap();
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        let partial_column: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pragma_table_info('series') WHERE name='x'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(partial_column, 0);
         let good = with("ALTER TABLE series ADD COLUMN x TEXT;");
         prepare(&mut connection, &path, &good).await.unwrap();
         // Prepared again: nothing left to do.
@@ -1703,6 +1837,203 @@ mod tests {
                 "no backup, journal or other file may be created"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn read_only_open_keeps_wal_values_and_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let live = Store::open(&path).await.unwrap();
+        live.save(
+            answer(vec![(key("svk", ""), vec![value(0, 60, 0.0)])]),
+            at(0),
+        )
+        .await;
+        // The writer is still open; a retained observation is present in WAL.
+        let wal = dir.path().join("db.sqlite-wal");
+        let before = std::fs::read(&path).unwrap();
+        let wal_before = std::fs::read(&wal).unwrap();
+        assert!(!wal_before.is_empty());
+        let offline = Store::open_read_only(&path).await.unwrap();
+        assert!(offline.is_read_only());
+        assert_eq!(all(&offline).await[0].2, [value(0, 60, 0.0)]);
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&offline.readers)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+        offline
+            .save(
+                answer(vec![(key("svk", ""), vec![value(0, 60, -8.0)])]),
+                at(60),
+            )
+            .await;
+        offline.save_failure("another-job", at(60)).await;
+        offline
+            .save_frequency(
+                "NSA",
+                "rebase-svk",
+                "test/hz",
+                &[Value::new(at(0), at(0) + Duration::seconds(1), 50.0)],
+                at(60),
+            )
+            .await
+            .unwrap();
+        assert_eq!(all(&offline).await[0].2, [value(0, 60, 0.0)]);
+        assert!(
+            sqlx::query("DELETE FROM observations")
+                .execute(&offline.writer)
+                .await
+                .is_err()
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM frequency_samples")
+            .fetch_one(&offline.readers)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM fetches")
+            .fetch_one(&offline.readers)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        offline.close().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_before);
+        assert!(!dir.path().join("db.sqlite.v1.bak").exists());
+        live.close().await;
+
+        // A physically read-only file and no live writer are also accepted,
+        // under normal WAL sidecar/lock requirements.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let offline = Store::open_read_only(&path).await.unwrap();
+        assert_eq!(all(&offline).await[0].2, [value(0, 60, 0.0)]);
+        offline.close().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn offline_refuses_missing_foreign_old_and_invalid_schema_without_mutating() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing/db.sqlite");
+        assert!(matches!(
+            Store::open_read_only(&missing).await,
+            Err(OpenError::File(_))
+        ));
+        assert!(!missing.parent().unwrap().exists());
+        let foreign = dir.path().join("foreign.sqlite");
+        std::fs::write(&foreign, b"not a database").unwrap();
+        let old = dir.path().join("old.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&old)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        prepare(&mut connection, &old, &MIGRATIONS[..1])
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
+             INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+
+        let invalid = dir.path().join("invalid.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&invalid)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={}; CREATE TABLE unrelated(x)",
+            MIGRATIONS.len()
+        ))).execute(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+        let files = [&foreign, &old, &invalid];
+        let before: Vec<_> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
+        assert!(matches!(
+            Store::open_read_only(&foreign).await,
+            Err(OpenError::Foreign)
+        ));
+        assert!(matches!(
+            Store::open_read_only(&old).await,
+            Err(OpenError::Older(1))
+        ));
+        assert!(matches!(
+            Store::open_read_only(&invalid).await,
+            Err(OpenError::Sql(_))
+        ));
+        let after: Vec<_> = files
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect();
+        assert_eq!(before, after);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), files.len());
+    }
+
+    #[tokio::test]
+    async fn backup_destination_failure_leaves_old_database_and_previous_temp_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        prepare(&mut connection, &path, &MIGRATIONS[..1])
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW');
+             INSERT INTO observations VALUES(1,1799996400,1800000000,5,0,0);",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        connection.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // An unavailable final backup path and a pre-existing, unrelated temp
+        // file must not cause migration or truncation of any existing file.
+        let unavailable = dir.path().join("db.sqlite.v1.bak");
+        std::fs::create_dir(&unavailable).unwrap();
+        let previous_temp = dir.path().join("db.sqlite.v1.tmp");
+        std::fs::write(&previous_temp, b"previous unfinished copy").unwrap();
+        assert!(matches!(Store::open(&path).await, Err(OpenError::File(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            std::fs::read(&previous_temp).unwrap(),
+            b"previous unfinished copy"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, f64>("SELECT value FROM observations")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap(),
+            5.0
+        );
     }
 
     #[tokio::test]

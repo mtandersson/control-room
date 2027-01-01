@@ -54,6 +54,9 @@ pub const REMOTE_OPT_IN: &str = "CONTROL_ROOM_PRIVATE_LIVE_ALLOW_REMOTE";
 /// For tests and development: no source is contacted, so only what the
 /// database already holds is shown, and nothing is written to it.
 pub const OFFLINE: &str = "CONTROL_ROOM_OFFLINE";
+/// Explicitly prepare a selected database and exit without starting the server
+/// or contacting providers. Never combines with read-only offline inspection.
+pub const MIGRATE_ONLY: &str = "CONTROL_ROOM_MIGRATE_ONLY";
 /// Optional Rebase Grid API key. Without it the open tier is enough.
 pub const GRID_KEY: &str = "REBASE_GRID";
 /// Optional Fingrid open data API key. Without it Fingrid is not contacted.
@@ -74,6 +77,10 @@ const DEFAULT_DATABASE: &str = "data/control-room.sqlite";
 pub enum StartError {
     #[error("{error} ({path}, set with {DATABASE})")]
     Database { path: String, error: OpenError },
+    #[error("{MIGRATE_ONLY}=1 requires an explicit nonempty {DATABASE}")]
+    MigrationPath,
+    #[error("the current source permissions do not allow retaining this database")]
+    Retention,
     #[error(transparent)]
     Client(#[from] reqwest::Error),
     #[error("{0} is outside the permitted history range")]
@@ -88,6 +95,59 @@ pub enum ConfigError {
         "Control Room binds loopback only; set {REMOTE_OPT_IN}=1 if access is otherwise restricted"
     )]
     Bind,
+}
+
+/// A deliberate, local-only setup/migration, using the same snapshot and
+/// transaction as normal startup, but with no network client or listener.
+pub async fn migrate_database(database: Option<OsString>) -> Result<(), StartError> {
+    let path = database
+        .filter(|value| !value.is_empty())
+        .ok_or(StartError::MigrationPath)?;
+    if !can_cache_live() {
+        return Err(StartError::Retention);
+    }
+    let store = Store::open(Path::new(&path))
+        .await
+        .map_err(|error| StartError::Database {
+            path: path.to_string_lossy().into_owned(),
+            error,
+        })?;
+    store.close().await;
+    Ok(())
+}
+
+async fn open_store(
+    offline: bool,
+    database: Option<OsString>,
+) -> Result<(Store, bool), StartError> {
+    let explicit = database.is_some();
+    let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
+    let path = Path::new(&database);
+    let error = |error| StartError::Database {
+        path: database.to_string_lossy().into_owned(),
+        error,
+    };
+    let retention = can_cache_live();
+    // No persistent access beyond the source rights policy.
+    if offline && explicit && !database.is_empty() && !retention {
+        return Err(StartError::Retention);
+    }
+    let durable = !database.is_empty()
+        && retention
+        && (!offline
+            || explicit
+            || match std::fs::symlink_metadata(path) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(err) => return Err(error(err.into())),
+            });
+    let store = match (durable, offline) {
+        (true, true) => Store::open_read_only(path).await,
+        (true, false) => Store::open(path).await,
+        (false, _) => Store::in_memory().await,
+    }
+    .map_err(error)?;
+    Ok((if offline { store.only_read() } else { store }, durable))
 }
 
 /// All private routes, reading over the network with whichever keys are set.
@@ -126,24 +186,12 @@ pub async fn router_with_health(
     database: Option<OsString>,
     closing: watch::Receiver<bool>,
 ) -> Result<(axum::Router, Health), StartError> {
-    let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
-    // Nothing is kept past the run without the right to.
-    let durable = !database.is_empty() && can_cache_live();
     let history = backfill::Config::from_values(
         std::env::var_os(backfill::HISTORY_DAYS),
         std::env::var_os(backfill::FLOW_DAYS),
     )
     .map_err(StartError::Backfill)?;
-    let opened = if !durable {
-        Store::in_memory().await
-    } else {
-        Store::open(Path::new(&database)).await
-    };
-    let store = opened.map_err(|error| StartError::Database {
-        path: database.to_string_lossy().into_owned(),
-        error,
-    })?;
-    let store = if offline { store.only_read() } else { store };
+    let (store, durable) = open_store(offline, database).await?;
     let keyed = grid_key.is_some();
     let keys = series::Keys {
         entsoe: entsoe_key.is_some(),
@@ -278,6 +326,7 @@ mod tests {
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite");
+        migrate_database(Some(path.clone().into())).await.unwrap();
         let (_open, closing) = watch::channel(false);
         let database = || Some(path.clone().into());
         let open = || router(true, None, None, None, None, database(), closing.clone());

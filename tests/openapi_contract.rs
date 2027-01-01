@@ -91,7 +91,9 @@ impl Fixture {
         };
         // Let production migrations create the schema first. Reopen after seeding
         // so the normal startup path restores the stale price into the map cache.
-        drop(open().await.unwrap());
+        control_room::live::migrate_database(Some(db_path.clone().into()))
+            .await
+            .unwrap();
         let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path);
         let db = sqlx::SqlitePool::connect_with(opts).await.unwrap();
         sqlx::raw_sql("

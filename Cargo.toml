@@ -24,10 +24,10 @@ tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "s
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros"] }
 thiserror = "2.0.27"
 dotenvy = "0.15.7"
+tempfile = "3.27.0"
 
 [dev-dependencies]
 jsonschema = { version = "0.68.0", default-features = false }
 utoipa = { version = "6.0.0", features = ["chrono"] }
 tower = { version = "0.5.3", features = ["util"] }
-tempfile = "3.27.0"
 tokio = { version = "1.55.1", features = ["test-util"] }
