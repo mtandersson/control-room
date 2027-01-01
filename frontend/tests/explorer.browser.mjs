@@ -1,0 +1,218 @@
+// The actual Svelte view in Chromium; invented catalogue and deferred responses.
+// No provider, production data or external requests.
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+const [debug,app]=process.argv.slice(2).map(s=>new URL(s));
+for(const url of [debug,app])assert.equal(url.hostname,'127.0.0.1');
+const target=(await(await fetch(new URL('/json',debug))).json()).find(p=>p.type==='page');
+const ws=new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
+let id=0;
+const replies=new Map(), errors=[], foreign=[], pages=[], charts=[], held=[];
+let hold=()=>false, holdCatalog=false;
+async function call(method,params={}){
+  const key=++id;
+  const promise=new Promise((ok,fail)=>{
+    const timer=setTimeout(()=>{replies.delete(key);fail(Error(method+' timeout'));},15000);
+    replies.set(key,m=>{clearTimeout(timer);m.error?fail(Error(JSON.stringify(m.error))):ok(m.result)});
+  });
+  ws.send(JSON.stringify({id:key,method,params}));return promise;
+}
+const row=(id,measure,area,source,variant='',unit='MW',to_area=null)=>({id,measure,area_kind:to_area?'border':'zone',area,to_area,source,variant,unit});
+const original=[
+  row(1,'physical_flow','SE3','a','','MW','SE4'),row(2,'physical_flow','SE3','b','','MW','SE4'),
+  row(3,'generation','SE1','b','solar'),row(4,'generation','SE4','a','solar'),
+  row(5,'generation','SE4','b','wind'),row(6,'generation','SE4','b','solar'),row(7,'generation','SE4','b','solar','GW'),
+];
+let catalog=original;
+const day='2026-12-29', oldDay='2026-12-27', newDay='2026-12-28';
+const at=(d,time='06:00')=>Date.parse(d+'T'+time+'Z')/1000;
+const valueFor=q=>q.from===at(oldDay)?777:q.from===at(newDay)?888:q.from===at(day)?42:17;
+const answer=(requestId,value)=>call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(value)).toString('base64')});
+ws.addEventListener('message',event=>{
+  const m=JSON.parse(event.data);
+  if(m.id){replies.get(m.id)?.(m);replies.delete(m.id);return;}
+  if(m.method==='Runtime.exceptionThrown'){errors.push(m.params.exceptionDetails);return;}
+  if(m.method!=='Fetch.requestPaused')return;
+  const {requestId,request}=m.params,url=new URL(request.url);
+  async function respond(){
+    if(url.origin!==app.origin){foreign.push(url.origin);await call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});return;}
+    if(url.pathname==='/api/v1/live/data'&&request.method==='GET'){
+      if(holdCatalog){held.push({kind:'catalog',requestId,result:catalog});return;}
+      await answer(requestId,catalog);return;
+    }
+    const kind=url.pathname==='/api/v1/live/data/chart'?'chart':url.pathname==='/api/v1/live/data'?'page':null;
+    if(kind){
+      const q=JSON.parse(request.postData);
+      (kind==='chart'?charts:pages).push(q);
+      const value=valueFor(q), observation=[q.ids[0],q.from,Math.min(q.to,q.from+900),value,0,q.from];
+      const result=kind==='chart'?{covered:900,legacy_unverified:0,count:value===777?2:1,points:[observation]}:{rows:[observation],legacy_rows:[],next:null};
+      if(hold(kind,q)){held.push({kind,q,requestId,result});return;}
+      await answer(requestId,result);return;
+    }
+    await call('Fetch.continueRequest',{requestId});
+  }
+  void respond().catch(e=>{if(!/Invalid InterceptionId|Invalid requestId/i.test(String(e)))errors.push(String(e));});
+});
+async function evaluate(expression){
+  const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+  if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;
+}
+async function waitFor(predicate,message){
+  for(let i=0;i<150;i++){if(await predicate())return;await delay(60);}
+  throw Error('Timed out: '+message+'\n'+await evaluate('document.body.innerText.slice(0,2200)'));
+}
+const until=expression=>waitFor(()=>evaluate(expression),expression);
+const click=(expression)=>evaluate(expression+'.click()');
+const text=selector=>evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent.trim()`);
+const nav=name=>evaluate(`[...document.querySelectorAll('nav[aria-label="Views"] button')].find(e=>e.textContent.trim()===${JSON.stringify(name)}).click()`);
+const set=async(selector,value,event='input')=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));})()`);
+async function seriesOnly(label,selection){
+  await click(`[...document.querySelectorAll('.explorer details summary')].find(e=>e.textContent.startsWith(${JSON.stringify(label)}))`);
+  const all=`[...document.querySelectorAll('.explorer details[open] label')].find(e=>e.textContent.trim()==='All')`;
+  if(!await evaluate(all+".querySelector('input').checked"))await click(all);
+  await click(all);
+  await click(`[...document.querySelectorAll('.explorer details[open] label')].find(e=>e.textContent.trim()===${JSON.stringify(selection)})`);
+}
+const dateSelector='.explorer input[type=date]';
+const field=(type,i=0)=>`document.querySelectorAll('.explorer input[type=${type}]')[${i}]`;
+async function inputAt(type,i,value){
+  await evaluate(`(()=>{const e=${field(type,i)};e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+}
+const valueText=()=>text('.explorer tbody td:nth-child(5)');
+const btn=name=>`[...document.querySelectorAll('.explorer button')].find(e=>e.textContent.trim()===${JSON.stringify(name)})`;
+const rowReady=value=>until(`document.querySelector('.explorer tbody td:nth-child(5)')?.textContent.trim()===${JSON.stringify(String(value))}`);
+const key=(key,code,vk)=>call('Input.dispatchKeyEvent',{type:key==='Enter'?'keyDown':'rawKeyDown',key,code,windowsVirtualKeyCode:vk,...(key==='Enter'?{text:'\r'}:{})}).then(()=>call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk}));
+async function releaseHeld(){
+  for(const entry of held.splice(0)){
+    try{await answer(entry.requestId,entry.result);}catch(error){if(!/Invalid InterceptionId|Invalid requestId/i.test(String(error)))throw error;}
+  }
+}
+async function assertSaved(date=day){
+  await rowReady(valueFor({from:at(date)}));
+  const q=pages.at(-1), chart=charts.at(-1);
+  assert.deepEqual(q,{ids:[6],from:at(date),to:at(date,'18:00'),sort:'value',desc:true,status:'Recorded',min:0,max:100,search:'sample',after:null});
+  assert.deepEqual(chart,{ids:[6],from:q.from,to:q.to});
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),date);
+  assert.equal(await evaluate(`${field('time',0)}.value`),'06:00');
+  assert.equal(await evaluate(`${field('time',1)}.value`),'18:00');
+  assert.match(await text('.active-filters'),/Generation · MW/);
+  assert.match(await text('.active-filters'),/min 0\s*· max 100\s*· Search: sample/);
+  assert.equal(await evaluate('location.search'),'?view=data','filters never become URL observation/request payload');
+  assert.equal(await evaluate(`JSON.stringify(history.state)?.includes('sample')??false`),false);
+}
+try{
+  await call('Page.enable');await call('Runtime.enable');
+  await call('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]});
+  // Model an adapter which completes an abandoned request despite cancellation.
+  // The actual AbortController and request-identity guard still run in the view.
+  await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+    const real=window.fetch;
+    window.fetch=(request,init)=>{
+      if(request instanceof Request && new URL(request.url).pathname.startsWith('/api/v1/live/data'))
+        return real(new Request(request,{signal:new AbortController().signal}),{...init,signal:undefined});
+      return real(request,init);
+    };
+  })()`});
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await call('Page.navigate',{url:new URL('?view=data',app).href});
+  await rowReady(17);
+  await set('.explorer .filters select','generation','change');
+  await until(`document.querySelectorAll('.explorer .filters select').length===3`);
+  await evaluate(`(()=>{const e=document.querySelectorAll('.explorer .filters select')[1];e.value='MW';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(`document.querySelectorAll('.explorer details').length===3 && document.querySelectorAll('.explorer .filters select')[1].value==='MW'`);
+  await seriesOnly('Areas','SE4');await seriesOnly('Sources','b');await seriesOnly('Variants','solar');
+  await set(dateSelector,day);
+  await inputAt('time',0,'06:00');await inputAt('time',1,'18:00');
+  await inputAt('number',0,'0');await inputAt('number',1,'100');await set('.explorer input[type=search]','sample');
+  await set('.explorer section:nth-of-type(2) select','Recorded','change');
+  await click(`[...document.querySelectorAll('.explorer th button')].find(e=>e.textContent.trim().startsWith('Value'))`);
+  await click(`[...document.querySelectorAll('.explorer th button')].find(e=>e.textContent.trim().startsWith('Value'))`);
+  await assertSaved();
+  // Four full remounts: browser Back and menu routing from both destinations.
+  for(const destination of ['Sources','Coverage']){
+    for(const back of [true,false]){
+      const before=pages.length;
+      await nav(destination);
+      await until(`document.querySelector('.explorer')===null && document.querySelector('.${destination.toLowerCase()}-view')!==null`);
+      if(back)await evaluate('history.back()');else await nav('Data');
+      await waitFor(()=>pages.length>before,'restored query was requested anew');
+      await assertSaved();
+    }
+  }
+  // The abandoned catalogue load completes after a later Data mount. Its
+  // obsolete choices must not overwrite the parent-owned saved filters.
+  await nav('Sources');await until('document.querySelector(".sources-view")!==null');
+  catalog=original.filter(s=>s.measure==='physical_flow');holdCatalog=true;
+  await nav('Data');await waitFor(()=>held.some(r=>r.kind==='catalog'),'abandoned catalog held');
+  await nav('Coverage');await until('document.querySelector(".coverage-view")!==null');
+  catalog=original;holdCatalog=false;await nav('Data');await assertSaved();
+  await releaseHeld();await delay(200);await assertSaved();
+  // Old chart and page complete out of order after new values are visible.
+  hold=(_,q)=>q.from===at(oldDay);
+  await set(dateSelector,oldDay);
+  await waitFor(()=>held.some(r=>r.kind==='chart')&&held.some(r=>r.kind==='page'),'old chart and page held');
+  assert.equal(await evaluate(`${btn('Export CSV')}.disabled`),true);
+  assert.equal(await evaluate('document.querySelectorAll(".explorer tbody tr").length'),0);
+  await set(dateSelector,newDay);await assertSaved(newDay);
+  hold=()=>false;await releaseHeld();await delay(250);
+  assert.equal(await valueText(),'888');assert.match(await text('.explorer section:first-of-type .section-header'),/1 observations/);
+  // A stale export response must not trigger a download or affect the new query.
+  await evaluate(`(()=>{const real=HTMLAnchorElement.prototype.click;window.downloads=[];HTMLAnchorElement.prototype.click=function(){if(this.download){window.downloads.push({name:this.download,text:fetch(this.href).then(r=>r.text())});return;}return real.call(this);};})()`);
+  hold=(kind,q)=>kind==='page'&&q.export===true;
+  await click(btn('Export CSV'));await waitFor(()=>held.some(r=>r.q.export),'held export');
+  await set(dateSelector,day);await assertSaved();
+  hold=()=>false;await releaseHeld();await delay(250);
+  assert.equal(await evaluate('window.downloads.length'),0);
+  await click(btn('Export CSV'));await until('window.downloads.length===1');
+  assert.equal(await evaluate('window.downloads[0].name'),'generation-'+day+'.csv');
+  assert.match(await evaluate('window.downloads[0].text'),/,42,"Recorded",/);
+  // The selected source disappears while another view is open. Do not broaden
+  // the query automatically or expose old rows.
+  await nav('Sources');await until('document.querySelector(".sources-view")!==null');
+  catalog=original.filter(s=>s.measure==='physical_flow'||s.source!=='b');
+  const before=pages.length;
+  await nav('Data');await until(`document.querySelector('.filter-notice')?.textContent.includes('sources: b')`);
+  assert.equal(await valueText(),undefined);assert.equal(await evaluate(`${btn('Export CSV')}.disabled`),true);
+  assert.match(await text('.explorer section:first-of-type'),/No matching series/);
+  await delay(250);assert.equal(pages.length,before,'removed selection did not silently broaden query');
+  // Retiring a whole unit or measure changes the selector only. A new
+  // unrelated query is never issued until the user deliberately chooses series.
+  for(const [fixture,notice] of [
+    [original.filter(s=>s.measure!=='generation'||s.unit==='GW'),'saved unit MW'],
+    [original.filter(s=>s.measure!=='generation'),'saved measure Generation'],
+  ]){
+    await nav('Sources');await until('document.querySelector(".sources-view")!==null');
+    catalog=fixture;
+    const beforePage=pages.length,beforeChart=charts.length;
+    await nav('Data');await until(`document.querySelector('.filter-notice')?.textContent.includes(${JSON.stringify(notice)})`);
+    assert.match(await text('.filter-notice'),/no series selected/);
+    assert.equal(await valueText(),undefined);
+    assert.equal(await evaluate(`${btn('Export CSV')}.disabled`),true);
+    assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),day);
+    assert.equal(await evaluate(`${field('time',0)}.value`),'06:00');
+    await delay(250);
+    assert.equal(pages.length,beforePage);assert.equal(charts.length,beforeChart);
+  }
+  // Narrow geometry, visible selected controls, touch-sized Reset and keyboard.
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:568,deviceScaleFactor:1,mobile:true});
+  await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  await until('innerWidth===320 && document.querySelector(".nav-toggle")!==null');
+  const geometry=await evaluate(`(()=>{const b=${btn('Reset filters')};b.scrollIntoView({block:'center'});const r=b.getBoundingClientRect();const active=document.querySelector('.active-filters').getBoundingClientRect();return {w:r.width,h:r.height,x:r.left,right:r.right,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),activeRight:active.right,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth};})()`);
+  assert.ok(geometry.w>=44&&geometry.h>=44&&geometry.x>=0&&geometry.right<=320&&geometry.hit,JSON.stringify(geometry));
+  assert.ok(geometry.activeRight<=320);assert.equal(geometry.scroll,geometry.client);
+  await evaluate(`${btn('Reset filters')}.focus()`);await key('Enter','Enter',13);await rowReady(17);
+  const reset=pages.at(-1), today=new Date().toISOString().slice(0,10);
+  assert.deepEqual(reset,{ids:[1,2],from:at(today,'00:00'),to:at(today,'00:00')+86400,sort:'start',desc:true,status:null,search:'',after:null});
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),today);
+  assert.equal(await evaluate('document.querySelector(".filter-notice")===null'),true);
+  assert.match(await text('.active-filters'),/Physical flows · MW/);
+  // Return using the actual mobile Views disclosure and ensure Reset persists.
+  await click('document.querySelector(".nav-toggle")');await nav('Coverage');
+  await until('document.querySelector(".coverage-view")!==null');
+  await click('document.querySelector(".nav-toggle")');await nav('Data');await rowReady(17);
+  assert.deepEqual(pages.at(-1),reset);
+  assert.equal(await evaluate('location.search'),'?view=data');
+  assert.deepEqual(foreign,[]);assert.deepEqual(errors,[]);
+  console.log('NOTE Explorer restores measure/unit/series/date/window/value/status/search/sort on Back and Views navigation, rejects obsolete catalog selections and delayed results/exports, has reachable 320px Reset operated by keyboard.');
+}finally{ws.close();}

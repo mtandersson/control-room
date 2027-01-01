@@ -11,6 +11,7 @@
   import ThemeButton from './ThemeButton.svelte';
   import HistoryView from './HistoryView.svelte';
   import DataView from './DataView.svelte';
+  import { defaultExplorerFilters, type ExplorerFilters } from './explorer-filters';
   import CoverageView from './CoverageView.svelte';
   import LinksView from './LinksView.svelte';
   import type { ConnectionScale } from './connection-capacity';
@@ -42,6 +43,8 @@
   let navElement = $state<HTMLElement>();
   let menuToggle = $state<HTMLButtonElement>();
   let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
+  // View navigation remounts DataView; keep only its query controls in this document session.
+  let explorerFilters = $state<ExplorerFilters>(defaultExplorerFilters());
   let chosenLink = $state<string|null>(null);
   let panel = $state(false);
   let pickerFocusZone:string|null=null;
@@ -284,7 +287,7 @@
   {:else if view === 'links'}
     <LinksView {data}/>
   {:else if view === 'data'}
-    <DataView {theme}/>
+    <DataView {theme} bind:filters={explorerFilters}/>
   {:else if view === 'coverage'}
     <CoverageView/>
   {:else if view === 'history'}

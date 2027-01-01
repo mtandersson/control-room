@@ -16,6 +16,7 @@ export function browserSuites(fixture, broken) {
     { name: 'mobile-basemap', file: 'mobile', servers: [local], args: ['local-basemap'] },
     { name: 'mobile-basemap-offer', file: 'mobile', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }], args: ['local-basemap-offer'] },
     { name: 'coverage', servers: [plain] },
+    { name: 'explorer', servers: [plain] },
     { name: 'basemap', servers: [local, plain, { CONTROL_ROOM_BASEMAP: broken }] },
     { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, plain] },
     { name: 'theme', servers: [plain], blankStart: true },
@@ -28,7 +29,7 @@ export const browserShards = Object.freeze({
   live: ['live'],
   interaction: ['sse', 'mobile', 'area-navigation', 'frequency'],
   basemap: ['online-basemap', 'mobile-basemap-offer', 'coverage', 'theme'],
-  navigation: ['timeline', 'day-prices', 'navigation', 'mobile-basemap', 'basemap', 'zone-picker'],
+  navigation: ['timeline', 'day-prices', 'navigation', 'mobile-basemap', 'basemap', 'zone-picker', 'explorer'],
 });
 
 export function validatePartition(suites, shards) {
