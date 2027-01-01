@@ -99,3 +99,32 @@ test('historical attribution follows measured contributors per metric and compar
   assert.deepEqual(result.dailySources,[older,source,alternative]);
   assert.equal(result.day.hours,23);
 });
+
+test('historical mix preserves measured zero, missing and flagged rows, and uses only matching as-of normal ranges', async () => {
+  const {historicalMix}=await import('../src/dashboard/history-model.ts');
+  const alternate={...source,source:'https://example.invalid/another'};
+  const f=frame(i=>hour(i,{generation:[
+    read('solar',0),read('nuclear',120),read('hydro',80,[],true),
+    read('wind',null,['Missing wind interval']),read('gas',60,['small plants']),
+    {...read('biomass',40),source:alternate},
+  ]}));
+  const baseline=(type,n)=>({type,range:{low:n-10,normal:n,high:n+10},source,days:30,seasons:[{used:true},{used:true}],unavailable:null});
+  f.usual={timezone:'Europe/Stockholm',local_start:'2026-01-01 11:00 +01:00',unavailable:null,
+    types:[baseline('solar',0),baseline('nuclear',200),baseline('hydro',60),baseline('wind',20),baseline('gas',100),baseline('biomass',20)]};
+  const m=historicalMix(f), by=Object.fromEntries(m.rows.map(r=>[r.type,r]));
+  assert.equal(m.at,iso(at-h));
+  assert.equal(m.total,300);
+  assert.equal(m.incomplete,true);
+  assert.equal(m.rows.at(-1).type,'wind');
+  assert.equal(by.solar.mw,0);
+  assert.equal(by.solar.usual.normal,0);
+  assert.equal(by.solar.level,null);
+  assert.equal(by.nuclear.level,'below');
+  assert.equal(by.nuclear.usual.normal,200);
+  assert.equal(by.nuclear.normalContext,'30 days from 2 seasons');
+  assert.equal(by.hydro.estimated,true);
+  for(const name of ['hydro','wind','gas','biomass'])assert.equal(by[name].usual,null,name);
+  assert.equal(by.wind.mw,null);
+  assert.deepEqual(by.wind.missing,['Missing wind interval']);
+  assert.deepEqual(m.sources,[source,alternate]);
+});

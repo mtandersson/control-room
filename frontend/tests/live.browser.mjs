@@ -682,7 +682,7 @@ try {
   // Hold the first request while dragging: only the newest selection may show.
   const historyCalls = [], storedCredit = credit('fixture','Invented stored source');
   const olderNed = {attribution:'Invented earlier NED contribution',source:'https://ned.nl/',terms:'https://ned.nl/terms'};
-  let firstHistoryAt, firstFrequencyAt, releaseHistory, historyActive=0, maxHistoryActive=0;
+  let firstHistoryAt, firstFrequencyAt, releaseHistory, holdNextHistory=null, historyActive=0, maxHistoryActive=0;
   const heldHistory = new Promise(resolve=>releaseHistory=resolve);
   const storedReading = (type,mw,missing=[],estimated=false)=>({type,mw,missing,estimated,source:mw===null?null:storedCredit});
   const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:storedCredit,estimated:false});
@@ -692,13 +692,16 @@ try {
       types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:30,
         seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:14,used:false}],unavailable:null},
         {type:'wind',range:null,source:null,days:0,seasons:[],unavailable:'No complete selected-hour production reading.'}]:
+        off===6?[{type:'solar',range:{low:150,normal:200,high:250},source:storedCredit,days:30,
+          seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true}],unavailable:null}]:
         [{type:'solar',range:null,source:null,days:0,seasons:[],unavailable:'Selected-hour production is flagged as estimated or provisional.'}]},
+
     hours:Array.from({length:24},(_,i)=>{
       const complete = off!==3 || i<17;
       const start = Date.parse(at)-(24-i)*HOUR;
       const other = zone==='SE4'?'SE3':'SE4';
       return {start:iso(start),end:iso(start+HOUR),comparable:complete,
-        generation:complete?[{...storedReading('solar',off===0?888:off===5||zone==='SE4'?120:300,[],i===23),source:i===0?olderNed:storedCredit}]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
+        generation:complete?[{...storedReading('solar',off===0?888:off===5||off===6||zone==='SE4'?120:300,[],i===23&&off!==6),source:i===0?olderNed:storedCredit}]:[storedReading('solar',0),storedReading('wind',null,['No stored wind interval'])],
         load:complete?storedReading('load',off===5?172.796:90):storedReading('load',90,['invented omitted region']),
         storage:complete?[storedReading('battery',10)]:[],
         flows:complete?[storedFlow('FI',zone,off===5?82.789:20),storedFlow(zone,other,off===5||off===6?20:off===7?20.0004:off===8?19.9996:i===0?10:30)]:[storedFlow('FI',zone,null),storedFlow(zone,other,0)],
@@ -721,38 +724,68 @@ try {
       const off=Math.round((firstHistoryAt-Date.parse(at))/HOUR);
       historyCalls.push({at,zone}); historyActive++; maxHistoryActive=Math.max(maxHistoryActive,historyActive);
       if(first)await heldHistory;
+      else if(holdNextHistory)await holdNextHistory;
       historyActive--;
       return off===4?{status:503,body:{code:'database_unavailable',message:'Invented stored-history error.'}}:{body:storedFrame(zone,at,off)};
     },
   };
   await open('/?zone=SE4');
-  await until(`document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
+  await until("document.querySelector('.zone-panel .production-bars')?.textContent.includes('Nuclear') && document.querySelector('.zone-panel .connection-slot .capacity-track')!==null");
+  const powerSlot='.zone-panel .power-slot', energy=powerSlot+' [aria-label="Energy balance"]', historicExchange=energy+' .exchange';
+  const powerLayout = () => evaluate(`(()=>{const d=document.querySelector('.zone-panel'), b=d.getBoundingClientRect();
+    const box=s=>{const r=d.querySelector(s).getBoundingClientRect();return [Math.round(r.left-b.left),Math.round(r.top-b.top+d.scrollTop),Math.round(r.width),Math.round(r.height)]};
+    return {drawer:[Math.round(b.width),Math.round(b.height)],price:box('.day-prices'),connections:box('.connection-slot'),power:box('.power-slot'),balance:box('[aria-label="Energy balance"]'),production:box('.production-head')};
+  })()`);
+  const captureHistory = async name=>{if(process.argv[4])await writeFile(process.argv[4].replace(/\.png$/,'')+'-drawer-'+name+'.png',Buffer.from((await call('Page.captureScreenshot')).data,'base64'));};
+  const noExtras=()=>evaluate("document.querySelectorAll('.zone-panel .connections').length===1 && document.querySelector('.zone-panel [aria-label=\"Energy balance\"]')!==null && document.querySelector('.zone-panel .production-head')!==null && !document.querySelector('.zone-panel .history-details,.zone-panel .more-history,.zone-panel [aria-label=\"Historical physical connections\"]')");
+  const liveLayout = await powerLayout();
+  assert.ok(await noExtras());
+  await captureHistory('live');
   const earlier = () => evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   const usualBeforeHistory=requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length;
-  await earlier(); await until(`document.querySelector('.history-details')?.textContent.includes('Reading stored history')`);
+  await earlier();
+  await until("document.querySelector('.power-slot .status-overlay')?.textContent.includes('Reading completed hour') && document.querySelector('.power-slot .retained')?.textContent.includes('Production now')");
   for(let tries=0; tries<100&&!historyCalls.length;tries++)await new Promise(resolve=>setTimeout(resolve,20));
   assert.equal(historyCalls.length,1);
-  assert.equal(await evaluate(`document.querySelector('.zone-panel')?.textContent.includes('Production now')`),false);
+  assert.match(await text('.power-slot .status-overlay'),/Previous live readings/);
+  assert.equal(await evaluate("document.querySelector('.power-slot .retained').inert && document.querySelector('.power-slot .retained').getAttribute('aria-hidden')==='true'"),true);
+  const loadingLayout=await powerLayout();
+  assert.deepEqual(loadingLayout.drawer,liveLayout.drawer);
+  assert.equal(loadingLayout.power[3],liveLayout.power[3],'pending history retains the previous power slot height');
+  assert.equal(loadingLayout.balance[3],liveLayout.balance[3]);
+  assert.ok(Math.abs(loadingLayout.production[1]-liveLayout.production[1])<=8,'same production heading position during loading');
+  await captureHistory('loading');
   await earlier(); await earlier();
   assert.equal(historyCalls.length,1);
-  assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('888')`));
+  assert.ok(await evaluate("!document.querySelector('.power-slot')?.textContent.includes('888')"));
   releaseHistory();
-  await until(`document.querySelector('.history-details .net')?.textContent.includes('+10')`);
+  await until(`document.querySelector('.power-slot .exchange .net')?.textContent.includes('+10') && !document.querySelector('.power-slot .retained')`);
   assert.equal(historyCalls.length,2);
   assert.equal(Date.parse(historyCalls[1].at),firstHistoryAt-2*HOUR);
   assert.equal(maxHistoryActive,1);
-  assert.match(await text('.history-details'), /Completed hour:.*end exclusive.*24\/24 comparable hours/s);
-  assert.match(await text('.history-details .residual'), /\+10 MW/);
-  const historicExchange='.history-details .exchange';
+  assert.match(await text(powerSlot),/Energy balance.*Hour from.*24\/24 comparable hours/s);
+  assert.match(await evaluate("document.querySelector('.power-slot [aria-label=\"Energy balance\"] .head span').title"),/end exclusive/);
+  assert.match(await text(energy+' .residual'),/\+10 MW/);
   await exchangeVisual(historicExchange,'export',/^\+10\s*MW$/,'Net exporter');
-  await until(`document.querySelector('.zone-panel .connections .capacity-track')!==null`);
-  assert.ok(await evaluate(`document.querySelector('.zone-panel .connection-scale')!==null && document.querySelectorAll('.zone-panel .connections .capacity-track').length>0 && document.querySelector('.history-details .capacity-track')===null`), 'selected-instant flows retain signed capacity bars; completed-hour flows have no invented capacity');
-  assert.match(await text('.history-details'), /Solar.*120 MW.*Estimated \/ provisional.*Invented stored source/s);
-  const historicUsual='[aria-label="Historically aligned usual production"]';
-  assert.match(await text(historicUsual), /same local hour in prior years.*Unavailable.*flagged as estimated.*later imports or revisions are excluded/s);
-  assert.doesNotMatch(await text(historicUsual),/0 MW median/);
+  await until("document.querySelector('.zone-panel .connections .capacity-track')!==null");
+  assert.ok(await noExtras(),'same connection table, balance and production slots; no duplicate historical section');
+  assert.match(await text(powerSlot+' .production-head'),/Production then.*120 MW/);
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*120.*Estimated \/ provisional.*Normal unavailable/s);
+  assert.equal(await evaluate("document.querySelector('.power-slot .production-bars .track b')===null"),true);
+  assert.match(await text(powerSlot+' .production-bars li'),/Source: Invented stored source/);
+  assert.match(await text(powerSlot),/later imports or revisions are excluded/);
+  const storedSources=powerSlot+' [aria-label="Stored balance, production and normal sources"]';
+  assert.match(await text(storedSources),/Invented stored source.*Invented earlier NED contribution/s);
+  assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(storedSources)}).length`),1);
+  assert.ok(await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(storedSources)});const logo=root.querySelector('img[alt="Nationaal Energie Dashboard"]');return !!logo && logo.complete && logo.naturalWidth>0 && root.querySelector('a[href="https://ned.nl/terms"]')!==null})()`));
+  await captureHistory('historical');
   await until("document.querySelector('.zone-panel .historical-frequency')?.textContent.includes('50.06 Hz')");
   assert.match(await text('.zone-panel .historical-frequency'),/Nordic grid.*50.06 Hz.*Measured.*Invented stored source/s);
+  assert.match(await evaluate("document.querySelector('.zone-panel .historical-frequency summary').getAttribute('aria-label')"),/50.06 Hz measured/);
+  await evaluate("document.querySelector('.zone-panel .historical-frequency summary').click()");
+  assert.ok(await evaluate("document.querySelector('.zone-panel .historical-frequency').open"));
+  assert.match(await text('.zone-panel .frequency-popover'),/Invented stored source.*terms/);
+  await evaluate("document.querySelector('.zone-panel .historical-frequency summary').click()");
   assert.match(await text('.topbar .historical-frequency'),/50.06 Hz.*then/s);
   await evaluate("document.querySelector('.topbar details.historical-frequency summary').focus()");
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
@@ -766,136 +799,145 @@ try {
   assert.ok(await evaluate("document.querySelector('.frequency-popover').getBoundingClientRect().left>=0"));
   await screen(1440,900);
   await evaluate("document.querySelector('.topbar details.historical-frequency summary').click()");
-
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz|50.02 Hz/);
-  const extraHistory = '.history-details .more-history';
-  const extraConnections = '[aria-label="Historical physical connections"]';
-  const noExtras = () => evaluate(`(()=>{const d=document.querySelector(${JSON.stringify(extraHistory)});return d && !d.open && !d.querySelector('section') && document.querySelectorAll('.zone-panel .connections').length===1 && document.querySelector('[aria-label="Historical energy balance"]')!==null && document.querySelector('[aria-label="Historical production by type"]')!==null})()`);
-  assert.ok(await noExtras(), 'historical default has one connection table, the balance and production; no duplicate detail or hidden chart mount');
-  const beforeDisclosure = historyCalls.length;
-  // The native disclosure is available to keyboard users and does not read
-  // the backend a second time. Specific sources and scope remain on demand.
-  const toggleExtraByKeyboard = async () => {
-    await evaluate(`document.querySelector(${JSON.stringify(extraHistory+' > summary')}).focus()`);
-    await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
-    await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-  };
-  await toggleExtraByKeyboard();
-  await until(`document.querySelector(${JSON.stringify(extraHistory)})?.open && document.querySelector(${JSON.stringify(extraConnections)})!==null`);
-  assert.equal(historyCalls.length,beforeDisclosure);
-  assert.equal(await evaluate(`document.activeElement===document.querySelector(${JSON.stringify(extraHistory+' > summary')})`),true);
-  assert.match(await text(extraConnections), /From FI.*20 MW.*Invented stored source.*terms.*To SE3.*30 MW/s);
-  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(extraConnections)}+' a[href="https://example.invalid/terms"]')!==null`));
-  assert.match(await text(extraConnections), /Capacity shares at an instant are not substituted/);
-  assert.match(await text('.history-details'), /Station readings.*No stored historical station readings/s);
-  const balanceCredit = '[aria-label="Comparable-hour sources"]';
-  const plottedCredit = '[aria-label="Plotted sources"]';
-  const completedCredit = '[aria-label="Completed-hour balance sources"]';
-  assert.match(await text(balanceCredit), /Invented earlier NED contribution/);
-  assert.match(await text(plottedCredit), /Invented earlier NED contribution/);
-  await until(`document.querySelector('[aria-label="Historical hourly chart"] .chart svg')!==null`);
-  assert.doesNotMatch(await text(completedCredit), /Invented earlier NED contribution/);
-  for(const scope of [balanceCredit,plottedCredit]) {
-    assert.ok(await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(scope)}); const logo=root.querySelector('img[alt="Nationaal Energie Dashboard"]'); return !!logo && logo.complete && logo.naturalWidth>0 && (logo.src.startsWith(location.origin)||logo.src.startsWith('data:')) && root.querySelector('a[href="https://ned.nl/terms"]')!==null})()`));
-  }
-  await click('.history-details summary','Hourly values as a table');
-  assert.match(await text('.history-details .history-table tbody tr:first-child'), /Invented earlier NED contribution/);
-  assert.doesNotMatch(await text('.history-details .history-table tbody tr:last-child'), /Invented earlier NED contribution/);
-  await click('.history-details summary','Hourly values as a table');
-  await click('.history-details .choices button','Net exchange');
-  assert.doesNotMatch(await text(plottedCredit), /Invented earlier NED contribution/);
-  assert.equal(await evaluate(`document.querySelector('[aria-label="Plotted sources"] img')!==null`),false);
-  assert.match(await text(balanceCredit), /Invented earlier NED contribution/);
-  await click('.history-details summary','Hourly values as a table');
-  assert.match(await text('.history-details .history-table'), /-10.*\+10/s);
-  await click('.history-details summary','Hourly values as a table');
 
   await earlier();
   await until("document.querySelector('.zone-panel .historical-frequency .frequency-unavailable')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/51.99 Hz|49.91 Hz|50.02 Hz/);
-  await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
-  assert.match(await text('.history-details'), /Solar.*0 MW.*Wind.*No stored wind interval/s);
-  assert.match(await text(historicUsual), /Solar.*0 MW.*median.*-10 to 20 MW.*30 days from 2 seasons.*Invented stored source.*Wind.*Unavailable/s);
-  await click(historicUsual+' summary','Comparable days by year');
-  assert.match(await text(historicUsual+' details[open]'), /2024: 15\/31 comparable days · used.*2022: 14\/31 comparable days · not used/s);
+  await until(`document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')`);
+  assert.match(await text(powerSlot+' .production-head'),/0 MW, incomplete/);
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Normal for the hour: 0 MW.*30 days from 2 seasons.*Wind.*—.*No stored wind interval/s);
+  assert.ok(await evaluate("document.querySelector('.power-slot .production-bars li:first-child .track b')?.style.left==='0%'"));
+  assert.equal(await evaluate("document.querySelector('.power-slot .production-bars li:last-child .track i')===null"),true);
   assert.equal(requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length,usualBeforeHistory,'no live baseline reads while inspecting history');
-  assert.match(await text('.history-details'), /No storage series reported.*not a measured zero/s);
-  assert.match(await text(extraConnections), /With FI.*—.*No measured flow.*With SE3 · no net flow.*0 MW/s);
-  assert.match(await text('.history-details'), /Incomplete flow readings.*Not accounted for.*Unavailable/s);
-  assert.match(await text('.history-details'), /Not enough comparable hours for a daily estimate/);
+  assert.match(await text(energy),/No reported storage series/);
+  assert.match(await text(energy),/Incomplete flow readings.*Not accounted for.*Unavailable/s);
+  assert.match(await text(energy),/Not enough matching production, consumption and flow data for a daily estimate/);
   await exchangeVisual(historicExchange,'missing',/^—\s*MW$/,'Incomplete flow readings');
   await earlier();
-  await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
-  assert.ok(await evaluate(`!document.querySelector('.history-details')?.textContent.includes('120 MW')`));
-  assert.doesNotMatch(await text(historicUsual), /30 days from 2 seasons/);
-  assert.match(await text(extraConnections), /Invented stored-history error/);
-  await toggleExtraByKeyboard();
-  await until(`document.querySelector(${JSON.stringify(extraHistory)})?.open===false && document.querySelector(${JSON.stringify(extraConnections)})===null`);
+  await until("document.querySelector('.power-slot [role=alert]')?.textContent.includes('Invented stored-history error') && !document.querySelector('.power-slot .retained')");
+  assert.ok(await evaluate("!document.querySelector('.power-slot')?.textContent.includes('120 MW')"));
+  assert.doesNotMatch(await text(powerSlot),/30 days from 2 seasons/);
+  assert.equal(await evaluate("document.querySelector('.power-slot .production-head h3').textContent"),'Production then');
   assert.ok(await noExtras());
 
   // Return to a cached frame, and then choose another zone at the same instant.
   await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
-  await until(`document.querySelector('.history-details')?.textContent.includes('17/24 comparable hours')`);
+  await until("document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')");
   await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
-  await until(`document.querySelector('.history-details .net')?.textContent.includes('+10')`);
+  await until("document.querySelector('.power-slot .exchange .net')?.textContent.includes('+10') && !document.querySelector('.power-slot .retained')");
   const beforeZone=historyCalls.length;
   await click('.map-buttons button','Nordics'); await click('.zone-marker[data-zone=SE3]');
-  await until(`document.querySelector('.history-details')?.textContent.includes('300 MW')`);
+  await until("document.querySelector('.power-slot .production-head')?.textContent.includes('300 MW') && !document.querySelector('.power-slot .retained')");
   assert.equal(historyCalls[beforeZone].zone,'SE3');
   assert.equal(historyCalls[beforeZone].at,historyCalls[1].at);
   assert.equal(maxHistoryActive,1);
   await screen(390,844,true); await theme('light');
-  await until(`document.querySelector('main.live')?.dataset.theme==='light'`);
-  await until(`document.querySelector('.zone-panel').getBoundingClientRect().width<390`);
-  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
+  await until("document.querySelector('main.live')?.dataset.theme==='light' && document.querySelector('.zone-panel').getBoundingClientRect().width<390");
+  assert.ok(await evaluate("document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1"));
   assert.ok(await noExtras());
-  const beforeMobileDisclosure=historyCalls.length;
-  await click(extraHistory+' > summary','More historical details');
-  await until(`document.querySelector(${JSON.stringify(extraConnections)})!==null`);
-  assert.equal(historyCalls.length,beforeMobileDisclosure);
-  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth <= document.querySelector('.zone-panel').clientWidth+1`));
-  await click(extraHistory+' > summary','More historical details');
-  await until(`document.querySelector(${JSON.stringify(extraConnections)})===null`);
-  assert.ok(await noExtras());
-  assert.match(await text('.history-details'), /24\/24 comparable hours/);
+  assert.match(await text(powerSlot),/24\/24 comparable hours/);
   await exchangeVisual(historicExchange,'export',/^\+10\s*MW$/,'Net exporter');
   // Exercise an exact fractional import and a real measured zero at phone
   // width. The residual's sign is unrelated to exchange direction.
   await earlier();
-  await until(`document.querySelector('.history-details .exchange')?.dataset.direction==='missing'`);
+  await until("document.querySelector('.power-slot .exchange')?.dataset.direction==='missing' && !document.querySelector('.power-slot .retained')");
   await exchangeVisual(historicExchange,'missing',/^—\s*MW$/,'Incomplete flow readings');
   await earlier();
-  await until(`document.querySelector('.history-details [role=alert]')?.textContent.includes('Invented stored-history error')`);
+  await until("document.querySelector('.power-slot [role=alert]')?.textContent.includes('Invented stored-history error')");
   await earlier();
-  await until(`document.querySelector('.history-details .net')?.textContent.includes('-62.789')`);
+  await until("document.querySelector('.power-slot .exchange .net')?.textContent.includes('-62.789') && !document.querySelector('.power-slot .retained')");
   const lightImport=await exchangeVisual(historicExchange,'import',/^-62\.789\s*MW$/,'Net importer');
-  assert.match(await text('.history-details .residual'), /-0\.007 MW/);
-  assert.ok(await evaluate(`document.querySelector('.zone-panel').scrollWidth<=document.querySelector('.zone-panel').clientWidth+1`));
+  assert.match(await text(energy+' .residual'),/-0\.007 MW/);
+  assert.ok(await evaluate("document.querySelector('.zone-panel').scrollWidth<=document.querySelector('.zone-panel').clientWidth+1"));
   await screen(1440,900); await theme('dark');
-  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
+  await until("document.querySelector('main.live')?.dataset.theme==='dark'");
   const darkImport=await exchangeVisual(historicExchange,'import',/^-62\.789\s*MW$/,'Net importer');
   assert.notEqual(lightImport.color,darkImport.color);
   await earlier();
-  await until(`document.querySelector('.history-details .exchange')?.dataset.direction==='balanced'`);
+  await until("document.querySelector('.power-slot .exchange')?.dataset.direction==='balanced' && !document.querySelector('.power-slot .retained')");
   await exchangeVisual(historicExchange,'balanced',/^0\s*MW$/,'Balanced exchange');
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*below normal.*120.*Normal for the hour: 200 MW/s);
+  assert.ok(await evaluate("document.querySelector('.power-slot .production-bars .track b')?.style.left==='100%'"));
+  await screen(375,812,true);
+  await until("document.querySelector('.zone-panel').getBoundingClientRect().width<375");
+  assert.ok(await noExtras());
+  await evaluate("document.querySelector('.power-slot .production-head').scrollIntoView({block:'start'})");
+  await captureHistory('mobile-normal');
+  await screen(1440,900);
   await earlier();
-  await until(`document.querySelector('.history-details .net')?.textContent.includes('+<0.001')`);
+  await until("document.querySelector('.power-slot .exchange .net')?.textContent.includes('+<0.001') && !document.querySelector('.power-slot .retained')");
   await exchangeVisual(historicExchange,'export',/^\+<0\.001\s*MW$/,'Net exporter');
   await earlier();
-  await until(`document.querySelector('.history-details .net')?.textContent.includes('-<0.001')`);
+  await until("document.querySelector('.power-slot .exchange .net')?.textContent.includes('-<0.001') && !document.querySelector('.power-slot .retained')");
   await exchangeVisual(historicExchange,'import',/^-<0\.001\s*MW$/,'Net importer');
-  await until(`document.querySelector('main.live')?.dataset.theme==='dark'`);
   await click('.time-bar button','Now');
-  await until(`document.querySelector('.history-details')===null && document.querySelector('.zone-panel')?.textContent.includes('Production now')`);
-  assert.equal(await evaluate(`document.querySelectorAll('.zone-panel .connections').length`),1);
-  assert.equal(await evaluate(`document.querySelector('.zone-panel .frequency-unavailable')===null`),true);
-  // Re-entering history mounts a new compact drawer, even if the previous one
-  // opened the advanced disclosure. Live UI is not modified.
+  await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production now') && !document.querySelector('.power-slot .retained')");
+  assert.ok(await noExtras());
+  assert.equal(await evaluate("document.querySelector('.zone-panel .frequency-unavailable')===null"),true);
+  // Re-enter history with the same stable slots, never an appended alternate
+  // details section.
   await earlier();
-  await until(`document.querySelector('.history-details .exchange')!==null`);
+  await until("document.querySelector('.power-slot .exchange')!==null && !document.querySelector('.power-slot .retained')");
   assert.ok(await noExtras());
   await click('.time-bar button','Now');
-  await until(`document.querySelector('.history-details')===null`);
+  await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production now') && !document.querySelector('.power-slot .retained')");
+
+  // A real native range drag (not a synthetic change event) on a phone holds
+  // the existing narrow power layout during the stored query.
+  await screen(390,844,true);
+  async function heldMobileDrag() {
+    // Desktop clientWidth can be <390 with a scrollbar; the visual viewport
+    // and fixed footer can also settle a frame after the layout viewport.
+    // Wait for two animation frames and require two identical hit-tested
+    // layouts, not simply a guessed CSS breakpoint or an artificial input event.
+    const dragLayout=()=>evaluate(`(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const e=document.querySelector('.time-scrubber input'),nav=document.querySelector('.mobile-nav'),drawer=document.querySelector('.zone-panel');
+      if(!e||!nav||!drawer)return null;
+      const r=e.getBoundingClientRect(),n=nav.getBoundingClientRect(),style=getComputedStyle(e);
+      const thumb=parseFloat(style.getPropertyValue('--thumb-size'))*r.width/e.offsetWidth;
+      const y=r.top+(r.height+parseFloat(style.paddingTop)*r.height/e.offsetHeight)/2;
+      const start={x:r.right-thumb/2,y,id:1},end={x:r.left+r.width/2,y,id:1};
+      const hits=[start,end].map(p=>document.elementFromPoint(p.x,p.y));
+      const v=visualViewport,visual=v?[v.width,v.height,v.offsetTop,v.scale]:null;
+      return {viewport:[innerWidth,innerHeight],visual,main:document.querySelector('main.live').getBoundingClientRect().toJSON(),
+        range:r.toJSON(),nav:n.toJSON(),drawer:drawer.getBoundingClientRect().toJSON(),start,end,
+        hits:hits.map(h=>h?.tagName+':'+h?.className),valid:innerWidth===390&&innerHeight===844&&
+          drawer.getBoundingClientRect().width<390&&r.height>=44&&r.bottom<=n.top+1&&
+          (!visual||(Math.abs(visual[1]-innerHeight)<1&&Math.abs(visual[2])<1&&Math.abs(visual[3]-1)<.01))&&hits.every(h=>h===e)};
+    })()`);
+    await until("document.querySelector('.power-slot .production-bars')?.textContent.includes('Nuclear') && !document.querySelector('.power-slot .retained')");
+    let last=null,stable=null;
+    for(let i=0;i<100;i++){
+      const read=await dragLayout();
+      if(read?.valid&&last?.valid&&JSON.stringify(read)===JSON.stringify(last)){stable=read;break;}
+      last=read;await new Promise(r=>setTimeout(r,25));
+    }
+    assert.ok(stable,'Mobile slider must settle fully above the footer and be hit-testable: '+JSON.stringify(last));
+    const touchLive=await powerLayout();
+    let releaseTouch;holdNextHistory=new Promise(resolve=>releaseTouch=resolve);
+    const callsBeforeDrag=historyCalls.length;
+    await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[stable.start]});
+    await until("document.querySelector('.time-scrubber.dragging')!==null");
+    await call('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[stable.end]});
+    await until("Number(document.querySelector('.time-scrubber input').value)<0");
+    await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await until("document.querySelector('.power-slot .status-overlay')?.textContent.includes('Previous live readings')");
+    assert.deepEqual((await powerLayout()).drawer,touchLive.drawer);
+    assert.equal((await powerLayout()).power[3],touchLive.power[3]);
+    assert.ok(await evaluate("document.querySelector('.power-slot .retained').inert"));
+    for(let tries=0;tries<100&&historyCalls.length===callsBeforeDrag;tries++)await new Promise(r=>setTimeout(r,20));
+    assert.ok(historyCalls.length>callsBeforeDrag);
+    holdNextHistory=null;releaseTouch();
+    await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production then') && !document.querySelector('.power-slot .retained') && !document.querySelector('.time-bar output').textContent.includes('loading')");
+    assert.ok(await noExtras());
+    await click('.time-bar button','Now');
+    await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production now') && !document.querySelector('.power-slot .retained')");
+  }
+  await heldMobileDrag(); // after repeated desktop/phone resizes
+  await open('/?zone=SE3');
+  await heldMobileDrag(); // genuine mobile page load, not a resize
+  await screen(1440,900);
   answers={...normal};
 
   // Failures are stated and nothing is made up.
@@ -1216,7 +1258,7 @@ try {
   await open('/?zone=IT_SARD');
   await until("document.querySelector('.zone-panel')!==null");
   await earlier();
-  await until("document.querySelector('.zone-panel .frequency-unavailable')?.textContent.includes('unavailable for this synchronous area') && document.querySelector('.history-details .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  await until("document.querySelector('.zone-panel .frequency-unavailable')?.getAttribute('aria-label')?.includes('unavailable for this synchronous area') && document.querySelector('.power-slot .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz/);
 
 

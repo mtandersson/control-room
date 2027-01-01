@@ -6,9 +6,10 @@
   import FrequencyChip from './FrequencyChip.svelte';
   import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
   import NetLine from './NetLine.svelte';
-  import ProductionBars from './ProductionBars.svelte';
-  import ZoneBalance from './ZoneBalance.svelte';
-  import HistoricalZoneDetails from './HistoricalZoneDetails.svelte';
+  import ZonePowerSlot from './ZonePowerSlot.svelte';
+  import { untrack } from 'svelte';
+  import { netImport } from './balance';
+  import type { EuropeBorder } from '../api/generated/types.gen';
   import { gridArea, shortZone } from './price-scale';
   import { commonMwScale, connectionBar, connectionMagnitude, type ConnectionScale } from './connection-capacity';
   import type { PriceScale } from './price-scale';
@@ -19,14 +20,36 @@
   import { priceCue, flowCues } from './reading-cues';
   let { data, scale, theme, onClose, onArea }: { data: LiveData; scale: PriceScale; theme: Theme; onClose: () => void; onArea: () => void } = $props();
   let connectionScale = $state<ConnectionScale>('mw');
-  let maxMw = $derived(commonMwScale(data.zoneFlows.map(b => b.rawFlowMw ?? b.flow.value)));
+  let historical = $derived(data.when !== null);
+  let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
+  type Connections = {zone:string; at:number|null; rows:LiveData['zoneFlows'];net:LiveData['net'];unread:LiveData['unread'];statuses:Map<string,EuropeBorder['flow_status']>};
+  let requested = $derived({
+    zone:data.zoneId, at:data.when,
+    rows:data.zoneFlows,
+    net:historical ? netImport(data.zoneId,data.zoneFlows.map(b=>({...b,flow:{...b.flow,value:b.rawFlowMw??b.flow.value}}))) : data.net,
+    unread:data.unread,
+    statuses:new Map(data.connections.map(b=>[`${b.a}-${b.b}`,b.flow_status])),
+  } satisfies Connections);
+  let ready = $derived(!historical||exactPast);
+  let confirmed = $state.raw<Connections|null>(null);
+  $effect(()=>{
+    const next=requested, available=ready, pending=data.loading;
+    untrack(()=>{
+      if(available)confirmed=next;
+      else if(!pending || confirmed?.zone!==next.zone)confirmed=null;
+    });
+  });
+  let shown = $derived(ready ? requested : data.loading && confirmed?.zone===data.zoneId ? confirmed : null);
+  let retained = $derived(!ready && !!shown);
+  let rows = $derived(shown?.rows??[]);
+  let maxMw = $derived(commonMwScale(rows.map(b => b.rawFlowMw ?? b.flow.value)));
   const observedFor = (b: (typeof data.zoneFlows)[number]) => {
     const flow = b.rawFlowMw ?? b.flow.value;
     return flow === null || flow === 0 ? null : flow > 0 ? b.observedPeak?.a_to_b : b.observedPeak?.b_to_a;
   };
   let peakSources = $derived.by(() => {
     const sources = new Map<string, { attribution: string; terms: string; source: string; neighbors: string[] }>();
-    for (const b of data.zoneFlows) {
+    for (const b of rows) {
       const ref = observedFor(b);
       if (!ref) continue;
       const credit = ref.source;
@@ -37,53 +60,48 @@
     }
     return [...sources.values()];
   });
-  let historical = $derived(data.when !== null);
-  let exactPast = $derived(!!data.past?.at && Date.parse(data.past.at) === data.when && data.past.series_zone === data.zoneId);
   let price = $derived(!historical || exactPast ? data.zonePrice : null);
   let dayReady = $derived(historical ? exactPast : data.europe?.series_zone === data.zoneId);
   let dayLoading = $derived(historical ? data.loading : !dayReady && !data.europeError);
   let dayError = $derived(historical && !exactPast && !dayLoading ? data.pastError || 'Price unavailable for this time.' : !historical && !dayReady ? data.europeError : '');
   let priceStatus = $derived(historical ? '' : priceCue(data.place?.status, price));
-  let liveFlowStatus = $derived(new Map(data.connections.map(b => [`${b.a}-${b.b}`, b.flow_status])));
 </script>
 
 <MapDetailPanel variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
   <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}{priceStatus ? ` · ${priceStatus}` : ''}</span></p>
   <DayPrices readings={dayReady ? data.dayReadings : []} zone={data.zoneId} at={data.when ?? data.drawnAt} past={historical} ready={dayReady} loading={dayLoading} error={dayError} colorFor={scale.color} ink={theme} {provider}/>
-  <h3>{historical ? 'Connections at map instant' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
+  <h3>{historical ? 'Connections then' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
     <option value="mw">Power (MW)</option>
     <option value="observed">% observed peak</option>
     <option value="capacity">% reported capacity</option>
   </select></label></h3>
-  {#if historical && !exactPast}
-    <p class="notice">{data.loading ? 'Reading selected connections…' : 'Map connections unavailable for this instant.'}</p>
-  {:else}
-  {#if data.zoneFlows.length}
+  <div class="connection-slot">
+  {#if retained}<div class="connection-overlay" role="status"><strong>Reading selected connections…</strong><span>{shown?.at==null?'Previous live readings':`Previous: ${formatInstant(new Date(shown.at).toISOString())}`}</span></div>{/if}
+  <div class={[retained&&'retained']} inert={retained} aria-hidden={retained?'true':undefined}>
+  {#if rows.length}
     <p class="scale-note">{connectionScale === 'mw' ? `Shared scale: ±${formatValue(maxMw)} MW. Right column: reported capacity share, if comparable.` : connectionScale === 'observed' ? 'Each side: 100% of a corroborated stored peak in that direction (not a capacity limit). No reference means unavailable.' : 'Each side: 100% of the comparable reported capacity in that direction.'}</p>
     <div class="connection-scale"><span class="capacity-legend" aria-hidden="true"><span>Import</span><span>0</span><span>Export</span></span><span class="sr-only">Imports left, zero in the middle, exports right.</span></div>
   {/if}
-  <ul class="connections">{#each data.zoneFlows as b (b.id)}
+  <ul class="connections">{#each rows as b (b.id)}
     {const flow = $derived(b.rawFlowMw ?? b.flow.value)}
     {const ref = $derived(observedFor(b))}
     {const peak = $derived(ref?.mw)}
     {const bar = $derived(connectionBar(connectionScale, data.zoneId, b.a, b.b, flow, b.capacity?.share, maxMw, peak))}
-    {const cues = $derived(flowCues(b.flow.source, liveFlowStatus.get(b.id), historical))}
+    {const cues = $derived(flowCues(b.flow.source, shown?.statuses.get(b.id), shown?.at!=null))}
     <li><span>{bar.fromTo} <strong>{shortZone(b.a === data.zoneId ? b.b : b.a)}</strong>{#if cues.length}<small class="reading-cue">{cues.join(' · ')}</small>{/if}</span><strong class="mw">{connectionMagnitude(flow)}</strong>
       <CapacityShareBar direction={bar.direction} width={bar.width}/>
       <span class={['share', bar.level]} title={connectionScale === 'observed' ? flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated stored peak in this direction' : `Observed reference: ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW; not physical capacity. ${ref?.source.attribution} Peak: ${formatInstant(ref!.at)}; corroboration: ${formatInstant(ref!.corroborated_at)}.` : b.capacity && b.capacity.share === undefined ? `Trading limit ${rounded(b.capacity.mw)} MW: not comparable with the flow` : undefined}>{bar.share === undefined ? '–' : `${bar.share} %`}{#if connectionScale === 'observed'}<span class="sr-only">{' '}{flow === 0 ? 'No net flow; no direction to compare' : peak == null ? 'No corroborated historical reference' : `of observed peak ${peak < 0.001 ? '<0.001' : formatValue(peak)} MW, not a capacity limit. ${ref?.source.attribution}`}</span>{/if}{#if bar.level !== 'normal'} <span aria-hidden="true">!</span><span class="sr-only"> {bar.level === 'warn' ? 'High capacity share' : 'Near or above capacity'}</span>{/if}</span></li>
-  {:else}<li>No measured connections{historical ? ' for this instant' : ''}.</li>{/each}</ul>
+  {:else}<li>{!ready ? data.loading?'Reading selected connections…':'Map connections unavailable for this instant.':`No measured connections${historical?' for this instant':''}.`}</li>{/each}</ul>
   {#if connectionScale === 'observed' && peakSources.length}
     <ul class="peak-sources" aria-label="Observed peak sources">{#each peakSources as credit}
       <li><strong>{credit.neighbors.join(', ')}:</strong> <SourceCredit {credit} dot/></li>
     {/each}</ul>
   {/if}
-  {/if}
-  {#if data.when === null}
-    <NetLine {data}/>
-    <ZoneBalance now={data.now} flowStale={data.connections.some(b => b.flow_status === 'stale')} zone={data.zoneId} production={data.production} usual={data.usual} flows={data.flowSeries} error={data.productionError || data.europeError}/>
-    <ProductionBars production={data.production} usual={data.usual} error={data.productionError}/>
-  {:else}<HistoricalZoneDetails zone={data.zoneId} at={data.when} {theme}/>{/if}
-  <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)}/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>{historical ? 'Current area' : 'All about'} {shortZone(data.zoneId)} →</button></div>
+  {#if shown}<NetLine {data} reading={shown}/>{/if}
+  </div>
+  </div>
+  <ZonePowerSlot {data}/>
+  <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else if gridArea(data.zoneId)}<FrequencyChip frequency={data.frequency} area={gridArea(data.zoneId)!}/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
 </MapDetailPanel>
 
 <style>
@@ -92,6 +110,11 @@
   h3 { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin: 12px 0 4px; }
   .bar-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; justify-content: flex-end; }
   .bar-choice select { max-width: 100%; font-size: 11px; }
+  .connection-slot { position:relative; }
+  .retained { opacity:.5; }
+  .connection-overlay { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; z-index:1; pointer-events:none; font-size:11px; text-align:center; }
+  .connection-overlay strong,.connection-overlay span { background:var(--card); padding:3px 6px; border-radius:4px; }
+  .connection-overlay span { color:var(--muted); }
   .scale-note { margin: 4px 0 6px; font-size: 11px; color: var(--muted); }
   h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
   .connections { list-style: none; margin: 0; padding: 0; }
