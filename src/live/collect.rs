@@ -8,7 +8,7 @@ use super::entsoe;
 use super::gb;
 use super::grid::{self, Pace};
 use super::national::{self, Exchanges};
-use super::net::{Fetch, allowed_in};
+use super::net::{Access, Fetch, allowed_in};
 use super::rates;
 use super::series::{Direct, Group, KEPT_DAYS, Keys, SeriesId, Spec, next_read, specs};
 use super::sources::{self, Source};
@@ -148,6 +148,7 @@ pub(super) struct Collector {
     /// When the collection began; never in a server that contacts no source.
     pub began: OnceLock<Instant>,
     pub store: Store,
+    access: Access,
     /// Counts the changes that the open pages are to be told of.
     pub changes: watch::Sender<Counts>,
 }
@@ -158,9 +159,36 @@ pub(super) fn allowed(provider: &str, series: &str) -> Option<Credit> {
     let in_scope = |scope| allowed_in(scope, provider, series);
     in_scope(PRIVATE_LIVE_EUROPE_SCOPE).or_else(|| in_scope(PRIVATE_LIVE_SCOPE))
 }
-/// All grants share one review period. After it nothing is shown.
+/// At least one source remains authorized; individual routes are checked too.
 pub(super) fn reviewed() -> bool {
-    allowed("rebase-entsoe", "physical-flow").is_some()
+    crate::rights::private_live::can_cache_live()
+}
+
+impl Spec {
+    fn has_route(&self, direct: bool) -> bool {
+        if direct {
+            self.direct.is_some()
+        } else {
+            !self.direct_only
+        }
+    }
+    fn permitted(&self, direct: bool, access: &Access) -> bool {
+        self.has_route(direct) && access.allows(&self.key(direct))
+    }
+    fn eligible(&self, keys: Keys, access: &Access) -> bool {
+        self.permitted(false, access) || (keys.entsoe && self.permitted(true, access))
+    }
+    /// A persisted fetch marker is shared by direct and fallback routes.
+    /// It does not record which one established continuous coverage. When
+    /// either historically possible route loses permission, never use that
+    /// marker to shorten a different route's next repair. Include direct
+    /// even if its key is absent now (it may have been configured earlier).
+    /// A single-source or direct-only job has no unrelated route to check.
+    fn coverage_permitted(&self, access: &Access) -> bool {
+        [false, true]
+            .into_iter()
+            .all(|route| !self.has_route(route) || self.permitted(route, access))
+    }
 }
 
 /// What a source answered.
@@ -216,6 +244,21 @@ impl Collector {
             epias: exchanges.epias.is_some(),
             ..keys
         };
+        let specs = specs(&CATALOG, keys);
+        let access = Access::default();
+        let entries = specs
+            .iter()
+            .filter(|spec| !spec.eligible(keys, &access))
+            .map(|spec| {
+                (
+                    spec.id.clone(),
+                    Entry {
+                        values: Some(Vec::new()),
+                        ..Entry::default()
+                    },
+                )
+            })
+            .collect();
         Self {
             fetch,
             keyed,
@@ -223,8 +266,9 @@ impl Collector {
             keys,
             exchanges,
             catalog: &CATALOG,
-            specs: specs(&CATALOG, keys),
-            cache: Mutex::default(),
+            specs,
+            cache: Mutex::new(Cache { entries }),
+            access,
             began: OnceLock::new(),
             store,
             changes: watch::Sender::default(),
@@ -251,6 +295,12 @@ impl Collector {
 
     /// What the database has of the series in the days that are kept in memory.
     pub async fn stored(&self, spec: &Spec, now: DateTime<Utc>) -> Result<Entry, sqlx::Error> {
+        if !(spec.permitted(false, &self.access) || spec.permitted(true, &self.access)) {
+            return Ok(Entry {
+                values: Some(Vec::new()),
+                ..Entry::default()
+            });
+        }
         let from = now - spec.group.kept() - Duration::hours(1);
         let to = now + Duration::days(KEPT_DAYS);
         let mut entry = self.within(spec, from, to).await?;
@@ -268,7 +318,10 @@ impl Collector {
             entry.values = entry.values.filter(|v| !v.is_empty());
         }
         entry.failed = read.failed;
-        entry.covered = read.covered.map(|(_, until)| until);
+        entry.covered = read
+            .covered
+            .filter(|_| spec.coverage_permitted(&self.access))
+            .map(|(_, until)| until);
         Ok(entry)
     }
 
@@ -279,8 +332,17 @@ impl Collector {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<Entry, sqlx::Error> {
+        if !(spec.permitted(false, &self.access) || spec.permitted(true, &self.access)) {
+            return Ok(Entry {
+                values: Some(Vec::new()),
+                ..Entry::default()
+            });
+        }
         let mut found = self.store.read(spec.measure, &spec.area, from, to).await?;
         let mut of = |direct| {
+            if !spec.permitted(direct, &self.access) {
+                return Vec::new();
+            }
             let key = spec.key(direct);
             let mut found = found.iter_mut();
             let own = found.find(|s| {
@@ -324,6 +386,9 @@ impl Collector {
     /// computer sleeps.
     pub fn due(&self, cache: &Cache, now: DateTime<Utc>) -> Option<&Spec> {
         let waiting = self.specs.iter().filter_map(|spec| {
+            if !spec.eligible(self.keys, &self.access) {
+                return None;
+            }
             let entry = cache.entries.get(&spec.id);
             if entry.is_some_and(|e| e.reading) {
                 return None;
@@ -341,11 +406,15 @@ impl Collector {
     /// Reads the series `back` from now. The Grid API is the
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
     async fn read(&self, spec: &Spec, back: Duration) -> Option<Reply> {
+        if !spec.eligible(self.keys, &self.access) {
+            return None;
+        }
         let now = Utc::now();
         if let Some(source) = spec.own {
             let series = match source {
                 Source::Elpriset => {
                     let days = self.missing_prices(spec, now).await;
+                    spec.permitted(false, &self.access).then_some(())?;
                     sources::elpriset(&self.fetch, &spec.area, &days, now).await
                 }
                 _ => source.read(&self.fetch, &spec.area, back, now).await,
@@ -356,7 +425,7 @@ impl Collector {
             });
         }
         if !matches!(spec.provider, "entsoe" | "jao" | "litgrid") {
-            allowed(spec.source(false), spec.group.rights())?;
+            spec.permitted(false, &self.access).then_some(())?;
         }
         let whole = |points: Option<Vec<gb::Point>>| points.map(|p| (p, false));
         let own = match spec.id.name.as_str() {
@@ -416,7 +485,7 @@ impl Collector {
         end: DateTime<Utc>,
     ) -> Option<Vec<Value>> {
         use entsoe::Request;
-        allowed("entsoe", spec.group.rights())?;
+        spec.permitted(true, &self.access).then_some(())?;
         let get = |request| entsoe::read(&self.fetch, request, start, end);
         let points = match route {
             Direct::Price(zone, currency) => get(Request::Price { zone, currency }).await?,
@@ -445,8 +514,9 @@ impl Collector {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Option<Vec<Value>> {
-        allowed(spec.source(false), spec.group.rights())?;
+        spec.permitted(false, &self.access).then_some(())?;
         self.pace.spare(spec.first).await;
+        spec.permitted(false, &self.access).then_some(())?;
         let wanted = grid::Wanted {
             entity: &spec.id.entity,
             name: &spec.id.name,
@@ -470,6 +540,9 @@ impl Collector {
 
     /// Reads the series and stores what it answers. Returns whether the attempt failed.
     pub async fn refresh(&self, spec: &Spec) -> bool {
+        if !spec.eligible(self.keys, &self.access) {
+            return false;
+        }
         let asked = Utc::now();
         if spec.own == Some(Source::Elpriset) && self.missing_prices(spec, asked).await.is_empty() {
             // Nothing to fill in for now.
@@ -488,7 +561,9 @@ impl Collector {
         let (back, requested, tried, whole) = {
             let cache = self.cache.lock().await;
             let entry = cache.entries.get(&spec.id);
-            let missing = entry.map_or_else(|| spec.reach(asked), |e| e.lookback(spec, asked));
+            let missing = entry
+                .filter(|_| spec.coverage_permitted(&self.access))
+                .map_or_else(|| spec.reach(asked), |e| e.lookback(spec, asked));
             let tried = entry.and_then(|e| e.tried);
             let rests = tried.is_some_and(|tried| !spec.history_again(tried, asked));
             let usual = if rests {
@@ -505,19 +580,10 @@ impl Collector {
         let mut tried = tried.filter(|_| !whole);
         let result = self.read(spec, back).await;
         let mut failed = result.as_ref().is_none_or(|reply| reply.partial);
+        let mut rights_filtered = false;
         let now = Utc::now();
         match result {
             Some(mut reply) => {
-                // Up to the last value, because what came late is still to be
-                // read. A partial answer is read again from the start, and so
-                // is what was missing but not asked for this time.
-                if reply.partial {
-                    tried = Some(asked);
-                }
-                let whole = whole && !reply.partial;
-                let values = reply.series.iter().flat_map(|(_, values)| values);
-                let until = values.map(|v| v.end).max().map(|end| end.min(asked));
-                let until = until.filter(|&until| whole && until > asked - back);
                 // Keep fresh direct values even when the requested interval
                 // is available only through the Grid API.
                 if let Some(at) = requested.filter(|at| {
@@ -535,13 +601,40 @@ impl Collector {
                 {
                     reply.series.push((spec.key(false), extra));
                 }
+                // Recheck all returned keys at the final retention boundary,
+                // after every possible transport await (including the extra
+                // Grid fallback above). An expired route does not erase the
+                // raw records or mark another route as completely covered.
+                let got = reply.series.len();
+                reply.series.retain(|(key, _)| self.access.allows(key));
+                rights_filtered = reply.series.len() != got;
+                reply.partial |= rights_filtered;
+                failed |= reply.partial;
+                if reply.partial {
+                    tried = Some(asked);
+                }
+                let whole = whole && !reply.partial;
+                let values = reply.series.iter().flat_map(|(_, values)| values);
+                let until = values.map(|v| v.end).max().map(|end| end.min(asked));
+                let until = until.filter(|&until| whole && until > asked - back);
                 let answer = Answer {
                     covers: until.map(|until| (asked - back, until)),
+                    partial: rights_filtered,
                     ..Answer::new(&spec.job, reply.series)
                 };
-                self.store.save(answer, now).await;
+                // No attempt marker for a fully withheld result; still rebuild
+                // the live entry below from any authorized stored fallback.
+                if !rights_filtered || !answer.series.is_empty() {
+                    self.store.save(answer, Utc::now()).await;
+                }
             }
-            None => self.store.save_failure(&spec.job, now).await,
+            None if spec.eligible(self.keys, &self.access) => {
+                self.store.save_failure(&spec.job, now).await
+            }
+            None => {
+                rights_filtered = true;
+                failed = false;
+            }
         }
         for spec in self.sharing(spec) {
             let stored = self.stored(spec, now).await;
@@ -551,7 +644,11 @@ impl Collector {
             let before = entry.standing();
             let mut changed = std::mem::take(&mut entry.awaited);
             match stored {
-                Ok(stored) => {
+                Ok(mut stored) => {
+                    if rights_filtered {
+                        stored.covered = None;
+                        stored.due = Some(now + spec.retry(now));
+                    }
                     changed |= (&stored.values, &stored.sources) != (&entry.values, &entry.sources);
                     *entry = stored;
                 }
@@ -607,7 +704,9 @@ impl Collector {
             || self
                 .specs
                 .iter()
-                .filter(|spec| on_map(spec) || spec.first)
+                .filter(|spec| {
+                    spec.eligible(self.keys, &self.access) && (on_map(spec) || spec.first)
+                })
                 .all(|spec| {
                     cache
                         .entries
@@ -676,6 +775,39 @@ impl Collector {
         let mut cache = self.cache.lock().await;
         if !reviewed() {
             *cache = self.withheld();
+        } else {
+            for spec in &self.specs {
+                if !spec.coverage_permitted(&self.access)
+                    && let Some(entry) = cache.entries.get_mut(&spec.id)
+                {
+                    entry.covered = None;
+                }
+                if let Some(entry) = cache.entries.get_mut(&spec.id)
+                    && entry.sources.iter().any(|source| {
+                        ![false, true].into_iter().any(|direct| {
+                            spec.source(direct) == *source && spec.permitted(direct, &self.access)
+                        })
+                    })
+                {
+                    // The merged values do not carry individual source IDs.
+                    // Reconstruct from raw, still-authorized series (including
+                    // overlapping fallback that was not selected before).
+                    let now = Utc::now();
+                    let from = now - spec.group.kept() - Duration::hours(1);
+                    let to = now + Duration::days(KEPT_DAYS);
+                    let mut rebuilt = self.within(spec, from, to).await.unwrap_or_else(|_| Entry {
+                        values: Some(Vec::new()),
+                        ..Entry::default()
+                    });
+                    rebuilt.reading = entry.reading;
+                    rebuilt.requested = entry.requested;
+                    rebuilt.awaited = entry.awaited;
+                    // Do not use a previous fetch marker that could have been
+                    // supplied by the expired source as proof of coverage.
+                    rebuilt.due = Some(now);
+                    *entry = rebuilt;
+                }
+            }
         }
         cache
     }
@@ -702,7 +834,10 @@ impl Collector {
             return interval.min(if waiting { EMPTY } else { FILLING });
         }
         let mut jobs = BTreeSet::new();
-        let specs = self.specs.iter().filter(|s| shown(s));
+        let specs = self
+            .specs
+            .iter()
+            .filter(|s| s.eligible(self.keys, &self.access) && shown(s));
         let mut reads: Vec<Duration> = specs
             .filter(|s| jobs.insert(&s.job))
             .map(|s| match cache.entries.get(&s.id) {
@@ -737,6 +872,9 @@ impl Collector {
         let (mut read, mut failed) = (0, 0);
         let mut jobs = BTreeSet::new();
         for spec in &self.specs {
+            if !spec.eligible(self.keys, &self.access) {
+                continue;
+            }
             if jobs.insert(&spec.job)
                 && let Some(entry) = cache.entries.get(&spec.id)
             {
@@ -1174,10 +1312,9 @@ pub(super) mod tests {
         });
         let service = service(fetch).await;
         let find = |test: &dyn Fn(&Spec) -> bool| service.specs.iter().find(|s| test(s)).unwrap();
-        let moldova = find(&|s| s.provider == "opem");
         let flow = find(&|s| s.id.name == FLOW);
         let france = find(&|s| s.id.entity == "FR" && s.id.name == PRICE);
-        for (spec, days) in [(moldova, KEPT_DAYS), (flow, KEPT_DAYS), (france, 1)] {
+        for (spec, days) in [(flow, KEPT_DAYS), (france, 1)] {
             service.refresh(spec).await;
             let entry = &service.cache.lock().await.entries[&spec.id];
             assert!(!entry.failed);
@@ -1221,6 +1358,346 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn mixed_cache_rebuilds_from_authorized_overlap_after_each_source_expires() {
+        use std::sync::atomic::AtomicI64;
+        let clock = Arc::new(AtomicI64::new(10));
+        let store = Store::in_memory().await.unwrap();
+        let mut service = collector_of(fake(Arc::default()), None, ENTSOE, store.clone());
+        service.access = super::super::net::test_price_access(
+            &[("entsoe", 20), ("rebase-entsoe", 40)],
+            clock.clone(),
+        );
+        let spec = service
+            .specs
+            .iter()
+            .find(|s| s.id.entity == "FR" && s.id.name == PRICE)
+            .unwrap();
+        let id = spec.id.clone();
+        let now = Utc::now();
+        let at = now - Duration::hours(2);
+        let boundary = at + Duration::hours(1);
+        let values = vec![
+            (spec.key(true), vec![Value::new(at, boundary, 101.)]),
+            (
+                spec.key(false),
+                vec![
+                    Value::new(at, boundary, 202.),
+                    Value::new(boundary, now, 303.),
+                ],
+            ),
+        ];
+        store.save(Answer::new("expiry-fixture", values), now).await;
+        let service = service.restored().await;
+        {
+            let cache = service.current().await;
+            let entry = &cache.entries[&id];
+            assert_eq!(entry.sources, ["entsoe", "rebase-entsoe"]);
+            assert_eq!(
+                entry.values().iter().map(|v| v.value).collect::<Vec<_>>(),
+                [101., 303.]
+            );
+        }
+        clock.store(20, Ordering::SeqCst);
+        {
+            let cache = service.current().await;
+            let entry = &cache.entries[&id];
+            assert_eq!(entry.sources, ["rebase-entsoe"]);
+            // Authorized overlap formerly hidden by direct price reappears.
+            assert_eq!(
+                entry.values().iter().map(|v| v.value).collect::<Vec<_>>(),
+                [202., 303.]
+            );
+            assert!(entry.covered.is_none());
+        }
+        assert_eq!(
+            service.past(at).await.unwrap().entries[&id].values()[0].value,
+            202.
+        );
+        clock.store(40, Ordering::SeqCst);
+        assert!(service.current().await.entries[&id].values().is_empty());
+        assert_eq!(
+            store
+                .read(
+                    Measure::DayAheadPrice,
+                    &crate::store::Area::Zone("FR".into()),
+                    at,
+                    now
+                )
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn restarted_mixed_job_ignores_old_coverage_when_direct_grant_expires() {
+        use std::sync::atomic::AtomicI64;
+        let clock = Arc::new(AtomicI64::new(10));
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("expiry.sqlite");
+        let store = Store::open(&db).await.unwrap();
+        let mut service = collector_of(fake(Arc::default()), None, ENTSOE, store.clone());
+        let access = || {
+            super::super::net::test_price_access(
+                &[
+                    ("entsoe", 20),
+                    ("rebase-entsoe", 40),
+                    ("elprisetjustnu", 60),
+                ],
+                clock.clone(),
+            )
+        };
+        service.access = access();
+        let mixed = service
+            .specs
+            .iter()
+            .find(|s| s.id.entity == "FR" && s.id.name == PRICE)
+            .unwrap();
+        let single = service
+            .specs
+            .iter()
+            .find(|s| s.own == Some(Source::Elpriset))
+            .unwrap();
+        let (mixed_id, single_id) = (mixed.id.clone(), single.id.clone());
+        let (mixed_job, single_job) = (mixed.job.clone(), single.job.clone());
+        let now = Utc::now();
+        let from = now - Duration::days(4);
+        let back = now - Duration::hours(2);
+        // Earlier direct collection established coverage; an authorized
+        // fallback owns only the tail, and an unrelated single route owns its
+        // own marker. A subsequent partial reply cannot clear the old DB
+        // marker merely by omitting the new covered interval.
+        let direct = Answer {
+            covers: Some((from, now)),
+            ..Answer::new(
+                &mixed_job,
+                vec![(mixed.key(true), vec![Value::new(from, now, 111.)])],
+            )
+        };
+        store.save(direct, now).await;
+        let partial = Answer {
+            partial: true,
+            ..Answer::new(
+                &mixed_job,
+                vec![(mixed.key(false), vec![Value::new(back, now, 222.)])],
+            )
+        };
+        store.save(partial, now).await;
+        store
+            .save(
+                Answer {
+                    covers: Some((from, now)),
+                    ..Answer::new(
+                        &single_job,
+                        vec![(single.key(false), vec![Value::new(from, now, 333.)])],
+                    )
+                },
+                now,
+            )
+            .await;
+        let service = service.restored().await;
+        assert!(service.current().await.entries[&mixed_id].covered.is_some());
+        assert!(
+            service.current().await.entries[&single_id]
+                .covered
+                .is_some()
+        );
+        drop((service, store));
+        clock.store(20, Ordering::SeqCst);
+        let reopened = Store::open(&db).await.unwrap();
+        // Physical DB still preserves previous values and coverage metadata.
+        assert!(
+            reopened
+                .fetched(&mixed_job)
+                .await
+                .unwrap()
+                .unwrap()
+                .covered
+                .is_some()
+        );
+        let mut service = collector_of(fake(Arc::default()), None, ENTSOE, reopened.clone());
+        service.access = access();
+        let service = service.restored().await;
+        let mixed = service.specs.iter().find(|s| s.id == mixed_id).unwrap();
+        let cache = service.current().await;
+        let entry = &cache.entries[&mixed_id];
+        assert_eq!(entry.sources, ["rebase-entsoe"]);
+        assert_eq!(entry.values()[0].value, 222.);
+        assert!(entry.covered.is_none());
+        assert_eq!(entry.lookback(mixed, now), mixed.reach(now));
+        assert!(cache.entries[&single_id].covered.is_some());
+        assert_eq!(cache.entries[&single_id].values()[0].value, 333.);
+        assert!(
+            reopened
+                .fetched(&single_job)
+                .await
+                .unwrap()
+                .unwrap()
+                .covered
+                .is_some()
+        );
+        assert_eq!(
+            reopened
+                .read(mixed.measure, &mixed.area, from, now)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_grant_expiring_during_extra_grid_fetch_does_not_retain_direct_or_complete_coverage()
+     {
+        use std::sync::atomic::AtomicI64;
+        let clock = Arc::new(AtomicI64::new(10));
+        let after = clock.clone();
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let seen = fallback_calls.clone();
+        let original = with_platform(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            let grid = url.host_str() == Some(grid::HOST);
+            let result = original(url);
+            let after = after.clone();
+            let seen = seen.clone();
+            Box::pin(async move {
+                let body = result.await;
+                if grid {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    // The direct reply has arrived; the extra Grid fallback
+                    // has delayed the final persistence boundary to expiry.
+                    after.store(20, Ordering::SeqCst);
+                }
+                body
+            })
+        });
+        let store = Store::in_memory().await.unwrap();
+        let mut service = collector_of(fetch, None, ENTSOE, store.clone());
+        service.access =
+            super::super::net::test_price_access(&[("entsoe", 20), ("rebase-entsoe", 40)], clock);
+        let spec = service
+            .specs
+            .iter()
+            .find(|s| s.id.entity == "FR" && s.id.name == PRICE)
+            .unwrap();
+        let now = Utc::now();
+        service
+            .cache
+            .lock()
+            .await
+            .entries
+            .entry(spec.id.clone())
+            .or_default()
+            .requested = Some(now - Duration::hours(24));
+        assert!(service.refresh(spec).await);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 1);
+        let rows = store
+            .read(
+                spec.measure,
+                &spec.area,
+                now - Duration::days(7),
+                now + Duration::days(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].source, "rebase-entsoe");
+        assert!(!rows[0].values.is_empty());
+        assert!(
+            store
+                .fetched(&spec.job)
+                .await
+                .unwrap()
+                .unwrap()
+                .covered
+                .is_none()
+        );
+        assert_eq!(
+            service.current().await.entries[&spec.id].sources,
+            ["rebase-entsoe"]
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_price_is_never_fetched_or_restored_but_other_sources_remain() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let other = fake(Arc::default());
+        let fetch: Fetch = Arc::new(move |url: Url| {
+            seen.lock().unwrap().push(url.to_string());
+            other(url)
+        });
+        let store = Store::in_memory().await.unwrap();
+        let collector = collector_of(fetch, None, Keys::default(), store.clone());
+        let md = collector
+            .specs
+            .iter()
+            .find(|s| s.provider == "opem")
+            .unwrap();
+        let key = md.key(false);
+        let id = md.id.clone();
+        let now = Utc::now();
+        let end = now + Duration::hours(1);
+        store
+            .save(
+                Answer::new("legacy", vec![(key, vec![Value::new(now, end, 98765.)])]),
+                now,
+            )
+            .await;
+        let collector = collector.restored().await;
+        let md = collector.specs.iter().find(|s| s.id == id).unwrap();
+        assert_eq!(
+            collector.stored(md, now).await.unwrap().status(),
+            Status::Unavailable
+        );
+        assert!(
+            collector.past(now).await.unwrap().entries[&id]
+                .values()
+                .is_empty()
+        );
+        read_all(&collector).await;
+        let cache = collector.current().await;
+        assert!(cache.entries[&id].values().is_empty());
+        assert_eq!(cache.entries[&id].status(), Status::Unavailable);
+        assert!(
+            !calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|url| url.contains("opem.md") || url.contains("publicationtool.jao.eu"))
+        );
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|url| url.contains("grid.rebase.energy") && url.contains("provider=jao"))
+        );
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|url| url.contains("data.svk.se"))
+        );
+        assert_eq!(
+            store
+                .read(
+                    Measure::DayAheadPrice,
+                    &crate::store::Area::Zone("MD".into()),
+                    now,
+                    end
+                )
+                .await
+                .unwrap()[0]
+                .values[0]
+                .value,
+            98765.
+        );
+    }
+
+    #[tokio::test]
     async fn one_read_gives_all_that_share_it() {
         let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
         let (asked, other) = (calls.clone(), fake(Arc::default()));
@@ -1235,7 +1712,7 @@ pub(super) mod tests {
         let service = service(fetch).await;
         read_all(&service).await;
         assert_eq!(count("data.svk.se"), 1);
-        assert_eq!(count("publicationtool.jao.eu"), 1);
+        assert_eq!(count("publicationtool.jao.eu"), 0);
         assert_eq!(count("statistikdatabasen.scb.se"), 1);
         // Without a key.
         assert_eq!(count("data.fingrid.fi"), 0);

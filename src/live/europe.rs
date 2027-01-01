@@ -834,20 +834,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn moldova_is_converted_with_its_own_central_bank_rate() {
+    async fn moldova_price_withheld_but_central_bank_rate_available() {
         let app = router(service(fake(Arc::default())).await).await;
         let (_, body) = request(&app, "localhost").await;
         let zones = body["zones"].as_array().unwrap();
         let zone = |id: &str| zones.iter().find(|z| z["id"] == id).unwrap();
-        // 1000 MDL at 20 per euro.
-        assert_eq!(zone("MD")["price"]["value"], 50.0);
-        assert_eq!(zone("MD")["source"], "opem");
-        let note = zone("MD")["note"].as_str().unwrap();
-        assert!(note.contains("1000.00 MDL at 20.0000 MDL/€"), "{note}");
-        // Ukraine's price takes an ENTSO-E token.
+        assert!(zone("MD")["price"].is_null());
+        assert!(zone("MD")["source"].is_null());
         assert_eq!(zone("UA")["status"], "none");
-        let sources = body["sources"].to_string();
-        assert!(sources.contains("OPEM") && !sources.contains("National Bank"));
+        assert!(!body["sources"].to_string().contains("OPEM"));
         // Exchange rates are sources of their own.
         let rates = body["rates"].as_array().unwrap();
         let seen = rates.iter().map(|r| r["currency"].as_str().unwrap());
@@ -893,7 +888,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turkiye_has_a_price_only_with_an_account() {
+    async fn turkiye_account_does_not_override_pending_review() {
         let read = async |europe: Collector| {
             let app = router(europe).await;
             let (_, body) = request(&app, "localhost").await;
@@ -909,12 +904,9 @@ mod tests {
         assert_eq!(zone["status"], "none");
         assert!(!sources.contains("EPİAŞ"));
         let (zone, sources) = read(europe(Some(super::super::epias::fake())).await).await;
-        // 2500 TRY at 50 per euro.
-        assert_eq!(zone["price"]["value"], 50.0);
-        assert_eq!(zone["source"], "epias");
-        let note = zone["note"].as_str().unwrap();
-        assert!(note.contains("2500.00 TRY at 50.0000 TRY/€"), "{note}");
-        assert!(sources.contains("EPİAŞ"));
+        assert!(zone["price"].is_null());
+        assert!(zone["source"].is_null());
+        assert!(!sources.contains("EPİAŞ"));
     }
 
     #[tokio::test]

@@ -320,12 +320,7 @@ mod tests {
         let (status, body) = get(collector, "localhost").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["refreshing"], false);
-        for state in [
-            "flow_status",
-            "energinet_status",
-            "capacity_status",
-            "monthly_status",
-        ] {
+        for state in ["flow_status", "energinet_status", "monthly_status"] {
             assert_eq!(body[state], "ok", "{state}");
         }
         assert!(body["fingrid_status"].is_null());
@@ -341,16 +336,14 @@ mod tests {
             let newest = [2.0, 4.0, 6.0, 8.0][i];
             assert_eq!(body["monthly_use"]["gwh"][i][1], newest);
         }
-        // Part of what the pair can carry, and in neither direction the same.
-        let link = &body["links"][0]["capacity_now"];
-        assert_eq!(
-            (&link["a_to_b"], &link["b_to_a"]),
-            (&json!(1000.0), &json!(2000.0))
-        );
+        // A direct JAO-only connection has no reviewed automated reader.
+        assert!(body["links"][0]["capacity_now"].is_null());
+        assert_eq!(body["capacity_status"], "unavailable");
         let sources = body["sources"].to_string();
-        for source in ["eSett", "Statist", "JAO"] {
+        for source in ["eSett", "Statist"] {
             assert!(sources.contains(source), "{source}: {sources}");
         }
+        assert!(!sources.contains("JAO"));
     }
 
     #[tokio::test]

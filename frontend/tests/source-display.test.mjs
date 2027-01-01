@@ -7,9 +7,11 @@ test('registered catalogue keys are distinct, owner-only and contain no runtime 
   assert.equal(new Set(ids).size, ids.length);
   assert.ok(sourceCatalog.length>0);
   for (const row of sourceCatalog) {
-    assert.deepEqual(Object.keys(row).sort(), ['audience','credit','provider','scope','series']);
+    assert.deepEqual(Object.keys(row).sort(), ['audience','credit','eligibility','limitation','provider','scope','series']);
     assert.deepEqual(Object.keys(row.credit).sort(), ['attribution','source','terms']);
     assert.equal(row.audience,'owner-only');
+    assert.ok(['reviewed','pending-review','conditional-private'].includes(row.eligibility));
+    assert.equal(Boolean(row.limitation),row.eligibility!=='reviewed');
     assert.ok(sourceName(row.provider) && seriesName(row.series,row.provider) && scopeName(row.scope));
     assert.ok(row.credit.source.startsWith('https://') && row.credit.terms.startsWith('https://'));
   }

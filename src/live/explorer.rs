@@ -1,5 +1,5 @@
 //! Owner-only inspection. Neither endpoint contacts providers or schedules reads.
-use super::net::{Local, uncached};
+use super::net::{Local, metadata_allowed, uncached};
 use crate::error::{ApiError, Body};
 use crate::{rights::private_live::can_cache_live, store::Store};
 use axum::{
@@ -145,6 +145,9 @@ async fn catalog(_: Local, State(store): State<Store>) -> Result<Response, ApiEr
         .fetch_all(store.reader_pool()).await;
     let series: Vec<_> = rows?
         .into_iter()
+        .filter(|(_, measure, kind, area, to, _, source, _)| {
+            metadata_allowed(measure, source, kind, area, to)
+        })
         .map(
             |(id, measure, area_kind, area, to_area, variant, source, unit)| Series {
                 id,
@@ -230,9 +233,29 @@ async fn chart(
     w.check()?;
     Ok(uncached(summary(&store, &w).await?))
 }
+/// The same snapshot is used for authorization and subsequent observation
+/// queries. A guessed denied ID is indistinguishable from an unknown ID.
+async fn permitted_ids(
+    conn: &mut sqlx::SqliteConnection,
+    ids: &[i64],
+) -> Result<String, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (i64, String, String, String, String, String)>(
+        "SELECT id,measure,source,area_kind,area,to_area FROM series WHERE id IN (SELECT value FROM json_each(?))")
+        .bind(json!(ids).to_string()).fetch_all(conn).await?;
+    Ok(json!(
+        rows.into_iter()
+            .filter(|(_, measure, source, kind, area, to)| metadata_allowed(
+                measure, source, kind, area, to
+            ))
+            .map(|row| row.0)
+            .collect::<Vec<_>>()
+    )
+    .to_string())
+}
+
 async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
-    let ids = json!(w.ids).to_string();
     let mut tx = store.reader_pool().begin().await?;
+    let ids = permitted_ids(&mut tx, &w.ids).await?;
     let (covered, legacy_unverified, count): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
         "{READ}
     SELECT coalesce(sum(CASE WHEN grid_interval_unverified=0 THEN min(end_s,?3)-max(start_s,?2) ELSE 0 END),0),coalesce(sum(CASE WHEN grid_interval_unverified=1 THEN min(end_s,?3)-max(start_s,?2) ELSE 0 END),0),count(*) FROM stored"
@@ -463,8 +486,10 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
     ORDER BY {key} {dir} NULLS LAST,series_id,start_s LIMIT ?11");
     let w = &q.window;
     let after = q.after.as_ref();
+    let mut tx = store.reader_pool().begin().await?;
+    let ids = permitted_ids(&mut tx, &w.ids).await?;
     let query = sqlx::query(AssertSqlSafe(sql))
-        .bind(json!(w.ids).to_string())
+        .bind(ids)
         .bind(w.from)
         .bind(w.to)
         .bind(q.status.as_deref())
@@ -480,7 +505,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
     let rows = query
         .bind(after.map(|c| c.start_s))
         .bind((limit + 1) as i64)
-        .fetch_all(store.reader_pool())
+        .fetch_all(&mut *tx)
         .await?;
     let mut items = Vec::new();
     let mut legacy_rows = Vec::new();
@@ -549,12 +574,55 @@ mod tests {
     }
     async fn fixture() -> Store {
         let store = Store::in_memory().await.unwrap();
-        sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','SE3','SE4','','a','MW'),(2,'physical_flow','border','SE3','SE4','','b','MW');
+        sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','SE3','SE4','','svk','MW'),(2,'physical_flow','border','SE3','SE4','','entsoe','MW');
  WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
  INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) SELECT 1,i*60,i*60+60,CASE i WHEN 0 THEN -2.0 ELSE 0.0 END,0,123 FROM n;
  INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(2,120,180,4.0,1,124);").execute(store.reader_pool()).await.unwrap();
         store
     }
+    #[tokio::test]
+    async fn denied_and_unknown_rows_never_leak_to_guessed_ids_or_export() {
+        let store = fixture().await;
+        sqlx::raw_sql("INSERT INTO series VALUES(3,'day_ahead_price','zone','MD','','','opem','MDL/MWh'),(4,'physical_flow','border','SE3','SE4','','unknown','MW'),(5,'day_ahead_price','zone','FR','','','elprisetjustnu','EUR/MWh'),(6,'physical_flow','border','SE3','SE4','','rebase-entsoe','MW'); INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) VALUES(3,60,120,987654.0,0,123,1),(4,60,120,987655.0,0,123,0),(5,60,120,987656.0,0,123,0),(6,60,120,42.0,0,123,1);").execute(store.reader_pool()).await.unwrap();
+        let app = router(store.clone());
+        let res = app
+            .clone()
+            .oneshot(
+                Http::builder()
+                    .uri("/api/v1/live/data")
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let catalog: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(catalog.as_array().unwrap().len(), 3);
+        for export in [false, true] {
+            let req: Request = serde_json::from_value(json!({"ids":[1,3,4,5,6],"from":60,"to":120,"sort":"start","desc":false,"export":export})).unwrap();
+            let page = observations(&store, &req).await.unwrap();
+            assert_eq!(
+                page["rows"],
+                json!([[1, 60, 120, 0.0, 0, 123], [6, 60, 120, 42.0, 0, 123]])
+            );
+            assert_eq!(page["legacy_rows"], json!([{"series_id":6,"start_s":60}]));
+            let report = summary(&store, &req.window).await.unwrap();
+            assert_eq!(report["count"], 2);
+            assert_eq!(report["covered"], 60);
+            assert_eq!(report["legacy_unverified"], 60);
+            assert_eq!(report["legacy_rows"], json!([{"series_id":6,"start_s":60}]));
+        }
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM observations WHERE series_id IN (3,4,5)")
+                .fetch_one(store.reader_pool())
+                .await
+                .unwrap();
+        assert_eq!(count, 3);
+    }
+
     #[tokio::test]
     async fn fractional_cursor_round_trips_and_export_reads_one_snapshot() {
         let store = fixture().await;

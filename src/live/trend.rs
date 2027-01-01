@@ -10,7 +10,7 @@ use super::collect;
 use super::gb;
 use super::grid;
 use super::national::{self, Foreign};
-use super::net::{Fetch, Local, allowed_in, midnight, uncached};
+use super::net::{Access, Fetch, Local, allowed_in, midnight, uncached};
 use super::origins::{Origin, Read, TypeSeries, loads};
 use super::parse::whole_hours;
 use super::rates::{self, in_euro};
@@ -145,6 +145,7 @@ pub(super) struct Trend {
     /// One lock per zone, so that two requests do not read the same.
     reading: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     store: Store,
+    access: Access,
 }
 
 impl Trend {
@@ -153,6 +154,7 @@ impl Trend {
             fetch,
             reading: Mutex::default(),
             store,
+            access: Access::default(),
         }
     }
 
@@ -160,6 +162,7 @@ impl Trend {
     async fn read(
         &self,
         wanted: Wanted<'_>,
+        key: &Key,
         first: NaiveDate,
         last: NaiveDate,
     ) -> Option<Vec<Value>> {
@@ -173,6 +176,7 @@ impl Trend {
             };
             let mut found = grid::Slots::default();
             for (from, to) in spans(midnight(first), end, CHUNK_DAYS) {
+                self.access.allows(key).then_some(())?;
                 found.extend(grid::slots(&self.fetch, wanted, from, to).await?)?;
             }
             found.values()
@@ -182,6 +186,7 @@ impl Trend {
             Wanted::Load(origin, _) if origin.provider == "elexon" => {
                 let mut found = BTreeMap::new();
                 for (from, to) in spans(midnight(first), end, BRITISH_DAYS) {
+                    self.access.allows(key).then_some(())?;
                     let values =
                         gb::demand(&self.fetch, from, to.min(Utc::now()).max(from)).await?;
                     found.extend(values.into_iter().map(|v| (v.0, v)));
@@ -217,6 +222,9 @@ impl Trend {
         let now = Utc::now();
         let today = local_date(now);
         let read = self.store.fetched(job).await?;
+        if !self.access.allows(&key) {
+            return Ok(None);
+        }
         // A new day has values of its own, however fresh the last read.
         let new_day = read.is_some_and(|r| !r.failed && local_date(r.attempted) != today);
         if !new_day && !Fetched::due(read, now, TTL, RETRY) {
@@ -228,9 +236,12 @@ impl Trend {
             _ => SHOWN_DAYS,
         };
         let first = today - Duration::days(back);
-        let result = self.read(wanted, first, today).await;
+        let result = self.read(wanted, &key, first, today).await;
         // Waiting for the source can take longer than the retry spacing.
         let read_at = Utc::now();
+        if !self.access.allows(&key) {
+            return Ok(None);
+        }
         match result {
             Some(values) => {
                 let answer = Answer {
@@ -247,28 +258,33 @@ impl Trend {
     /// Prices in euro, read again first if they are due.
     async fn euro(&self, zone: &CatalogZone) -> Result<SeriesView, sqlx::Error> {
         let mut view = SeriesView::empty();
-        // After the review period earlier values are not shown either.
         let allowed = |(provider, rights)| collect::allowed(provider, rights);
-        if allowed(("rebase-entsoe", "day-ahead-price")).is_none() {
-            return Ok(view);
-        }
         let area = Area::Zone(zone.id.clone());
-        let read = if zone.entsoe_only {
-            // Only the collection can read them.
+        let key = Key {
+            measure: Measure::DayAheadPrice,
+            area: area.clone(),
+            variant: String::new(),
+            source: "rebase-entsoe",
+            unit: PRICE_UNIT,
+        };
+        let permitted = |source| {
+            self.access.allows(&Key {
+                source,
+                ..key.clone()
+            })
+        };
+        let read = if zone.entsoe_only && permitted("entsoe") {
+            // Only the collection can read direct-only zones.
             let job = series::job(&zone.entity, PRICE);
             self.store.fetched(&job).await?
-        } else {
-            let key = Key {
-                measure: Measure::DayAheadPrice,
-                area: area.clone(),
-                variant: String::new(),
-                source: "rebase-entsoe",
-                unit: PRICE_UNIT,
-            };
+        } else if !zone.entsoe_only && permitted("rebase-entsoe") {
             let job = format!("trend/day-ahead-price/{}", zone.id);
-            self.refresh(&job, Wanted::Price(&zone.entity), key).await?
+            self.refresh(&job, Wanted::Price(&zone.entity), key.clone())
+                .await?
+        } else {
+            // One provider's expiry must not hide another provider's retained data.
+            None
         };
-        view.status = Fetched::status(read);
         let (first, today, from, to) = shown();
         let mut found = self
             .store
@@ -276,8 +292,18 @@ impl Trend {
             .await?;
         found.retain(|s| {
             let known = choice::PRICES.into_iter().find(|p| *p == s.source);
-            known.is_some_and(|p| allowed((p, "day-ahead-price")).is_some())
+            known.is_some_and(|p| permitted(p) && allowed((p, "day-ahead-price")).is_some())
         });
+        let fresh_source = if zone.entsoe_only {
+            "entsoe"
+        } else {
+            "rebase-entsoe"
+        };
+        view.status = if permitted(fresh_source) {
+            Fetched::status(read)
+        } else {
+            Status::Unavailable
+        };
         let (values, used) = choice::stored_price(found);
         view.days = daily(&values, first, today);
         if !view.days.is_empty() {
@@ -587,6 +613,13 @@ mod tests {
         let points = service
             .read(
                 Wanted::Price("SE-SE3"),
+                &Key {
+                    measure: Measure::DayAheadPrice,
+                    area: Area::Zone("SE3".into()),
+                    variant: String::new(),
+                    source: "rebase-entsoe",
+                    unit: PRICE_UNIT,
+                },
                 first,
                 first + Duration::days(CHUNK_DAYS),
             )
@@ -668,13 +701,13 @@ mod tests {
         let store = Store::in_memory().await.unwrap();
         let service = Trend::new(Arc::new(|_| Box::pin(async { None })), store.clone());
         let read = async || {
-            let body = service.trend("TR".into(), "TR".into()).await;
+            let body = service.trend("IS".into(), "IS".into()).await;
             body.unwrap().price
         };
         assert_eq!(read().await.status, Status::Unavailable);
         let now = Utc::now();
         let noon = |back| midnight(local_date(now) - Duration::days(back)) + Duration::hours(12);
-        let own = national::foreign("TR").unwrap();
+        let own = national::foreign("IS").unwrap();
         let save = async |measure, area, source, unit, values: [f64; 2], hours| {
             let key = Key {
                 measure,
@@ -685,25 +718,25 @@ mod tests {
             };
             let value = |(back, v)| Value::new(noon(back), noon(back) + Duration::hours(hours), v);
             let values = [40, 2].into_iter().zip(values).map(value).collect();
-            let job = series::job("TR", own.price.0);
+            let job = series::job("IS", own.price.0);
             store
                 .save(Answer::new(&job, vec![(key, values)]), now)
                 .await;
         };
-        let (zone, currency) = (Area::Zone("TR".into()), Area::Currency("TRY".into()));
+        let (zone, currency) = (Area::Zone("IS".into()), Area::Currency("ISK".into()));
         let measure = Measure::ExchangeRate;
         save(
             Measure::DayAheadPrice,
             zone,
-            "epias",
-            "TRY/MWh",
+            "elma",
+            "ISK/MWh",
             [100.0, 100.0],
             1,
         )
         .await;
         // A price without a rate is not shown.
         assert!(read().await.days.is_empty());
-        save(measure, currency, "ecb", "EUR/TRY", [0.5, 0.25], 24).await;
+        save(measure, currency, "ecb", "EUR/ISK", [0.5, 0.25], 24).await;
         let price = read().await;
         assert_eq!(price.status, Status::Ok);
         let means: Vec<f64> = price.days.iter().map(|d| d.mean).collect();
@@ -802,6 +835,97 @@ mod tests {
         let calls = calls.lock().unwrap();
         // At most 28 days, both ends counted.
         assert!(calls.len() == 16 && calls.iter().all(|days| (0..28).contains(days)));
+    }
+
+    #[tokio::test]
+    async fn euro_trend_retains_other_sources_when_rebase_grant_expires_in_flight() {
+        use std::sync::atomic::AtomicI64;
+        let clock = Arc::new(AtomicI64::new(10));
+        let after = clock.clone();
+        let store = Store::in_memory().await.unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let original = fake(calls.clone(), Arc::new(AtomicBool::new(false)));
+        let fetch: Fetch = Arc::new(move |url| {
+            let result = original(url);
+            let after = after.clone();
+            Box::pin(async move {
+                let body = result.await;
+                after.store(20, Ordering::SeqCst);
+                body
+            })
+        });
+        let now = Utc::now();
+        let first = midnight(local_date(now) - Duration::days(3));
+        let area = Area::Zone("SE3".into());
+        for (source, value) in [
+            ("entsoe", 25.),
+            ("rebase-entsoe", 99.),
+            ("elprisetjustnu", 35.),
+        ] {
+            let key = Key {
+                measure: Measure::DayAheadPrice,
+                area: area.clone(),
+                variant: String::new(),
+                source,
+                unit: PRICE_UNIT,
+            };
+            let at = if source == "elprisetjustnu" {
+                first + Duration::days(1)
+            } else {
+                first
+            };
+            store
+                .save(
+                    Answer::new(
+                        source,
+                        vec![(key, vec![Value::new(at, at + Duration::hours(1), value)])],
+                    ),
+                    now,
+                )
+                .await;
+        }
+        let mut trend = Trend::new(fetch, store.clone());
+        trend.access = super::super::net::test_price_access(
+            &[
+                ("rebase-entsoe", 20),
+                ("entsoe", 40),
+                ("elprisetjustnu", 60),
+            ],
+            clock.clone(),
+        );
+        let zone = CATALOG.zones.iter().find(|z| z.id == "SE3").unwrap();
+        let result = trend.euro(zone).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            result.days.iter().map(|d| d.mean).collect::<Vec<_>>(),
+            [25., 35.]
+        );
+        assert_eq!(result.status, Status::Stale);
+        assert!(
+            store
+                .fetched("trend/day-ahead-price/SE3")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let rows = store
+            .read(
+                Measure::DayAheadPrice,
+                &area,
+                first,
+                now + Duration::days(1),
+            )
+            .await
+            .unwrap();
+        let old = rows.iter().find(|s| s.source == "rebase-entsoe").unwrap();
+        assert_eq!(old.values.len(), 1);
+        assert_eq!(old.values[0].value, 99.);
+        // At later source-specific expiry, no new call and only the
+        // independently authorized Swedish alternative remains.
+        clock.store(40, Ordering::SeqCst);
+        let again = trend.euro(zone).await.unwrap();
+        assert_eq!(again.days.iter().map(|d| d.mean).collect::<Vec<_>>(), [35.]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

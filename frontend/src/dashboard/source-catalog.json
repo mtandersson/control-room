@@ -6,6 +6,8 @@
       "source": "https://www.bnm.md/en/official_exchange_rates",
       "terms": "https://www.bnm.md/en/content/terms-and-conditions-use-data-and-statistics-published-website-national-bank-moldova"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "bnm",
     "scope": "private-live|europe",
     "series": "exchange-rate"
@@ -17,6 +19,8 @@
       "source": "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
       "terms": "https://www.ecb.europa.eu/services/disclaimer/html/index.en.html"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "ecb",
     "scope": "private-live|europe",
     "series": "exchange-rate"
@@ -28,6 +32,8 @@
       "source": "https://bmrs.elexon.co.uk/market-index-prices",
       "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elexon",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -39,6 +45,8 @@
       "source": "https://bmrs.elexon.co.uk/generation-by-fuel-type",
       "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elexon",
     "scope": "private-live|power",
     "series": "generation"
@@ -50,6 +58,8 @@
       "source": "https://bmrs.elexon.co.uk/interconnector-flows",
       "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elexon",
     "scope": "private-live|europe",
     "series": "physical-flow"
@@ -61,6 +71,8 @@
       "source": "https://bmrs.elexon.co.uk/demand-outturn",
       "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elexon",
     "scope": "private-live|power",
     "series": "total-load"
@@ -72,6 +84,8 @@
       "source": "https://elma.is/is/market-data/day-ahead/",
       "terms": "https://elma.is/is/terms-of-use/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elma",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -83,6 +97,8 @@
       "source": "https://www.elprisetjustnu.se/elpris-api",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "elprisetjustnu",
     "scope": "private-live|SE1-SE4",
     "series": "day-ahead-price"
@@ -94,6 +110,8 @@
       "source": "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
       "terms": "https://creativecommons.org/licenses/by/4.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "energinet",
     "scope": "private-live|SE1-SE4",
     "series": "physical-flow"
@@ -105,6 +123,8 @@
       "source": "https://transparency.entsoe.eu/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "entsoe",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -116,6 +136,8 @@
       "source": "https://transparency.entsoe.eu/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "entsoe",
     "scope": "private-live|power",
     "series": "generation"
@@ -127,6 +149,8 @@
       "source": "https://transparency.entsoe.eu/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "entsoe",
     "scope": "private-live|europe",
     "series": "physical-flow"
@@ -138,6 +162,8 @@
       "source": "https://transparency.entsoe.eu/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "entsoe",
     "scope": "private-live|europe",
     "series": "transfer-capacity"
@@ -149,6 +175,8 @@
       "source": "https://seffaflik.epias.com.tr/",
       "terms": "https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html"
     },
+    "eligibility": "pending-review",
+    "limitation": "Technical API documentation is not permission; account-specific use terms are unverified.",
     "provider": "epias",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -160,6 +188,8 @@
       "source": "https://opendata.esett.com/",
       "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "esett",
     "scope": "private-live|power",
     "series": "monthly-production"
@@ -171,6 +201,8 @@
       "source": "https://opendata.esett.com/",
       "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "esett",
     "scope": "private-live|SE1-SE4",
     "series": "settlement-consumption"
@@ -182,6 +214,8 @@
       "source": "https://ec.europa.eu/eurostat/databrowser/product/view/nrg_cb_pem",
       "terms": "https://ec.europa.eu/eurostat/web/main/help/copyright-notice"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "eurostat",
     "scope": "private-live|power",
     "series": "monthly-production"
@@ -193,6 +227,8 @@
       "source": "https://data.fingrid.fi/en/about",
       "terms": "https://creativecommons.org/licenses/by/4.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "fingrid",
     "scope": "private-live|SE1-SE4",
     "series": "physical-flow"
@@ -202,8 +238,10 @@
     "credit": {
       "attribution": "JAO Publication Tool, Nordic capacity calculation region.",
       "source": "https://publicationtool.jao.eu/nordic/",
-      "terms": "https://nordic-rcc.net/flow-based/qa-post-go-live/"
+      "terms": "https://www.jao.eu/terms-conditions"
     },
+    "eligibility": "pending-review",
+    "limitation": "JAO terms prohibit automated access; research API guidance does not establish an exception.",
     "provider": "jao",
     "scope": "private-live|SE1-SE4",
     "series": "nordic-max-exchange"
@@ -215,6 +253,8 @@
       "source": "https://bank.gov.ua/en/markets/exchangerates",
       "terms": "https://bank.gov.ua/en/useterms"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "nbu",
     "scope": "private-live|europe",
     "series": "exchange-rate"
@@ -226,6 +266,8 @@
       "source": "https://www.neso.energy/data-portal/day-ahead-power-exchange-prices-nordpool",
       "terms": "https://www.neso.energy/data-portal/ngeso-open-licence"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "neso",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -237,6 +279,8 @@
       "source": "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
       "terms": "https://opem.md/tranzactionare-produse/6"
     },
+    "eligibility": "pending-review",
+    "limitation": "Currency conversion and derivative use are not cleared by the terms.",
     "provider": "opem",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -248,6 +292,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://www.elexon.co.uk/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-bmrs",
     "scope": "private-live|power",
     "series": "frequency"
@@ -259,6 +305,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://www.smartgriddashboard.com/all/open-data-license/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-eirgrid",
     "scope": "private-live|power",
     "series": "frequency"
@@ -270,6 +318,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://www.smartgriddashboard.com/all/open-data-license/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-eirgrid",
     "scope": "private-live|power",
     "series": "total-load"
@@ -281,6 +331,8 @@
       "source": "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
       "terms": "https://creativecommons.org/licenses/by/4.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-energinet",
     "scope": "private-live|power",
     "series": "generation"
@@ -292,6 +344,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|SE1-SE4",
     "series": "day-ahead-price"
@@ -303,6 +357,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|europe",
     "series": "day-ahead-price"
@@ -314,6 +370,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|power",
     "series": "generation"
@@ -325,6 +383,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|europe",
     "series": "physical-flow"
@@ -336,6 +396,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|SE1-SE4",
     "series": "total-load"
@@ -347,6 +409,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|power",
     "series": "total-load"
@@ -358,6 +422,8 @@
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
       "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-entsoe",
     "scope": "private-live|europe",
     "series": "transfer-capacity"
@@ -365,10 +431,12 @@
   {
     "audience": "owner-only",
     "credit": {
-      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
-      "terms": "https://seffaflik.epias.com.tr/"
+      "terms": "https://www.rebase.energy/terms-of-service"
     },
+    "eligibility": "conditional-private",
+    "limitation": "Existing private API use only; confirm applicable account, upstream rights and continued retention terms before release. No external redistribution.",
     "provider": "rebase-epias",
     "scope": "private-live|power",
     "series": "generation"
@@ -376,10 +444,12 @@
   {
     "audience": "owner-only",
     "credit": {
-      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
-      "terms": "https://seffaflik.epias.com.tr/"
+      "terms": "https://www.rebase.energy/terms-of-service"
     },
+    "eligibility": "conditional-private",
+    "limitation": "Existing private API use only; confirm applicable account, upstream rights and continued retention terms before release. No external redistribution.",
     "provider": "rebase-epias",
     "scope": "private-live|power",
     "series": "total-load"
@@ -391,6 +461,8 @@
       "source": "https://opendata.esett.com/",
       "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-esett",
     "scope": "private-live|power",
     "series": "settled-production"
@@ -400,8 +472,10 @@
     "credit": {
       "attribution": "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
-      "terms": "https://www.jao.eu/terms-conditions"
+      "terms": "https://www.rebase.energy/terms-of-service"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-jao",
     "scope": "private-live|europe",
     "series": "transfer-capacity"
@@ -413,6 +487,8 @@
       "source": "https://www.litgrid.eu/atviri-duomenys",
       "terms": "https://creativecommons.org/licenses/by/4.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-litgrid",
     "scope": "private-live|europe",
     "series": "transfer-capacity"
@@ -420,10 +496,12 @@
   {
     "audience": "owner-only",
     "credit": {
-      "attribution": "Source: MAVIR, via Rebase Grid API. Private use.",
+      "attribution": "Source: MAVIR, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
       "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
-      "terms": "https://www.mavir.hu/web/mavir/impresszum"
+      "terms": "https://www.rebase.energy/terms-of-service"
     },
+    "eligibility": "conditional-private",
+    "limitation": "Existing private API use only; confirm applicable account, upstream rights and continued retention terms before release. No external redistribution.",
     "provider": "rebase-mavir",
     "scope": "private-live|power",
     "series": "frequency"
@@ -435,6 +513,8 @@
       "source": "https://ned.nl/",
       "terms": "https://ned.nl/nl/algemene-voorwaarden"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-ned",
     "scope": "private-live|power",
     "series": "generation"
@@ -446,6 +526,8 @@
       "source": "https://ned.nl/",
       "terms": "https://ned.nl/nl/algemene-voorwaarden"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-ned",
     "scope": "private-live|power",
     "series": "total-load"
@@ -457,6 +539,8 @@
       "source": "https://data.svk.se/about",
       "terms": "https://grid.rebase.energy/docs/v1/guides/sources/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "rebase-svk",
     "scope": "private-live|power",
     "series": "frequency"
@@ -468,6 +552,8 @@
       "source": "https://www.scb.se/en/services/open-data-api/",
       "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "scb",
     "scope": "private-live|SE1-SE4",
     "series": "monthly-use"
@@ -479,6 +565,8 @@
       "source": "https://data.svk.se/about",
       "terms": "https://creativecommons.org/licenses/by/4.0/"
     },
+    "eligibility": "reviewed",
+    "limitation": null,
     "provider": "svk",
     "scope": "private-live|SE1-SE4",
     "series": "physical-flow"

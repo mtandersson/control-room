@@ -61,6 +61,49 @@ const fn scoped(
     }
 }
 
+/// A source may be documented without giving it any operational permission.
+/// These exact route/series combinations remain pending review; do not infer
+/// a grant from account credentials, an API response, or related publishers.
+#[cfg(test)]
+pub(crate) fn pending_reason(provider: &str, series: &str) -> Option<&'static str> {
+    match (provider, series) {
+        ("opem", "day-ahead-price") => {
+            Some("Currency conversion and derivative use are not cleared by the terms.")
+        }
+        ("epias", "day-ahead-price") => Some(
+            "Technical API documentation is not permission; account-specific use terms are unverified.",
+        ),
+        ("jao", "nordic-max-exchange") => Some(
+            "JAO terms prohibit automated access; research API guidance does not establish an exception.",
+        ),
+        _ => None,
+    }
+}
+
+/// Existing mediated private-use access is supported by Rebase's offered API
+/// and internal-use terms. Operator/account-specific terms and continued
+/// retention still require verification; it is not public-broadcast consent.
+#[cfg(test)]
+fn conditional_reason(provider: &str, series: &str) -> Option<&'static str> {
+    match (provider, series) {
+        ("rebase-epias", "generation" | "total-load") | ("rebase-mavir", "frequency") => Some(
+            "Existing private API use only; confirm applicable account, upstream rights and continued retention terms before release. No external redistribution.",
+        ),
+        _ => None,
+    }
+}
+
+const fn pending(mut row: ReviewedGrant) -> ReviewedGrant {
+    row.permissions = Permissions {
+        ingest: false,
+        retain: false,
+        display: false,
+        export: false,
+        derive: false,
+    };
+    row
+}
+
 const ENTSOE_TERMS: &str = "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions";
 
 /// Production per type, now and per month, and grid frequency.
@@ -95,14 +138,14 @@ static GRANTS: [ReviewedGrant; 44] = [
         "https://creativecommons.org/licenses/by/4.0/",
         "https://www.litgrid.eu/atviri-duomenys",
     ),
-    scoped(
+    pending(scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "opem",
         "day-ahead-price",
         "Source: OPEM, day-ahead market results (Moldova). Non-commercial, internal use only; not for republication.",
         "https://opem.md/tranzactionare-produse/6",
         "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
-    ),
+    )),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "elma",
@@ -111,14 +154,14 @@ static GRANTS: [ReviewedGrant; 44] = [
         "https://elma.is/is/terms-of-use/",
         "https://elma.is/is/market-data/day-ahead/",
     ),
-    scoped(
+    pending(scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "epias",
         "day-ahead-price",
         "Source: EPİAŞ Transparency Platform, day-ahead market clearing price (Türkiye). Private use; not for republication.",
         "https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html",
         "https://seffaflik.epias.com.tr/",
-    ),
+    )),
     scoped(
         PRIVATE_LIVE_EUROPE_SCOPE,
         "nbu",
@@ -203,16 +246,16 @@ static GRANTS: [ReviewedGrant; 44] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-epias",
         "generation",
-        "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
-        "https://seffaflik.epias.com.tr/",
+        "EPİAŞ transparency platform, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
+        "https://www.rebase.energy/terms-of-service",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-epias",
         "total-load",
-        "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
-        "https://seffaflik.epias.com.tr/",
+        "EPİAŞ transparency platform, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
+        "https://www.rebase.energy/terms-of-service",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(
@@ -272,13 +315,13 @@ static GRANTS: [ReviewedGrant; 44] = [
         "https://creativecommons.org/publicdomain/zero/1.0/",
         "https://opendata.esett.com/",
     ),
-    grant(
+    pending(grant(
         "jao",
         "nordic-max-exchange",
         "JAO Publication Tool, Nordic capacity calculation region.",
-        "https://nordic-rcc.net/flow-based/qa-post-go-live/",
+        "https://www.jao.eu/terms-conditions",
         "https://publicationtool.jao.eu/nordic/",
-    ),
+    )),
     grant(
         "scb",
         "monthly-use",
@@ -315,7 +358,7 @@ static GRANTS: [ReviewedGrant; 44] = [
         "rebase-jao",
         "transfer-capacity",
         "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
-        "https://www.jao.eu/terms-conditions",
+        "https://www.rebase.energy/terms-of-service",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(
@@ -370,8 +413,8 @@ static GRANTS: [ReviewedGrant; 44] = [
         PRIVATE_LIVE_POWER_SCOPE,
         "rebase-mavir",
         "frequency",
-        "Source: MAVIR, via Rebase Grid API. Private use.",
-        "https://www.mavir.hu/web/mavir/impresszum",
+        "Source: MAVIR, via Rebase Grid API. Existing private API use only; upstream retention terms need confirmation.",
+        "https://www.rebase.energy/terms-of-service",
         "https://grid.rebase.energy/docs/v1/guides/sources/",
     ),
     scoped(
@@ -418,7 +461,7 @@ static GRANTS: [ReviewedGrant; 44] = [
 
 pub(crate) fn can_cache_live() -> bool {
     let registry = private_live_registry();
-    GRANTS.iter().all(|grant| {
+    GRANTS.iter().any(|grant| {
         [super::Operation::Retain, super::Operation::ReadApi]
             .into_iter()
             .all(|op| {
@@ -466,6 +509,8 @@ mod tests {
                         AudiencePolicy::Restricted(_) => "owner-only",
                     },
                     "credit": grant.credit,
+                    "eligibility": if pending_reason(grant.key.provider, grant.key.series).is_some() { "pending-review" } else if conditional_reason(grant.key.provider, grant.key.series).is_some() { "conditional-private" } else { "reviewed" },
+                    "limitation": pending_reason(grant.key.provider, grant.key.series).or_else(|| conditional_reason(grant.key.provider, grant.key.series)),
                 })
             })
             .collect();
@@ -513,6 +558,7 @@ mod tests {
                             |_| ()
                         )
                         .is_ok()
+                        == pending_reason(entry.key.provider, entry.key.series).is_none()
                 );
             }
             assert!(
