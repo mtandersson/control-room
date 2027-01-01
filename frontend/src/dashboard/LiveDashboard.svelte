@@ -48,7 +48,7 @@
   let width = $state(1440);
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
-  const data = new LiveData(() => view === 'map', () => panel || view === 'area');
+  const data = new LiveData(() => view === 'map' || view === 'area', () => panel || view === 'area', () => view === 'area');
   // The audit is a separate stored-only view. It must not start or keep
   // the normal map/frequency/SSE readers running while it is open.
   const liveReads = $derived(view !== 'coverage');
@@ -84,6 +84,7 @@
   }
   function show(next: View) {
     closeMenu();
+    if (next !== 'area') data.areaFuture = null;
     address(next, false); view = next; panel = false; clearLink(next !== 'coverage'); window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
@@ -149,7 +150,7 @@
     const restore = () => {
       closeMenu(!!navElement?.contains(document.activeElement));
       const before = data.seriesZone;
-      view = viewFrom(); clearLink(false);
+      view = viewFrom(); if (view !== 'area') data.areaFuture = null; clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) data.zone = asked;
       if (view !== 'coverage' && (before !== data.seriesZone || asked)) data.readEurope();
@@ -215,9 +216,9 @@
         {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
       {/if}
     </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
-  {#if view !== 'coverage' && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if view !== 'coverage' && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>
