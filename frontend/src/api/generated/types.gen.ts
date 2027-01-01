@@ -677,7 +677,7 @@ export type HistoricalUsual = {
 };
 
 /**
- * Counts for one prior-year season.
+ * Counts for one comparison season.
  */
 export type HistoricalUsualSeason = {
     /**
@@ -686,7 +686,7 @@ export type HistoricalUsualSeason = {
      */
     comparable_days: number;
     /**
-     * Unambiguous local day-hours available to compare, at most 31.
+     * Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).
      */
     eligible_days: number;
     /**
@@ -709,7 +709,7 @@ export type HistoricalUsualType = {
     days: number;
     range: UsualRange | null;
     /**
-     * Coverage of each of the three prior-year seasons, including unused ones.
+     * Coverage of the three prior seasons and the selected season, including unused ones.
      */
     seasons: Array<HistoricalUsualSeason>;
     source: Credit | null;
@@ -1665,7 +1665,7 @@ export type Usual = {
 
 /**
  * What is usual for one hour: average power in MW, from the same hour in the
- * weeks around the same date in up to three earlier years, at least two. Nine
+ * selected season (excluding the target day) and up to three prior seasons. Nine
  * days in ten were between `low` and `high`.
  */
 export type UsualHour = UsualRange & {
