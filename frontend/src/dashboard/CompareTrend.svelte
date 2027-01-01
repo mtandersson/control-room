@@ -9,7 +9,8 @@
   import { compareHistory, type CompareRange } from './compare-history';
   import ComparisonChart from './ComparisonChart.svelte';
   import NedCredit from './NedCredit.svelte';
-  import SourceCredit from './SourceCredit.svelte';
+  import SourceSummary from './SourceSummary.svelte';
+  import { groupSourceContexts } from './source-display';
   import ValuesDisclosure from './ValuesDisclosure.svelte';
   import { fromNed } from './live-power';
   let { zone, anchors, theme }: {zone:string;anchors:ZoneAnchor[];theme:Theme} = $props();
@@ -29,6 +30,10 @@
     const series=entries[id]?.data?.[measure]; return series && (series.status==='ok'||series.status==='stale') ? series.days : [];
   }),today,range));
   let hasValues = $derived(rows.some(row=>row.values.some(value=>value!==null)));
+  let credits = $derived(groupSourceContexts(zones.flatMap((id,i)=>{
+    const series=entries[id]?.data?.[measure];
+    return series ? [...series.sources,...(series.rate_source?[series.rate_source]:[])].map(credit=>({credit,context:names[i]})) : [];
+  })));
 
   $effect(()=>{if(chosen.includes(zone)) chosen=chosen.filter(id=>id!==zone);});
   // Only explicit comparison selection starts extra requests. Two at a time,
@@ -78,7 +83,7 @@
       <label>Range <select aria-label="Comparison range" bind:value={range}><option value={30}>30 days</option><option value={90}>90 days</option><option value="months">13 months</option></select></label>
       <button type="button" onclick={refresh}>Refresh comparison</button>
     </div>
-    <ul class="compare-legend" aria-label="Compared zones and sources">
+    <ul class="compare-legend" aria-label="Compared zones">
       {#each zones as id,i (id)}
         {const series=$derived(entries[id]?.data?.[measure])}
         <li><span class="swatch" style:--swatch={colours[i]} data-pattern={i} aria-hidden="true"></span><strong>{names[i]}</strong>
@@ -87,9 +92,6 @@
           {:else if series.status==='unavailable'}<span>Unavailable</span>
           {:else if series.status==='stale'}<span>Last refresh failed; retained complete periods shown.</span>{/if}
           {#if series?.note}<span>{series.note}</span>{/if}
-          {#if series}{#each [...series.sources,...(series.rate_source?[series.rate_source]:[])] as credit}
-            <span class="compare-credit"><SourceCredit {credit}/></span>
-          {/each}{#if fromNed(series.sources)}<NedCredit/>{/if}{/if}
         </li>
       {/each}
     </ul>
@@ -101,6 +103,10 @@
         <thead><tr><th scope="col">Period</th>{#each names as name}<th scope="col">{name} · {unit}</th>{/each}</tr></thead>
         <tbody>{#each [...rows].reverse() as row (row.id)}<tr><th scope="row">{row.id}</th>{#each row.values as value}<td>{value===null?'Unavailable':formatValue(Math.round(value*100)/100)}</td>{/each}</tr>{/each}</tbody>
       </table></ValuesDisclosure>
+    {#if credits.length}<div class="source-footer" aria-label="Compared zone sources">
+      <SourceSummary label="Compared zone sources" entries={credits} grouped/>
+      {#if fromNed(credits.map(entry=>entry.credit))}<NedCredit/>{/if}
+    </div>{/if}
   {/if}
 </section>
 <style>
@@ -110,7 +116,7 @@
   .compare-controls button { min-height:32px; }
   .compare-legend { padding:0; margin:10px 0; list-style:none; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:8px; }
   .compare-legend li { display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-size:12px; min-width:0; }
-  .compare-credit { display:block; width:100%; overflow-wrap:anywhere; color:var(--muted); font-size:11px; }
+  .source-footer { border-top:1px solid var(--line); margin-top:10px; padding-top:6px; }
   .swatch { width:22px; border-top:3px solid var(--swatch); }
   .swatch[data-pattern='1'] { border-top-style:dashed; }
   .swatch[data-pattern='2'] { border-top-style:dotted; }

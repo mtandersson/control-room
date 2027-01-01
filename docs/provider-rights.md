@@ -11,6 +11,14 @@ before it is fetched, stored or served.
 - After the review date the values are no longer read or shown, including stored
   ones, until the terms have been read again and the date is moved.
 
+The dashboard's Sources view is a static catalogue of the reviewed source
+names, series, scopes, attribution and terms, generated from the registry.
+It contains no account configuration, observations or active-reader state.
+After editing the grants, run `just sources` (with the frontend already built)
+and commit the generated catalogue; the Rust tests verify it matches exactly.
+Compact contextual credits retain required visible attribution and full terms;
+the catalogue is not a new rights decision.
+
 What the sources would allow in public is in the
 [public release review](public-release-review.md), and the research behind it in
 [data sources](data-sources.md) and [price sources](price-source-decision.md).

@@ -5,7 +5,7 @@
   import NedCredit from './NedCredit.svelte';
   import type { MixRow } from './live-power';
   import { historicalMix } from './history-model';
-  let { production, usual, error, historical = null }: { production: Production|null; usual: Usual|null; error: string; historical?:{at:number;frame:ZoneHistory|null;message:string}|null } = $props();
+  let { production, usual, error, historical = null, deferNed = false }: { production: Production|null; usual: Usual|null; error: string; deferNed?:boolean; historical?:{at:number;frame:ZoneHistory|null;message:string}|null } = $props();
   let pastMix = $derived(historical?.frame ? historicalMix(historical.frame) : null);
   let mix = $derived(historical ? pastMix : production ? latestMix(production, usual) : null);
   // More than the usual delay of an hour or two.
@@ -47,7 +47,7 @@
   {#if behind}<p class="behind">The source is late: most values are from {formatInstant(mix.at!)}.</p>{/if}
   <p>{production?.generation_name}{mix.at && !behind ? `, from ${formatInstant(mix.at)}` : ''}{production?.generation_status === 'stale' ? '. Last refresh failed; showing earlier values.' : production?.generation_status === 'pending' ? '. Awaiting a reading.' : ''}</p>
   {#if production?.generation_note}<p>{production.generation_note}</p>{/if}
-  {#if production && fromNed(production.sources)}<NedCredit/>{/if}
+  {#if !deferNed && production && fromNed(production.sources)}<NedCredit/>{/if}
   {/if}
 {:else}
   {#if historical}<p>{historical.message || 'No stored production values for this completed hour.'}</p>

@@ -75,8 +75,8 @@ async function open(path='/'){
     await until(`[...document.querySelectorAll('.zone-marker span')].some(e=>/[0-9]/.test(e.textContent)) && document.querySelector('.maplibregl-ctrl-zoom-in')!==null`);
   }
 }
-const names=['Map','Areas','Links','History','Data','Coverage'];
-const ids=[null,'area','links','history','data','coverage'];
+const names=['Map','Areas','Links','History','Data','Coverage','Sources'];
+const ids=[null,'area','links','history','data','coverage','sources'];
 const nav='nav[aria-label="Views"]', toggle='.nav-toggle', options='#view-options';
 const shown=selector=>evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`);
 const query=()=>evaluate(`new URLSearchParams(location.search).get('view')`);
@@ -96,8 +96,8 @@ function menuLayout(m,name){
   assert.ok(m.menu&&m.menu.x>=0&&m.menu.right<=m.width&&m.menu.y>=0&&m.menu.bottom<m.nav.y,'menu opens fully above the bar');
   assert.deepEqual(m.buttons.map(b=>b.label),names,'all original views appear');
   for(const b of m.buttons){assert.ok(b.box&&b.box.w>=44&&b.box.h>=44&&b.box.hit,`touchable ${b.label} at ${m.width}px`);}
-  assert.equal(m.buttons.filter(b=>b.current==='page').length,name==='Sources'?0:1);
-  assert.equal(m.buttons.find(b=>b.current==='page')?.label,name==='Sources'?undefined:name);
+  assert.equal(m.buttons.filter(b=>b.current==='page').length,1);
+  assert.equal(m.buttons.find(b=>b.current==='page')?.label,name);
 }
 async function openMenu(){await tap(toggle);await until(`document.querySelector('.nav-toggle').getAttribute('aria-expanded')==='true' && !document.querySelector('#view-options').hidden`);}
 async function closeByToggle(){await tap(toggle);await until(`document.querySelector('.nav-toggle').getAttribute('aria-expanded')==='false' && document.querySelector('#view-options').hidden`);}
@@ -155,17 +155,16 @@ try{
     if(w===390){
       // All original destinations use the actual menu, retaining route and back/forward.
       for(const name of names.slice(2))await choose(name);
-      assert.ok(await shown('.coverage-view'));
-      await openMenu();await evaluate('history.back()');await until(`document.querySelector('.nav-toggle strong')?.textContent==='Data'`);
-      assert.equal(await expanded(),false);assert.equal(await query(),'data');
-      await evaluate('history.forward()');await until(`document.querySelector('.nav-toggle strong')?.textContent==='Coverage'`);
-      assert.equal(await query(),'coverage');
+      assert.ok(await shown('.sources-view'));
+      await openMenu();await evaluate('history.back()');await until(`document.querySelector('.nav-toggle strong')?.textContent==='Coverage'`);
+      assert.equal(await expanded(),false);assert.equal(await query(),'coverage');assert.ok(await shown('.coverage-view'));
+      await evaluate('history.forward()');await until(`document.querySelector('.nav-toggle strong')?.textContent==='Sources'`);
+      assert.equal(await query(),'sources');
     }
     await choose('Map');assert.equal(await evaluate('location.search'),'');await until(`document.querySelector('.map-stage')!==null`);
     compact(await capture(`${w}x${h}-return`),'Map');
   }
-  // Sources is reached via the map's legend (not an original tab) and must
-  // still be named visibly when the menu button is collapsed.
+  // Sources is a direct address and a top-level navigation destination.
   await screen(390,844,true);await open('/?view=sources');await until(`document.querySelector('.nav-toggle strong')?.textContent==='Sources'`);
   await openMenu();menuLayout(await capture('sources-open'),'Sources');await choose('Map');
   // Crossing the breakpoint with a focused option hands focus to the actual
@@ -177,7 +176,14 @@ try{
   await screen(390,844,true);await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
   await until(`document.activeElement===document.querySelector('.nav-toggle')`);assert.equal(await active(),'Areas');
   await call('Emulation.setTouchEmulationEnabled',{enabled:false});await screen(812,375,false);
-  await until(`document.querySelector('.nav-toggle')===null`);assert.equal(await evaluate(`document.querySelectorAll('nav > button').length`),6,'short mouse desktop retains tabs');
+  await until(`document.querySelector('.nav-toggle')===null`);assert.equal(await evaluate(`document.querySelectorAll('nav > button').length`),7,'short mouse desktop retains tabs');
+  await chooseDesktopSources();
+  async function chooseDesktopSources(){
+    await evaluate(`Array.from(document.querySelectorAll('nav > button')).find(e=>e.textContent==='Sources').click()`);
+    await until(`document.querySelector('.sources-view')!==null`);
+    const narrow=await metrics();assert.equal(narrow.scroll,narrow.client,'Sources does not overflow a narrow desktop');
+    assert.equal(narrow.buttons.find(b=>b.current==='page').label,'Sources');
+  }
   assert.deepEqual(foreign,[]);assert.deepEqual(exceptions,[]);
   console.log('NOTE Mobile Views disclosure: 320/375/390/430 portrait, 568/812 landscape, all routes, touch/outside, keyboard/Escape/focus/back/forward, no extra footer height, desktop tabs and compact timeline preserved.');
 }finally{ws.close();}

@@ -517,7 +517,7 @@ try {
   const loadedCompare=comparisonRequests().length;
   await selectCompare('Comparison measure','load');
   await until("document.querySelector('.comparison h3').textContent.includes('MW')");
-  assert.ok(await evaluate("Array.from(document.querySelectorAll('.comparison .compare-legend li')).some(li=>li.textContent.includes('Netherlands')&&li.querySelector('a[href=\"https://ned.nl\"] img[alt=\"Nationaal Energie Dashboard\"]'))"));
+  assert.ok(await evaluate(`(()=>{const card=document.querySelector('.comparison'),foot=card.querySelector('.source-footer');return card.lastElementChild===foot && foot.textContent.includes('Netherlands') && foot.querySelector('a[href="https://ned.nl"] img[alt="Nationaal Energie Dashboard"]')!==null && !card.querySelector('.compare-legend img')})()`));
   assert.match(await text('.comparison'),/trend API provides up to 400 preceding days/);
   await selectCompare('Comparison range','30');
   await until("document.querySelectorAll('.comparison tbody tr').length===30");
@@ -566,12 +566,33 @@ try {
     await evaluate(`(()=>{const s=document.querySelector('section[aria-labelledby=trend-title] select');s.value='${id}';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await until(`document.querySelector('#mix-title')?.textContent.includes('${name}')`);
   }
-  await open('/?view=sources');
-  await until(`/Invented grid operator/.test(document.body.textContent) && /Invented exchange/.test(document.body.textContent)`);
-
-  assert.equal(await evaluate(`document.body.textContent.split('Invented exchange').length`), 2, 'a source is named once');
+  // Static catalogue: internal navigation retains already loaded exchange rates
+  // but does not refresh them; a fresh direct visit needs no data requests.
+  const sourceCatalog=JSON.parse(await readFile(new URL('../src/dashboard/source-catalog.json',import.meta.url),'utf8'));
+  const providerIds=[...new Set(sourceCatalog.map(row=>row.provider))].sort();
+  await click('nav button','Sources');
+  await until(`document.querySelector('.sources-view')!==null`);
+  assert.equal(await query('view'),'sources');
+  assert.match(await evaluate(`document.querySelector('[aria-labelledby=sources-heading]').textContent`), /All current live grants restrict display to the local owner/);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.provider-card')].map(e=>e.dataset.provider).sort()`),providerIds);
+  assert.match(await text('[data-provider="elexon"]'),/Market index price \(not day-ahead auction\)/);
+  assert.doesNotMatch(await text('[data-provider="elexon"]'),/Day-ahead price/);
+  assert.match(await text('[data-provider="entsoe"]'),/Private use; not licensed for republication/);
+  assert.match(await text('[data-provider="rebase-svk"]'),/not confirmed at source/);
+  assert.ok(await evaluate(`[...document.querySelectorAll('.provider-card a')].every(a=>a.href.startsWith('https://') && a.target==='_blank' && a.rel==='noreferrer')`));
+  assert.ok(await evaluate(`document.querySelector('[data-provider="rebase-ned"] img[alt="Nationaal Energie Dashboard"]')!==null`));
   assert.match(await evaluate(`document.querySelector('[aria-labelledby=rates-title]').textContent`), /GBP\s*0\.8\s*2026-01-14\s*Invented bank/);
   assert.ok(await evaluate(`(()=>{const links=[...document.querySelectorAll('[aria-labelledby=rates-title] a')];return links.length===2 && links[0].textContent==='Invented bank' && links[1].href==='https://example.invalid/terms' && links.every(a=>a.target==='_blank'&&a.rel==='noreferrer');})()`));
+  await evaluate(`(()=>{const e=document.querySelector('.catalogue-search input');e.value='litgrid';e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await until(`document.querySelectorAll('.provider-card').length===1 && document.querySelector('.provider-card').dataset.provider==='rebase-litgrid'`);
+  await screen(320,800,true);await until(`document.documentElement.scrollWidth===document.documentElement.clientWidth`);
+  await open('/?view=sources');
+  await until(`document.querySelectorAll('.provider-card').length===${providerIds.length}`);
+  await new Promise(resolve=>setTimeout(resolve,250));
+  assert.deepEqual(requests,[],'direct Sources visit makes no live data requests');
+  assert.equal(await evaluate(`document.querySelector('[aria-labelledby=rates-title]')`),null);
+  assert.ok(await evaluate(`document.documentElement.scrollWidth<=document.documentElement.clientWidth`));
+  await screen(1440,900);
   // The same legend and utilization components preserve the wall's single
   // bar and scale (no map-only "no price" item) rather than a diverging bar.
   // Capacity can arrive before the zone catalogue that supplies the prices
@@ -687,7 +708,8 @@ try {
   let firstHistoryAt, firstFrequencyAt, releaseHistory, holdNextHistory=null, historyActive=0, maxHistoryActive=0;
   const heldHistory = new Promise(resolve=>releaseHistory=resolve);
   const storedReading = (type,mw,missing=[],estimated=false)=>({type,mw,missing,estimated,source:mw===null?null:storedCredit});
-  const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:storedCredit,estimated:false});
+  const storedEntsoe=sourceCatalog.find(row=>row.provider==='entsoe' && row.series==='physical-flow').credit;
+  const storedFlow = (a,b,mw)=>({a,b,mw,source:mw===null?null:a==='FI'?storedEntsoe:storedCredit,estimated:false});
   const storedFrame = (zone,at,off) => ({
     mode:'private-live-zone-history',zone,at,
     usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15 13:00 +01:00',unavailable:null,
@@ -776,8 +798,13 @@ try {
   assert.equal(await evaluate("document.querySelector('.power-slot .production-bars .track b')===null"),true);
   assert.match(await text(powerSlot+' .production-bars li'),/Source: Invented stored source/);
   assert.match(await text(powerSlot),/Normal uses the latest stored readings/);
-  const storedSources=powerSlot+' [aria-label="Stored balance, production and normal sources"]';
+  const storedSources='.zone-panel .source-footer [aria-label="Stored balance, production and normal sources"]';
+  assert.ok(await evaluate("document.querySelector('.zone-panel').lastElementChild.classList.contains('source-footer') && !document.querySelector('.power-slot .historical-credits')"));
   assert.match(await text(storedSources),/Invented stored source.*Invented earlier NED contribution/s);
+  assert.match(await evaluate(`document.querySelector(${JSON.stringify(storedSources)}).innerText`), /ENTSO-E Transparency Platform/);
+  assert.doesNotMatch(await evaluate(`document.querySelector(${JSON.stringify(storedSources)}).innerText`), /Private use; not licensed for republication/);
+  assert.match(await text(storedSources+' details'),/Private use; not licensed for republication/);
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(storedSources+' details')}).open`),false);
   assert.equal(await evaluate(`document.querySelectorAll(${JSON.stringify(storedSources)}).length`),1);
   assert.ok(await evaluate(`(()=>{const root=document.querySelector(${JSON.stringify(storedSources)});const logo=root.querySelector('img[alt="Nationaal Energie Dashboard"]');return !!logo && logo.complete && logo.naturalWidth>0 && root.querySelector('a[href="https://ned.nl/terms"]')!==null})()`));
   await captureHistory('historical');
@@ -1211,16 +1238,16 @@ try {
     [i,z,o]=[...e.querySelectorAll('.capacity-legend span')].map(s=>s.getBoundingClientRect());
     return e.scrollWidth<=e.clientWidth+1 && i.right<=z.left && z.right<=o.left && Math.abs((z.left+z.right)/2-(t.left+t.right)/2)<1;})()`), 'narrow panel has no horizontal overflow and a legible aligned zero');
 
-  const ref = (mw, source = 'entsoe') => mw == null ? null : ({ mw, source: credit(source, 'Invented observed peak ' + source), at: iso(quarter-HOUR), corroborated_at: iso(quarter-2*HOUR) });
+  const ref = (mw, source = 'entsoe') => mw == null ? null : ({ mw, source: sourceCatalog.find(row=>row.provider===source && row.series==='physical-flow')?.credit ?? credit(source, 'Invented observed peak ' + source), at: iso(quarter-HOUR), corroborated_at: iso(quarter-2*HOUR) });
   // A France-like example: some links have comparable ratings, others have
   // trading limits or no capacity. All six MUST be visible in MW mode.
   answers = { ...normal, '/api/v1/live/europe': query => {
     const data = europe(query.get('zone'));
     return { body: { ...data, borders: [
-      {...flow('GB','FR',-4100,4200), observed_peak:{a_to_b:ref(2333),b_to_a:ref(4000, 'svk')}},
+      {...flow('GB','FR',-4100,4200), observed_peak:{a_to_b:ref(2333),b_to_a:ref(4000, 'rebase-entsoe')}},
       {...flow('ES','FR',3500,0), observed_peak:{a_to_b:ref(4500),b_to_a:ref(600, 'svk')}},
       {...flow('CH','FR',-3200,0), observed_peak:{a_to_b:ref(800),b_to_a:ref(null, 'svk')}},
-      {...flow('DE_LU','FR',-3100,3400), observed_peak:{a_to_b:ref(900),b_to_a:ref(4000, 'svk')}},
+      {...flow('DE_LU','FR',-3100,3400), observed_peak:{a_to_b:ref(900),b_to_a:ref(4000, 'rebase-entsoe')}},
       {...flow('FR','IT_NORD',2700,5000,'ntc'), observed_peak:{a_to_b:ref(3000),b_to_a:ref(null, 'svk')}},
       {...flow('BE','FR',-2400,4600), observed_peak:{a_to_b:ref(null),b_to_a:ref(4800, 'svk')}}] } };
   } };
@@ -1246,12 +1273,51 @@ try {
   assert.match(observed['from ES'].share,/78 %.*observed peak 4,500 MW/);
   assert.match(observed['to CH'].share,/–.*No corroborated historical reference/);
   assert.equal(observed['to CH'].side,null);
-  assert.match(await text('.peak-sources'), /GB.*Invented observed peak svk/s);
-  assert.match(await text('.peak-sources'), /ES.*Invented observed peak entsoe/s);
-  assert.ok(await evaluate("Array.from(document.querySelectorAll('.peak-sources a')).every(a=>a.href.startsWith('http') && a.rel==='noreferrer' && a.target==='_blank')"));
+  assert.ok(await evaluate("document.querySelector('.zone-panel').lastElementChild.classList.contains('source-footer') && !document.querySelector('.connection-slot .peak-sources')"));
+  assert.match(await evaluate("document.querySelector('.peak-sources').innerText"), /ENTSO-E Transparency Platform \(direct and via Rebase Grid API\)/);
+  assert.doesNotMatch(await evaluate("document.querySelector('.peak-sources').innerText"), /Private use; not licensed for republication/);
+  assert.match(await evaluate("document.querySelector('.peak-sources').innerText"), /Source: Svenska kraftnät/); // preserve unshortened non-ENTSO-E credit
+  assert.equal(await evaluate("document.querySelector('.peak-sources details').open"),false);
+  await evaluate("document.querySelector('.peak-sources summary').focus()");
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  assert.equal(await evaluate("document.querySelector('.peak-sources details').open"),true);
+  assert.match(await evaluate("document.querySelector('.peak-sources').innerText"), /GB.*ENTSO-E Transparency Platform, via Rebase Grid API/s);
+  assert.match(await evaluate("document.querySelector('.peak-sources').innerText"), /ES.*ENTSO-E Transparency Platform. Private use; not licensed for republication/s);
+  assert.ok(await evaluate("Array.from(document.querySelectorAll('.peak-sources a[target]')).every(a=>a.href.startsWith('https://') && a.rel==='noreferrer' && a.target==='_blank')"));
+  // The same native disclosure is reachable at phone widths, and the central
+  // link navigates without discarding the normal browser Back route.
+  await screen(390,844,true);await until("window.innerWidth===390 && document.querySelector('.zone-panel').getBoundingClientRect().width<390");
+  assert.ok(await evaluate("document.querySelector('.zone-panel').scrollWidth<=document.querySelector('.zone-panel').clientWidth+1"));
+  async function tapPeakSummary() {
+    await evaluate("document.querySelector('.peak-sources summary').scrollIntoView({block:'center'})");
+    await until("(()=>{const e=document.querySelector('.peak-sources summary'),r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()");
+    const point=await evaluate("(()=>{const r=document.querySelector('.peak-sources summary').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()");
+    await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+    await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  }
+  await tapPeakSummary();await until("!document.querySelector('.peak-sources details').open");
+  await tapPeakSummary();await until("document.querySelector('.peak-sources details').open");
+  await click('.peak-sources a','All data sources');await until("document.querySelector('.sources-view')!==null && document.activeElement?.id==='sources-heading'");
+  const catalogueRequests=requests.length;await new Promise(resolve=>setTimeout(resolve,250));assert.equal(requests.length,catalogueRequests,'catalogue link starts no live read');
+  await evaluate('history.back()');await until("document.querySelector('.zone-panel .peak-sources')!==null");
+  assert.equal(await query('zone'),'FR');await screen(1440,900);
+
   await setScale('mw');
   await until("document.querySelector('.scale-note').textContent.includes('Shared scale')");
   assert.equal((await connectionRows())['to CH'].side,'right');
+
+  // The live NED logo is at the bottom of the map card, not repeated in
+  // the production block. The ordinary Area production card retains it there.
+  const nedLive=sourceCatalog.find(row=>row.provider==='rebase-ned' && row.series==='generation').credit;
+  answers={...normal,'/api/v1/live/production':query=>({body:{...production(query.get('zone')),sources:[nedLive]}})};
+  await open('/?zone=NL');
+  await until(`document.querySelector('.zone-panel .source-footer img[alt="Nationaal Energie Dashboard"]')!==null`);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel').lastElementChild.classList.contains('source-footer') && !document.querySelector('.power-slot img[alt="Nationaal Energie Dashboard"]')`));
+  await click('nav button','Areas');
+  await until(`document.querySelector('section.panel .production-head')?.textContent.includes('Production now')`);
+  await until(`document.querySelector('section.panel img[alt="Nationaal Energie Dashboard"]')!==null`);
+  assert.ok(await evaluate(`(()=>{const card=document.querySelector('section.panel img[alt="Nationaal Energie Dashboard"]').closest('section.panel');return card.lastElementChild?.querySelector('img[alt="Nationaal Energie Dashboard"]')!==null})()`));
 
   // Sardinia has its own synchronous grid; even a known continental sample
   // cannot be reassigned to the island in a historical zone drawer.

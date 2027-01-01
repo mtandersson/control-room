@@ -1,0 +1,486 @@
+[
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "National Bank of Moldova, official exchange rate.",
+      "source": "https://www.bnm.md/en/official_exchange_rates",
+      "terms": "https://www.bnm.md/en/content/terms-and-conditions-use-data-and-statistics-published-website-national-bank-moldova"
+    },
+    "provider": "bnm",
+    "scope": "private-live|europe",
+    "series": "exchange-rate"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: European Central Bank, euro foreign exchange reference rates.",
+      "source": "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html",
+      "terms": "https://www.ecb.europa.eu/services/disclaimer/html/index.en.html"
+    },
+    "provider": "ecb",
+    "scope": "private-live|europe",
+    "series": "exchange-rate"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.",
+      "source": "https://bmrs.elexon.co.uk/market-index-prices",
+      "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
+    },
+    "provider": "elexon",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.",
+      "source": "https://bmrs.elexon.co.uk/generation-by-fuel-type",
+      "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
+    },
+    "provider": "elexon",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.",
+      "source": "https://bmrs.elexon.co.uk/interconnector-flows",
+      "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
+    },
+    "provider": "elexon",
+    "scope": "private-live|europe",
+    "series": "physical-flow"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Contains BMRS data © Elexon Limited copyright and database right 2026–2027.",
+      "source": "https://bmrs.elexon.co.uk/demand-outturn",
+      "terms": "https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
+    },
+    "provider": "elexon",
+    "scope": "private-live|power",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Elma orkuviðskipti ehf., day-ahead market prices (Iceland). Private analysis only; not for republication.",
+      "source": "https://elma.is/is/market-data/day-ahead/",
+      "terms": "https://elma.is/is/terms-of-use/"
+    },
+    "provider": "elma",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Elpriset just nu.se (upstream ENTSO-E). Private use.",
+      "source": "https://www.elprisetjustnu.se/elpris-api",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "elprisetjustnu",
+    "scope": "private-live|SE1-SE4",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Energinet (www.energidataservice.dk), ElectricityProdex5MinRealtime, CC BY 4.0; preliminary.",
+      "source": "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
+      "terms": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "provider": "energinet",
+    "scope": "private-live|SE1-SE4",
+    "series": "physical-flow"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+      "source": "https://transparency.entsoe.eu/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "entsoe",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+      "source": "https://transparency.entsoe.eu/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "entsoe",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+      "source": "https://transparency.entsoe.eu/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "entsoe",
+    "scope": "private-live|europe",
+    "series": "physical-flow"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform. Private use; not licensed for republication.",
+      "source": "https://transparency.entsoe.eu/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "entsoe",
+    "scope": "private-live|europe",
+    "series": "transfer-capacity"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: EPİAŞ Transparency Platform, day-ahead market clearing price (Türkiye). Private use; not for republication.",
+      "source": "https://seffaflik.epias.com.tr/",
+      "terms": "https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html"
+    },
+    "provider": "epias",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: eSett Open Data, CC0.",
+      "source": "https://opendata.esett.com/",
+      "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "provider": "esett",
+    "scope": "private-live|power",
+    "series": "monthly-production"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: eSett Open Data, CC0; summed to Swedish market days.",
+      "source": "https://opendata.esett.com/",
+      "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "provider": "esett",
+    "scope": "private-live|SE1-SE4",
+    "series": "settlement-consumption"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Eurostat, net electricity generation by type of fuel (nrg_cb_pem).",
+      "source": "https://ec.europa.eu/eurostat/databrowser/product/view/nrg_cb_pem",
+      "terms": "https://ec.europa.eu/eurostat/web/main/help/copyright-notice"
+    },
+    "provider": "eurostat",
+    "scope": "private-live|power",
+    "series": "monthly-production"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Fingrid / data.fingrid.fi, license CC BY 4.0. Datasets 60 and 61, sign reversed to show direction from Sweden.",
+      "source": "https://data.fingrid.fi/en/about",
+      "terms": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "provider": "fingrid",
+    "scope": "private-live|SE1-SE4",
+    "series": "physical-flow"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "JAO Publication Tool, Nordic capacity calculation region.",
+      "source": "https://publicationtool.jao.eu/nordic/",
+      "terms": "https://nordic-rcc.net/flow-based/qa-post-go-live/"
+    },
+    "provider": "jao",
+    "scope": "private-live|SE1-SE4",
+    "series": "nordic-max-exchange"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "National Bank of Ukraine, official exchange rate.",
+      "source": "https://bank.gov.ua/en/markets/exchangerates",
+      "terms": "https://bank.gov.ua/en/useterms"
+    },
+    "provider": "nbu",
+    "scope": "private-live|europe",
+    "series": "exchange-rate"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Supported by National Energy SO Open Data. Nord Pool N2EX GB day-ahead price.",
+      "source": "https://www.neso.energy/data-portal/day-ahead-power-exchange-prices-nordpool",
+      "terms": "https://www.neso.energy/data-portal/ngeso-open-licence"
+    },
+    "provider": "neso",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: OPEM, day-ahead market results (Moldova). Non-commercial, internal use only; not for republication.",
+      "source": "https://opem.md/tranzactionare-rezultate/rezultate-pzu",
+      "terms": "https://opem.md/tranzactionare-produse/6"
+    },
+    "provider": "opem",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Contains BMRS data © Elexon Limited copyright and database right 2026–2027. Via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://www.elexon.co.uk/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/"
+    },
+    "provider": "rebase-bmrs",
+    "scope": "private-live|power",
+    "series": "frequency"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Supported by EirGrid Group Data. Via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://www.smartgriddashboard.com/all/open-data-license/"
+    },
+    "provider": "rebase-eirgrid",
+    "scope": "private-live|power",
+    "series": "frequency"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Supported by EirGrid Group Data. Via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://www.smartgriddashboard.com/all/open-data-license/"
+    },
+    "provider": "rebase-eirgrid",
+    "scope": "private-live|power",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Energinet via Rebase Grid API, ElectricityProdex5MinRealtime, CC BY 4.0. Preliminary production by plant class.",
+      "source": "https://www.energidataservice.dk/tso-electricity/ElectricityProdex5MinRealtime",
+      "terms": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "provider": "rebase-energinet",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API. Private use; not licensed for republication.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|SE1-SE4",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API. Private use; not licensed for republication.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|europe",
+    "series": "day-ahead-price"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|europe",
+    "series": "physical-flow"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|SE1-SE4",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|power",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "ENTSO-E Transparency Platform, via Rebase Grid API.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions"
+    },
+    "provider": "rebase-entsoe",
+    "scope": "private-live|europe",
+    "series": "transfer-capacity"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://seffaflik.epias.com.tr/"
+    },
+    "provider": "rebase-epias",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "EPİAŞ transparency platform, via Rebase Grid API. Private use; no published terms.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://seffaflik.epias.com.tr/"
+    },
+    "provider": "rebase-epias",
+    "scope": "private-live|power",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: eSett Open Data, CC0, via Rebase Grid API; summed to Central European market days.",
+      "source": "https://opendata.esett.com/",
+      "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "provider": "rebase-esett",
+    "scope": "private-live|power",
+    "series": "settled-production"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "JAO Publication Tool (Nordic and Core capacity calculation regions), via Rebase Grid API. Private use.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://www.jao.eu/terms-conditions"
+    },
+    "provider": "rebase-jao",
+    "scope": "private-live|europe",
+    "series": "transfer-capacity"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Litgrid, CC BY 4.0, via Rebase Grid API.",
+      "source": "https://www.litgrid.eu/atviri-duomenys",
+      "terms": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "provider": "rebase-litgrid",
+    "scope": "private-live|europe",
+    "series": "transfer-capacity"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: MAVIR, via Rebase Grid API. Private use.",
+      "source": "https://grid.rebase.energy/docs/v1/guides/sources/",
+      "terms": "https://www.mavir.hu/web/mavir/impresszum"
+    },
+    "provider": "rebase-mavir",
+    "scope": "private-live|power",
+    "series": "frequency"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Nationaal Energie Dashboard (ned.nl), via Rebase Grid API.",
+      "source": "https://ned.nl/",
+      "terms": "https://ned.nl/nl/algemene-voorwaarden"
+    },
+    "provider": "rebase-ned",
+    "scope": "private-live|power",
+    "series": "generation"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Nationaal Energie Dashboard (ned.nl), via Rebase Grid API.",
+      "source": "https://ned.nl/",
+      "terms": "https://ned.nl/nl/algemene-voorwaarden"
+    },
+    "provider": "rebase-ned",
+    "scope": "private-live|power",
+    "series": "total-load"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Svenska kraftnät via Rebase Grid API. CC BY 4.0 listed by Rebase, not confirmed at source. Private use; information only, not for grid operation.",
+      "source": "https://data.svk.se/about",
+      "terms": "https://grid.rebase.energy/docs/v1/guides/sources/"
+    },
+    "provider": "rebase-svk",
+    "scope": "private-live|power",
+    "series": "frequency"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Swedish Energy Administration, via Statistics Sweden (SCB), table TAB78, CC0.",
+      "source": "https://www.scb.se/en/services/open-data-api/",
+      "terms": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    "provider": "scb",
+    "scope": "private-live|SE1-SE4",
+    "series": "monthly-use"
+  },
+  {
+    "audience": "owner-only",
+    "credit": {
+      "attribution": "Source: Svenska kraftnät (data.svk.se), CC BY 4.0. Information only; not for grid operation.",
+      "source": "https://data.svk.se/about",
+      "terms": "https://creativecommons.org/licenses/by/4.0/"
+    },
+    "provider": "svk",
+    "scope": "private-live|SE1-SE4",
+    "series": "physical-flow"
+  }
+]

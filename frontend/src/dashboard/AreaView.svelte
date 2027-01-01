@@ -8,6 +8,7 @@
   import ProductionBars from './ProductionBars.svelte';
   import ZoneBalance from './ZoneBalance.svelte';
   import HistoricalZoneDetails from './HistoricalZoneDetails.svelte';
+  import HistoricalCredits from './HistoricalCredits.svelte';
   import HistoricalFrequencyChip from './HistoricalFrequencyChip.svelte';
   import AreaPriceNavigator from './AreaPriceNavigator.svelte';
   import type { PriceScale } from './price-scale';
@@ -80,7 +81,8 @@
   {/if}
   <ColourLegend variant="area" bins={scale.bins}/>
   <AreaPriceNavigator zone={data.zoneId} now={data.now} {selectedAt} colorFor={scale.color} {theme}
-    onSelect={selectTime} onNow={()=>{chosenFuture=null;futureAnswer=null;data.followNow();}} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError} historical={historical||future}/>
+    onSelect={selectTime} onNow={()=>{chosenFuture=null;futureAnswer=null;data.followNow();}} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError} historical={historical||future}>
+    {#snippet afterChart(priceCredits)}
   {#if future}
     <p class="notice future-note">Only published prices are available for this future delivery. Physical readings and capacity use are unavailable for this future time.</p>
   {:else if historical}
@@ -103,6 +105,9 @@
     {:else}<p class="notice">No connections for this zone.</p>{/if}
     <NetLine {data}/>
   {/if}
+      {#if priceCredits.length}<div class="source-footer" aria-label="Area price sources"><HistoricalCredits label="Price chart sources" sources={priceCredits}/></div>{/if}
+    {/snippet}
+  </AreaPriceNavigator>
 </aside>
 {#if historical && completedHour!==null}
   <section class="panel area-history" aria-label="Stored readings for the selected area">
@@ -145,6 +150,7 @@
 
 <style>
   .inspector { margin: 14px 0; }
+  .source-footer { border-top:1px solid var(--line); margin-top:8px; padding-top:6px; }
   section { margin-bottom: 14px; }
   .selected-time { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 8px; padding:5px 8px; border:1px solid var(--map-warn); border-radius:8px; margin-bottom:8px; color:var(--map-warn); min-height:34px; }
   .selected-time.current-time { border-color:var(--line); color:var(--muted); }

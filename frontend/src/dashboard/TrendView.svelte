@@ -2,6 +2,8 @@
   import ChoiceGroup from './ChoiceGroup.svelte';
   import RetryNotice from './RetryNotice.svelte';
   import SourceCredit from './SourceCredit.svelte';
+  import { uniqueCredits } from './history-model';
+  import { creditKey } from './source-display';
   import ZoneSelect from './ZoneSelect.svelte';
   import { dashboardData, reasonOf } from '../api/client';
   import { getTrend } from '../api/generated/sdk.gen';
@@ -83,7 +85,7 @@
       An average covers only the values there are.
       {#if series.status === 'stale'}<span class="warn">The last refresh failed; showing earlier figures.</span>{/if}
       {#if series.note}{series.note}{/if}
-      {#each series.sources as credit, i (credit.attribution)}{i ? ', ' : ''}<SourceCredit credit={credit}/>{/each}
+      {#each uniqueCredits(series.sources) as credit, i (creditKey(credit))}{i ? ', ' : ''}<SourceCredit credit={credit} short/>{/each}
       {#if series.rate_source}Converted to € with the rate of each day: <SourceCredit credit={series.rate_source}/>{/if}
     </p>
     {#if fromNed(series.sources)}<NedCredit/>{/if}

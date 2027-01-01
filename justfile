@@ -46,3 +46,7 @@ sqlx:
 # Verify compile-checked SQL metadata without rewriting it.
 check-sqlx:
     bash scripts/sqlx-contract.sh check
+
+# Regenerate the static source descriptions after changing the reviewed grants.
+sources:
+    cargo test --locked --lib rights::private_live::tests::export_source_catalog -- --exact --ignored
