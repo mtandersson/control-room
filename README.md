@@ -109,6 +109,7 @@ The default map uses bundled approximate bidding-zone geometry, not an external 
 - [Container persistence and ownership](docs/container-persistence.md)
 - [Price-source release decision](docs/price-source-decision.md)
 - [Implementation roadmap](docs/roadmap.md)
+- [Stable release acceptance](docs/release-acceptance.md)
 - [ADR 0001 – one process, SQLite](docs/adr/0001-single-process-sqlite.md)
 - [ADR 0002 – browser rendering](docs/adr/0002-web-rendering.md)
 

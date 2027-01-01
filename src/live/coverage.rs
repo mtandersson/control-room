@@ -1018,3 +1018,7 @@ mod tests {
         assert!(plan.contains("SEARCH o USING PRIMARY KEY"), "{plan}");
     }
 }
+
+#[cfg(test)]
+#[path = "release_coverage_tests.rs"]
+mod release_coverage_tests;

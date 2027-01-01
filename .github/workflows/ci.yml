@@ -48,6 +48,8 @@ jobs:
         run: bash scripts/api-contract.sh check
       - run: cargo build --locked
       - run: bash scripts/smoke.sh target/debug/control-room
+      - name: Smoke-test the matching dashboard SDK and server
+        run: node scripts/sdk-release-smoke.mjs target/debug/control-room
       - name: Pack exact smoke-tested browser executable
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
