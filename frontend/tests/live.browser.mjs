@@ -1222,6 +1222,7 @@ try {
       {...flow('FR','IT_NORD',2700,5000,'ntc'), observed_peak:{a_to_b:ref(3000),b_to_a:ref(null, 'svk')}},
       {...flow('BE','FR',-2400,4600), observed_peak:{a_to_b:ref(null),b_to_a:ref(4800, 'svk')}}] } };
   } };
+  await setScale('mw');
   await screen(1440,900);
   await open('/?zone=FR');
   await until("document.querySelectorAll('.zone-panel .capacity-track').length===6");
@@ -1232,8 +1233,9 @@ try {
   assert.equal(france['to CH'].side,'right');
   assert.ok(Math.abs(france['to CH'].percent-32)<0.2);
   assert.ok(Object.values(france).every(row=>row.percent>0));
-  await setScale('observed');
+  await click('.legend .scale-choice button', 'Observed');
   await until("document.querySelector('.scale-note').textContent.includes('not a capacity limit')");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('control-room.choice.flows.scale'))"), 'observed');
   const observed = await connectionRows();
   assert.match(observed['to GB'].share,/103 %.*observed peak 4,000 MW/);
   assert.doesNotMatch(observed['to GB'].share,/Near or above capacity|High capacity share/);

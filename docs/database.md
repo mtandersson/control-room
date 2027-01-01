@@ -151,9 +151,11 @@ reads a fresh snapshot of the filtered selection in one query and requires
 
 ### Measured connection peak
 
-The map's selected-zone drawer has a shared absolute power scale in MW and an
-optional percentage of the observed directional peak. The latter is not a
-cable rating, available capacity, or overload indication. For each canonical
+The map and zone drawer can show percentages of reported capacity or of
+the observed directional peak. The drawer also offers a shared MW scale.
+The Europe endpoint reads peaks for all borders regardless of zone
+selection in one read transaction. Colours in Observed mode
+show proximity to a historical peak and do not indicate overload. For each canonical
 border and permitted publisher independently, inspect the three highest
 magnitudes per direction from all retained non-estimated, completed physical
 flow intervals (strictly that source's distinct, non-overlapping intervals),

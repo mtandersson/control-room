@@ -364,6 +364,10 @@ export type EuropeBorder = {
      * stored values around it.
      */
     flow_status: Status;
+    /**
+     * Canonical link identifier for GET /api/v1/live/links/{id}.
+     */
+    id: string;
     observed_peak?: ObservedPeak | null;
     /**
      * Price where the power goes minus price where it comes from, in EUR/MWh,
@@ -821,6 +825,24 @@ export type Interval = {
      * value; an interval that lacks a value is left out.
      */
     value: number;
+};
+
+/**
+ * A single interconnector and the publishers behind its measurements.
+ */
+export type LinkSnapshot = {
+    /**
+     * Effective instant for the lookup and historical peak cutoff.
+     */
+    at: string;
+    /**
+     * Flow, capacity and observed peaks in canonical direction order.
+     */
+    link: EuropeBorder;
+    /**
+     * Attribution for the values returned.
+     */
+    sources: Array<Credit>;
 };
 
 /**
@@ -2041,6 +2063,53 @@ export type GetFrequencyResponses = {
 };
 
 export type GetFrequencyResponse = GetFrequencyResponses[keyof GetFrequencyResponses];
+
+export type GetLinkData = {
+    body?: never;
+    path: {
+        /**
+         * Canonical link ID from the Europe map.
+         */
+        id: string;
+    };
+    query?: {
+        /**
+         * RFC 3339 instant. Defaults to now and clamps future times to now.
+         */
+        at?: string;
+    };
+    url: '/api/v1/live/links/{id}';
+};
+
+export type GetLinkErrors = {
+    /**
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
+     */
+    400: ApiError;
+    /**
+     * `access_denied`: not a request to `localhost`.
+     */
+    403: ApiError;
+    /**
+     * Unknown link ID
+     */
+    404: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetLinkError = GetLinkErrors[keyof GetLinkErrors];
+
+export type GetLinkResponses = {
+    /**
+     * One link
+     */
+    200: LinkSnapshot;
+};
+
+export type GetLinkResponse = GetLinkResponses[keyof GetLinkResponses];
 
 export type GetMixData = {
     body?: never;

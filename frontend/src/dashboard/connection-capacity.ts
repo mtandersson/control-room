@@ -1,5 +1,5 @@
 import { loadLevel } from './price-scale.ts';
-import { formatValue } from './model.ts';
+import { formatValue, type Border } from './model.ts';
 
 export type Direction = 'import' | 'export' | 'zero' | 'unknown';
 
@@ -56,4 +56,15 @@ export function connectionBar(mode: ConnectionScale, zone: string, a: string, b:
     // Observed peaks are neither rated limits nor loading alarms.
     level: mode === 'observed' ? 'normal' as const : direction.level,
   };
+}
+
+export function observedFor(b: Border) {
+  const flow = b.rawFlowMw ?? b.flow.value;
+  return flow === null || flow === 0 ? null : flow > 0 ? b.observedPeak?.a_to_b : b.observedPeak?.b_to_a;
+}
+
+export function observedShare(b: Border) {
+  const peak = observedFor(b)?.mw;
+  const flow = b.rawFlowMw ?? b.flow.value;
+  return flow != null && peak != null && peak > 0 ? Math.round(Math.abs(flow) * 100 / peak) : undefined;
 }

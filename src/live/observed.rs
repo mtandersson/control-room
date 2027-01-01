@@ -1,10 +1,7 @@
 //! Credible measured directional peaks, not the physical limits of a border.
-use crate::{
-    rights::{
-        Credit, Operation, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, RightsKey, Viewer,
-        private_live_registry,
-    },
-    store::Store,
+use crate::rights::{
+    Credit, Operation, PRIVATE_LIVE_EUROPE_SCOPE, PRIVATE_LIVE_SCOPE, RightsKey, Viewer,
+    private_live_registry,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -70,19 +67,18 @@ fn corroborated(magnitudes: &[f64]) -> Option<f64> {
 }
 
 pub(super) async fn of(
-    store: &Store,
+    conn: &mut sqlx::SqliteConnection,
     a: &str,
     b: &str,
     cutoff: DateTime<Utc>,
 ) -> Result<(ObservedPeak, Vec<Credit>), sqlx::Error> {
-    let mut tx = store.reader_pool().begin().await?;
     let series = sqlx::query_as::<_, (i64, String)>(
         "SELECT id,source FROM series WHERE measure='physical_flow' AND area_kind='border'
          AND area=? AND to_area=? AND variant='' AND unit='MW'",
     )
     .bind(a)
     .bind(b)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     let mut peak = ObservedPeak::default();
 
@@ -105,7 +101,7 @@ pub(super) async fn of(
             let values = sqlx::query_as::<_, (f64, i64)>(sql)
                 .bind(id)
                 .bind(cutoff.timestamp())
-                .fetch_all(&mut *tx)
+                .fetch_all(&mut *conn)
                 .await?;
             let magnitudes: Vec<_> = values.iter().map(|(mw, _)| sign * mw).collect();
             if let Some(value) =
@@ -125,7 +121,7 @@ pub(super) async fn of(
             }
         }
     }
-    tx.commit().await?;
+
     let mut used = Vec::new();
     for reference in [peak.a_to_b, peak.b_to_a].into_iter().flatten() {
         if !used.contains(&reference.source) {
@@ -149,7 +145,7 @@ mod tests {
     }
     #[tokio::test]
     async fn stored_directional_peaks_exclude_future_estimates_wrong_units_and_denied_sources() {
-        let store = Store::in_memory().await.unwrap();
+        let store = crate::store::Store::in_memory().await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO series VALUES(1,'physical_flow','border','A','B','','entsoe','MW'),
              (2,'physical_flow','border','A','B','','rebase-entsoe','MW'),
@@ -166,8 +162,9 @@ mod tests {
         .execute(store.reader_pool())
         .await
         .unwrap();
+        let mut tx = store.reader_pool().begin().await.unwrap();
         let at = |s| DateTime::from_timestamp(s, 0).unwrap();
-        let (peak, credits) = of(&store, "A", "B", at(60)).await.unwrap();
+        let (peak, credits) = of(&mut tx, "A", "B", at(60)).await.unwrap();
         assert_eq!(peak.a_to_b.map(|p| p.mw), Some(110.));
         assert_eq!(peak.b_to_a.map(|p| p.mw), Some(200.));
         assert_eq!(credits, vec![credit("entsoe").unwrap()]);
@@ -175,12 +172,12 @@ mod tests {
         assert_eq!(forward.source, credit("entsoe").unwrap());
         assert_eq!(forward.at, at(10));
         assert_eq!(forward.corroborated_at, at(0));
-        let (peak, _) = of(&store, "A", "B", at(15)).await.unwrap();
+        let (peak, _) = of(&mut tx, "A", "B", at(15)).await.unwrap();
         assert!(peak.a_to_b.is_none());
         assert!(peak.b_to_a.is_none());
-        let (peak, _) = of(&store, "A", "B", at(80)).await.unwrap();
+        let (peak, _) = of(&mut tx, "A", "B", at(80)).await.unwrap();
         assert_eq!(peak.b_to_a.map(|p| p.mw), Some(720.));
-        let (peak, credits) = of(&store, "A", "B", at(100)).await.unwrap();
+        let (peak, credits) = of(&mut tx, "A", "B", at(100)).await.unwrap();
         assert_eq!(peak.a_to_b.map(|p| p.mw), Some(650.));
         assert_eq!(
             peak.a_to_b.unwrap().source,

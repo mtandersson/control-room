@@ -26,6 +26,7 @@ const GETS: &[&str] = &[
     BASEMAP,
     "/api/v1/live/se",
     "/api/v1/live/europe?zone=SE4",
+    "/api/v1/live/links/SE3-SE4",
     "/api/v1/live/frequency",
     "/api/v1/live/production?zone=SE4&timeline=true",
     "/api/v1/live/mix?zone=SE4",
@@ -37,8 +38,15 @@ const GETS: &[&str] = &[
     PAGE,
 ];
 
+fn contract_path(uri: &str) -> &str {
+    match uri.split('?').next().unwrap() {
+        "/api/v1/live/links/SE3-SE4" => "/api/v1/live/links/{id}",
+        path => path,
+    }
+}
+
 fn op(uri: &str, method: &str) -> &'static Value {
-    let path = uri.split('?').next().unwrap();
+    let path = contract_path(uri);
     SPEC["paths"][path]
         .get(method)
         .unwrap_or_else(|| panic!("missing {method} {path}"))
@@ -178,7 +186,7 @@ async fn dashboard_operations_agree_with_their_wire_contract() {
         .collect();
     let expected: BTreeSet<_> = GETS
         .iter()
-        .map(|uri| (uri.split('?').next().unwrap(), "get"))
+        .map(|uri| (contract_path(uri), "get"))
         .chain([(EVENTS, "get"), (PAGE, "post"), (CHART, "post")])
         .collect();
     assert_eq!(

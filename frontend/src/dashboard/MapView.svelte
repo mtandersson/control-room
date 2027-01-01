@@ -1,5 +1,6 @@
 <script lang="ts">
   import ColourLegend from './ColourLegend.svelte';
+  import type { ConnectionScale } from './connection-capacity';
   import ChoiceGroup from './ChoiceGroup.svelte';
   import EnergyMap from './EnergyMap.svelte';
   import LinkPanel from './LinkPanel.svelte';
@@ -12,9 +13,9 @@
   import { findLink, linkFrame } from './link-model';
   import { HISTORY_RANGES, KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
-  let { data, scale, theme, display, width, height, panel, chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow }: {
+  let { data, scale, theme, display, width, height, panel, connectionScale = $bindable(), chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow }: {
     data: LiveData; scale: PriceScale; theme: Theme; display: number; width: number; height: number; panel: boolean;
-    chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
+    connectionScale: ConnectionScale; chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
     onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void;
   } = $props();
   let frame = $derived(linkFrame(data.europe, data.past, data.when));
@@ -28,7 +29,7 @@
   <h2 class="sr-only">Day-ahead prices and physical flows</h2>
   <div class={['map-stage', detailsOpen && 'with-panel', data.when !== null && 'with-past']}>
     <EnergyMap fetchNet={data.europe?.progress.keyed === true && data.hoursBack <= KEPT_HOURS} netHour={data.when === null ? null : data.drawnAt}
-      production={data.when === null ? data.production : null} {theme} {display} {allFlows} snapshot={data.shown} selected={link ? '' : data.zoneId} onSelect={onSelectZone}
+      production={data.when === null ? data.production : null} {theme} {display} {allFlows} observed={connectionScale === 'observed'} snapshot={data.shown} selected={link ? '' : data.zoneId} onSelect={onSelectZone}
       onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
       {#snippet overlay()}
@@ -44,7 +45,12 @@
           <button type="button" class="plain-link more" aria-expanded={legendOpen} onclick={() => legendOpen = !legendOpen}>{legendOpen ? 'Less' : 'More'}</button>
           <ColourLegend variant="map" bins={scale.bins} missing={theme.noPrice}/>
           <div class="scale-row"><ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/></div>
-          <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–90 % full</span><span><b style:background={theme.full}></b>over 90 %</span>
+          <div class="scale-row">
+            <ChoiceGroup variant="scale" label="Flow percentage reference" prefix="Flows" value={connectionScale === 'observed'}
+              choices={[{value:false,label:'Reported',title:'Reported capacity in the flow direction'},{value:true,label:'Observed',title:'Corroborated historical peak in the flow direction'}]}
+              onchoose={observed => connectionScale = observed ? 'observed' : 'capacity'}/>
+          </div>
+          <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–89 %</span><span><b style:background={theme.full}></b>≥90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
           {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if data.europe?.progress.failed}<p>{data.europe.progress.failed} series will be retried.</p>{/if}
@@ -55,7 +61,7 @@
           <LinkPanel {link} {frame} when={data.when} now={data.now} loading={data.loading} error={data.when === null ? data.europeError : data.pastError} {theme} onClose={onCloseLink}/>
         {/if}
         {#if panel && !link}
-          <ZonePanel {data} {scale} {theme} onClose={onClosePanel} onArea={() => onShow('area')}/>
+          <ZonePanel bind:connectionScale {data} {scale} {theme} onClose={onClosePanel} onArea={() => onShow('area')}/>
         {/if}
       {/snippet}
     </EnergyMap>

@@ -81,7 +81,7 @@ export function europeMap(anchors: ZoneAnchor[], europe: EuropeSnapshot|null, no
       if (!zone?.price || now !== undefined && expired(zone, now)) return place;
       return { ...place, price: { ...zone.price, unit: 'EUR/MWh', source: zone.source ?? ENTSOE, quality: zone.status } };
     }),
-    borders: (europe?.borders ?? []).flatMap(b => b.flow ? [{ id: `${b.a}-${b.b}`, a: b.a, b: b.b,
+    borders: (europe?.borders ?? []).flatMap(b => b.flow ? [{ id: b.id ?? `${b.a}-${b.b}`, a: b.a, b: b.b,
       rawFlowMw: b.flow.mw,
       ...(b.observed_peak && { observedPeak: b.observed_peak }),
       flow: { value: Math.round(b.flow.mw), unit: 'MW', start: b.flow.at, end: '', source: b.flow.source ?? ENTSOE, quality: 'reported' },
