@@ -23,6 +23,7 @@ jobs:
           toolchain: "1.101"
           components: rustfmt, clippy
       - run: bash scripts/test-publish-container.sh
+      - run: bash scripts/test-container-cache.sh
       - run: bash scripts/test-browser-artifact.sh
       - name: Verify the browser suite partition
         id: browser-matrix
@@ -97,46 +98,49 @@ jobs:
           if-no-files-found: error
           overwrite: true
   container:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - run: bash scripts/docker-context-smoke.sh
-      - run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t control-room:ci .
-      - name: Verify tested image revision
-        run: test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' control-room:ci)" = "$GITHUB_SHA"
-      - run: bash scripts/container-smoke.sh control-room:ci
-      - name: Save tested image for publication
-        if: &publish >-
-          success() &&
-          github.repository == 'mtandersson/control-room' &&
-          github.event_name == 'push' &&
-          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        run: docker save control-room:ci | gzip > image.tar.gz
-      - uses: actions/upload-artifact@v7
-        if: *publish
-        with:
-          name: container
-          path: image.tar.gz
-          retention-days: 1
+    if: >-
+      !(github.repository == 'mtandersson/control-room' &&
+        github.event_name == 'push' && github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/container.yml
+    with:
+      write-cache: false
+
+  container-main:
+    if: >-
+      github.repository == 'mtandersson/control-room' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Only trusted main writers share the dedicated private cache ref.
+    concurrency:
+      group: control-room-ghcr-buildcache-main
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/container.yml
+    with:
+      write-cache: true
 
   # Branch protection tracks this job. Add required jobs to needs.
   required:
-    needs: [checks, browser, container]
+    needs: [checks, browser, container, container-main]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require every dependency to succeed
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "Job results: $RESULTS"
-          [[ "$RESULTS" =~ ^success(\ success)*$ ]]
-      # A successful matrix aggregate is necessary but not sufficient: each
-      # expected shard must have finished its full real browser suite.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require every expected dependency to succeed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          BROWSER: ${{ needs.browser.result }}
+          ORDINARY: ${{ needs.container.result }}
+          CACHED: ${{ needs.container-main.result }}
+        run: bash scripts/require-ci-results.sh "$CHECKS" "$BROWSER" "$ORDINARY" "$CACHED"
+      # A successful matrix aggregate is necessary but not sufficient: each
+      # expected shard must have finished its full real browser suite.
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -152,7 +156,11 @@ jobs:
 
   publish:
     needs: required
-    if: *publish
+    if: >-
+      success() &&
+      github.repository == 'mtandersson/control-room' &&
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     # Serialize writers for the same ref without replacing a newer queued
     # main publish with a slower, older run. The script rechecks main's SHA.
     concurrency:

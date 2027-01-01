@@ -1,0 +1,66 @@
+name: Container build
+on:
+  workflow_call:
+    inputs:
+      write-cache:
+        type: boolean
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require correct container lane and revision
+        env:
+          WRITE_CACHE: ${{ inputs.write-cache }}
+        run: |
+          source scripts/ci-trust.sh
+          if trusted_main; then [[ "$WRITE_CACHE" == true ]]; else [[ "$WRITE_CACHE" == false ]]; fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: bash scripts/docker-context-smoke.sh
+      - name: Set up registry-cache builder
+        id: cache-builder
+        if: inputs.write-cache
+        run: bash scripts/docker-cache.sh setup
+      - name: Authenticate private registry cache
+        id: cache-login
+        if: inputs.write-cache && steps.cache-builder.outputs.ready == 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/docker-cache.sh login
+      - name: Build container (ordinary read-only lane)
+        if: '!inputs.write-cache'
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t control-room:ci .
+      - name: Build container (trusted main cache lane)
+        if: inputs.write-cache
+        env:
+          CACHE_BUILDER: ${{ steps.cache-builder.outputs.ready }}
+          CACHE_LOGIN: ${{ steps.cache-login.outputs.ready }}
+        run: bash scripts/docker-cache.sh build "$CACHE_BUILDER" "$CACHE_LOGIN"
+      - name: Verify tested image revision
+        run: test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' control-room:ci)" = "$GITHUB_SHA"
+      - run: bash scripts/container-smoke.sh control-room:ci
+      - name: Save tested image for publication
+        if: &publish >-
+          success() &&
+          github.repository == 'mtandersson/control-room' &&
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: docker save control-room:ci | gzip > image.tar.gz
+      - uses: actions/upload-artifact@v7
+        if: *publish
+        with:
+          name: container
+          path: image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+      - name: Export private registry cache from the smoke-tested build
+        if: inputs.write-cache && steps.cache-builder.outputs.ready == 'true' && steps.cache-login.outputs.ready == 'true'
+        run: bash scripts/docker-cache.sh export
+      - name: Clean up registry credentials and builder
+        if: always() && inputs.write-cache
+        run: bash scripts/docker-cache.sh cleanup
