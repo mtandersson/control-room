@@ -24,12 +24,17 @@ uses that manual choice only within one hour of the last button press.
 Reloading does not renew the timestamp, and expired, old or invalid saved
 choices fall back to the device. Without a manual override the open page
 follows system theme changes. The map shows day-ahead
-price as colour, and measured flows as arrows with the figure in MW. An arrow
-turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
-the time of the flow. A day-ahead NTC or offered capacity on an
+price as a continuous colour gradient, and measured flows as arrows with the
+figure in MW. The arrow's colour interpolates from the plain-arrow colour at
+0 % to amber at 70 % and red at 90 % and above, where a comparable maximum
+exists for the time of the flow. The printed percentage remains uncapped.
+Reported capacity and observed directional peak are distinct references; an
+observed peak is not a capacity limit. A day-ahead NTC or offered capacity on an
 alternating-current border only limits trade: power sold between other countries
 passes there too, so the flow can be several times as large. Such a border has no
-share and no colour, and the limit is shown when the arrow is selected. The widest view shows flows from 1,500 MW
+reported share and retains the plain-arrow colour, and the limit is shown when
+the arrow is selected. An absent flow remains a dashed line; a measured zero
+remains a dot. The widest view shows flows from 1,500 MW
 and flows from 900 MW at 90 % load or higher. Zooming in lowers the threshold
 to 700 MW, then 250 MW. Both intermediate views also show flows above 50 MW
 at 70 % load or higher. Zoom further or choose "All flows" to see every link.
@@ -104,10 +109,15 @@ Zooming in shows finer coasts and borders, then lakes and towns. They come with
 the app, so nothing is fetched from a map service. A configured basemap draws its
 own water and places instead.
 
-The price colours are relative by default: their limits follow the prices on
-screen. The legend and the wall screen can switch to a fixed scale (under 0,
-0–40, 40–80, 80–120, 120–200 and 200 €/MWh or more), where one price always has
-the same colour. Choices such as this, the selected area and the History
+The price colours are relative by default: their continuous gradient anchors
+follow the whole-euro quantiles on the shown frame, with distinct minimum and
+maximum where available. Equal spacing of those anchors in the legend preserves
+visible differences between close prices. The legend and the wall screen can
+switch to a fixed gradient anchored at −40, 0, 40, 80, 120 and 200 €/MWh;
+values beyond those endpoints keep the end colours. In the fixed scale one
+price always has the same colour. A separate swatch identifies missing prices.
+The map legend and the zone detail’s connection bars use compact keyboard- and
+touch-operable text choices; the bars can also use a common absolute MW scale. Choices such as this, the selected area and the History
 settings are saved in the browser's local storage. Manual theme choices have
 the separate one-hour lifetime described above. The open view and the
 shown hour are not: a visit starts on the map, at now, and a link that names a

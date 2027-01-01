@@ -196,6 +196,12 @@ try {
     checkLayout(await capture(`${w}x${h}-past`),{historical:true});
     await tap('.legend .more');await until(`document.querySelector('.legend .more').getAttribute('aria-expanded')==='true'`);
     checkLayout(await capture(`${w}x${h}-legend-open`),{historical:true});
+    assert.ok(await evaluate(`(()=>{const groups=[...document.querySelectorAll('.legend .scale-choice')];return groups.length===2 && groups.every(g=>[...g.querySelectorAll('button')].every(b=>{const r=b.getBoundingClientRect();return r.width>=44 && r.height>=44 && getComputedStyle(b).borderTopWidth==='0px'}))})()`),'compact text choices have native touch targets');
+
+    await tap('.legend .price-heading button[title="The same price always has the same colour"]');
+    await until(`document.querySelector('.legend .price-heading button[aria-pressed=true]').textContent.trim()==='Fixed'`);
+    await tap('.legend .price-heading button[title="Compared with the other prices shown"]');
+    await until(`document.querySelector('.legend .price-heading button[aria-pressed=true]').textContent.trim()==='Relative'`);
     // The expanded legend may scroll on a short phone, but the history
     // control stays in view and the Sources action remains reachable.
     await evaluate(`document.querySelector('.legend').scrollTop=document.querySelector('.legend').scrollHeight`);
@@ -217,11 +223,11 @@ try {
       const scrolled=(await metrics()).boxes;
       assert.ok(scrolled['.panel-head button'].hit && scrolled['.panel-head h2'].hit);
       assert.ok(await evaluate(`(()=>{
-        const control=document.querySelector('.zone-panel .bar-choice select');
+        const control=document.querySelector('.zone-panel .bar-choice button[aria-pressed=true]');
         control.focus();
         control.scrollIntoView({block:'start'});
         return control.getBoundingClientRect().top >= document.querySelector('.panel-head').getBoundingClientRect().bottom;
-      })()`),'focused select clears the sticky header');
+      })()`),'focused scale choice clears the sticky header');
     }
     if(w===320 && !localBasemap){
       const previous=await evaluate("document.querySelector('.panel-head h2').textContent");
