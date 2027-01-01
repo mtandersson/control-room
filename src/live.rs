@@ -17,6 +17,7 @@ mod explorer;
 mod frequency_history;
 mod gb;
 mod grid;
+mod health;
 mod historical_usual;
 mod history;
 mod mix;
@@ -37,6 +38,7 @@ mod trend;
 mod usual;
 
 pub use epias::Login;
+pub use health::Health;
 pub use net::{Fetch, Post};
 
 use crate::{
@@ -101,6 +103,29 @@ pub async fn router(
     database: Option<OsString>,
     closing: watch::Receiver<bool>,
 ) -> Result<axum::Router, StartError> {
+    router_with_health(
+        offline,
+        grid_key,
+        fingrid_key,
+        entsoe_key,
+        epias,
+        database,
+        closing,
+    )
+    .await
+    .map(|(router, _)| router)
+}
+
+/// The complete live router and the operational probe state it owns.
+pub async fn router_with_health(
+    offline: bool,
+    grid_key: Option<Confidential<String>>,
+    fingrid_key: Option<Confidential<String>>,
+    entsoe_key: Option<Confidential<String>>,
+    epias: Option<Login>,
+    database: Option<OsString>,
+    closing: watch::Receiver<bool>,
+) -> Result<(axum::Router, Health), StartError> {
     let database = database.unwrap_or_else(|| DEFAULT_DATABASE.into());
     // Nothing is kept past the run without the right to.
     let durable = !database.is_empty() && can_cache_live();
@@ -143,49 +168,61 @@ pub async fn router(
     let trend = trend::Trend::new(fetch.clone(), store.clone());
     let power = Arc::new(power::Power::new(fetch, post, store.clone(), keys.entsoe));
     let recent = std::env::var("CONTROL_ROOM_BACKGROUND_POWER").as_deref() != Ok("0");
+    let run_background = recent || durable && history.enabled();
+    let health = Health::new(store.clone(), offline, durable, run_background);
     if !offline {
         // Before the first request, whose answer depends on it.
         collector.began.get_or_init(std::time::Instant::now);
-        tokio::spawn(collector.clone().collect());
-        if recent || durable && history.enabled() {
+        tokio::spawn(health.map.clone().run(
+            closing.clone(),
+            collector.clone().collect(health.map.clone()),
+        ));
+        if run_background {
             let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (fetch, post) = grid::background(raw_fetch, raw_post, pace, deferred.clone());
             let reader = power.background_reader(fetch.clone(), post, keyed);
             let backfill = (durable && history.enabled())
                 .then(|| backfill::Backfill::new(history, fetch, store.clone()));
-            tokio::spawn(background::power(
-                collector.clone(),
-                reader,
-                deferred,
+            tokio::spawn(health.background.clone().run(
                 closing.clone(),
-                recent,
-                backfill,
+                background::power(
+                    collector.clone(),
+                    reader,
+                    deferred,
+                    closing.clone(),
+                    recent,
+                    backfill,
+                    health.background.clone(),
+                ),
             ));
         }
     }
-    Ok(europe::router(collector.clone())
-        .merge(explorer::router(store.clone()))
-        .merge(coverage::router(
-            store.clone(),
-            collector.keys,
-            coverage::CoverageCollection {
-                offline,
-                durable,
-                recent_power: !offline && recent,
-                history: !offline && durable && history.enabled(),
-                history_days: history.days(),
-                flow_days: history.flow_days(),
-            },
-        ))
-        .merge(price_chart::router(store.clone()))
-        .merge(history::router(store))
-        .merge(sweden::router(collector.clone()))
-        .merge(changes::router(collector, closing))
-        .merge(power::router(power))
-        .merge(mix::router(mix))
-        .merge(trend::router(trend))
-        .merge(usual::router(usual))
-        .method_not_allowed_fallback(|| async { ApiError::METHOD }))
+    Ok((
+        europe::router(collector.clone())
+            .merge(explorer::router(store.clone()))
+            .merge(coverage::router(
+                store.clone(),
+                collector.keys,
+                coverage::CoverageCollection {
+                    offline,
+                    durable,
+                    recent_power: !offline && recent,
+                    history: !offline && durable && history.enabled(),
+                    history_days: history.days(),
+                    flow_days: history.flow_days(),
+                },
+            ))
+            .merge(price_chart::router(store.clone()))
+            .merge(history::router(store))
+            .merge(sweden::router(collector.clone()))
+            .merge(changes::router(collector, closing))
+            .merge(power::router(power))
+            .merge(mix::router(mix))
+            .merge(trend::router(trend))
+            .merge(usual::router(usual))
+            .method_not_allowed_fallback(|| async { ApiError::METHOD }),
+        health,
+    ))
 }
 
 /// How many sources have failed several times in a row and not answered since.

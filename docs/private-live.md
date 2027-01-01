@@ -175,13 +175,36 @@ October 2024 and are not used; capacity comes from JAO.
 
 A source that fails three times in a row is named in the log with the kind of
 failure, such as `HTTP 503` or `no answer in time`, and again when it answers.
-Both `GET /health/live` and `GET /health/ready` return HTTP 200 with the
-same JSON object: `status: "ok"`, `mode: "private-live"`, and
-`failing_sources` (a non-negative integer counting sources that are failing).
-They still answer 200 with failures present, since restarting the server does
-not bring a source back. An answer that arrives but cannot be understood is
-not counted there; its values are marked stale. These unversioned probes are
-separate from the dashboard's versioned OpenAPI contract.
+`GET /health/live` returns HTTP 200 while the process serves requests,
+with `status: "ok"`, `mode: "private-live"` and `failing_sources` (a
+non-negative count of hosts with repeated transport failures). `GET /health/ready`
+keeps those fields and additionally checks the actual database readers, required
+schema and representative table reads with a two-second deadline. It returns 503
+and `status: "unavailable"` when the retained data cannot be read. The check is
+read-only, is not a full database integrity scan and never contacts a provider.
+
+Readiness stays HTTP 200 (`status: "ok"`) with `degraded: true` when the
+readable cache can still serve data but persistence, source availability or a
+collector needs attention. Inspect `storage` (write enabled, unpersisted jobs,
+last committed write, last saved source answer, last write failure), `map` and
+`background` (worker state, last scheduler tick, attempted reads completed,
+in-flight count and last recorded error), `offline`, `durable` and
+`rights_current`. Timestamps and counters refer to this process since startup;
+null means not yet observed. A successful answer or completed attempt is not
+proof of measurement coverage, and the map's last completed attempt is not
+all its unrelated sources. The background's last failure describes its local
+scheduler/operation error, not every provider answer. See Coverage and
+individual series for actual values, source-specific availability and age.
+
+A stopped or stalled worker is a degradation, not an automatic restart signal.
+The map dispatcher is considered stalled after two minutes without a tick or
+15 minutes with outstanding reads but no completion; background work has a
+15-minute threshold to allow paced network calls. Intentional offline or
+configured-disabled workers are disabled, not stalled. Neither probe leaks
+credentials, source/job identifiers or database paths. These unversioned probes
+are separate from the dashboard's versioned OpenAPI contract. Restarting a
+healthy process does not bring a provider back; investigate degraded storage or
+scheduler state before choosing an operator action.
 
 ## Europe
 

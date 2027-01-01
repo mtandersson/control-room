@@ -35,8 +35,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let bind = bind_address()?;
     // Open pages hold a connection each, which the server waits for when it stops.
     let (close, closing) = watch::channel(false);
-    let live = live(bind, closing).await?;
-    let router = http::router_with_basemap(Basemap::from_environment()).merge(live);
+    let (live, health) = live(bind, closing).await?;
+    let router = http::router_with_health(Basemap::from_environment(), health).merge(live);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Control Room: http://{}", listener.local_addr()?);
     axum::serve(listener, router)
@@ -58,7 +58,7 @@ fn bind_address() -> Result<SocketAddr, std::net::AddrParseError> {
 async fn live(
     bind: SocketAddr,
     closing: watch::Receiver<bool>,
-) -> Result<axum::Router, Box<dyn std::error::Error>> {
+) -> Result<(axum::Router, live::Health), Box<dyn std::error::Error>> {
     // As text, because an error returned from main is printed by its fields.
     let flag = |name| live::flag(name, std::env::var_os(name)).map_err(|error| error.to_string());
     live::check_bind(bind, flag(live::REMOTE_OPT_IN)?).map_err(|error| error.to_string())?;
@@ -80,7 +80,8 @@ async fn live(
     }
     let epias = username.zip(password);
     let database = std::env::var_os(live::DATABASE);
-    let router = live::router(offline, key, fingrid, entsoe, epias, database, closing).await;
+    let router =
+        live::router_with_health(offline, key, fingrid, entsoe, epias, database, closing).await;
     Ok(router.map_err(|error| error.to_string())?)
 }
 

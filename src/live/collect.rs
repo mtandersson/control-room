@@ -468,8 +468,8 @@ impl Collector {
         self.specs.iter().filter(|s| s.job == spec.job)
     }
 
-    /// Reads the series and stores what it answers.
-    pub async fn refresh(&self, spec: &Spec) {
+    /// Reads the series and stores what it answers. Returns whether the attempt failed.
+    pub async fn refresh(&self, spec: &Spec) -> bool {
         let asked = Utc::now();
         if spec.own == Some(Source::Elpriset) && self.missing_prices(spec, asked).await.is_empty() {
             // Nothing to fill in for now.
@@ -483,7 +483,7 @@ impl Collector {
             if entry.standing() != before {
                 self.tell(spec, true);
             }
-            return;
+            return false;
         }
         let (back, requested, tried, whole) = {
             let cache = self.cache.lock().await;
@@ -504,6 +504,7 @@ impl Collector {
         };
         let mut tried = tried.filter(|_| !whole);
         let result = self.read(spec, back).await;
+        let mut failed = result.as_ref().is_none_or(|reply| reply.partial);
         let now = Utc::now();
         match result {
             Some(mut reply) => {
@@ -561,6 +562,7 @@ impl Collector {
                     entry.due = Some(now + spec.retry(now));
                 }
             }
+            failed |= entry.failed;
             entry.requested = None;
             entry.tried = tried;
             entry.retry_gap = if requested.is_some() {
@@ -573,6 +575,7 @@ impl Collector {
                 self.tell(spec, progress);
             }
         }
+        failed
     }
 
     /// Tells the open pages that the series has changed, or how far its reads
@@ -631,8 +634,9 @@ impl Collector {
     }
 
     /// Reads each series when it is due, for as long as the server runs.
-    pub async fn collect(self: Arc<Self>) {
+    pub async fn collect(self: Arc<Self>, worker: super::health::Worker) {
         loop {
+            worker.beat();
             let mut spacing = self.pace.spacing;
             if let Some(spec) = self.claim().await {
                 if spec.own.is_some() {
@@ -644,9 +648,10 @@ impl Collector {
                 }
                 let (this, id) = (self.clone(), spec.id.clone());
                 // Concurrent reads, spaced starts: a slow series holds up nobody.
+                let attempt = worker.attempt();
                 tokio::spawn(async move {
                     if let Some(spec) = this.specs.iter().find(|s| s.id == id) {
-                        this.refresh(spec).await;
+                        attempt.finish(this.refresh(spec).await);
                     }
                 });
             }
@@ -891,7 +896,10 @@ pub(super) mod tests {
         service.pace = Arc::new(Pace::of(std::time::Duration::from_millis(20), 1));
         let service = Arc::new(service);
         let started = std::time::Instant::now();
-        let task = tokio::spawn(service.clone().collect());
+        let task = tokio::spawn(service.clone().collect(super::super::health::Worker::new(
+            true,
+            std::time::Duration::from_secs(30),
+        )));
         while calls.load(Ordering::SeqCst) < 10 {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }

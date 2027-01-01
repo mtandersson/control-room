@@ -200,18 +200,21 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_fails_is_counted_until_the_source_answers() {
         let answers = Arc::new(AtomicUsize::new(0));
-        let app = crate::http::router().route(
-            "/synthetic-source",
-            get(move || {
-                let earlier = answers.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    match earlier {
-                        0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
-                        _ => (StatusCode::OK, "values"),
+        let store = crate::store::Store::in_memory().await.unwrap();
+        let health = super::super::health::Health::new(store, true, false, false);
+        let app = crate::http::router_with_health(crate::basemap::Basemap::unavailable(), health)
+            .route(
+                "/synthetic-source",
+                get(move || {
+                    let earlier = answers.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        match earlier {
+                            0..3 => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+                            _ => (StatusCode::OK, "values"),
+                        }
                     }
-                }
-            }),
-        );
+                }),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -227,10 +230,18 @@ mod tests {
                 assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
                 let body: serde_json::Value =
                     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-                assert_eq!(
-                    body,
-                    serde_json::json!({"failing_sources": down, "mode": "private-live", "status": "ok"}),
-                );
+                let base = serde_json::json!({"failing_sources": down, "mode": "private-live", "status": "ok"});
+                if path == "/health/live" {
+                    assert_eq!(body, base);
+                } else {
+                    for key in ["failing_sources", "mode", "status"] {
+                        assert_eq!(body[key], base[key]);
+                    }
+                    assert_eq!(body["storage"]["readable"], true);
+                    if down > 0 {
+                        assert_eq!(body["degraded"], true);
+                    }
+                }
             }
         }
 
