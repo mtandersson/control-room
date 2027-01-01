@@ -141,10 +141,10 @@ try {
   const old = await evaluate(`new Date(Math.floor(Date.now()/3600000)*3600000-720*3600000).toISOString()`);
   for(let i=0;i<100&&!historical.includes(old);i++) await delay(80);
   assert.ok(historical.includes(old),'real map requests selected thirty-day instant');
-  await until(`document.querySelector('.past-note')?.textContent.includes('Map shows live data')`);
+  await until(`document.querySelector('.frame-status')?.textContent.includes('Map shows live data')`);
   pauseHistory = null;
   resume(200);
-  await until(`!document.querySelector('.past-note').textContent.includes('loading')`);
+  await until(`!document.querySelector('.frame-status')`);
   const previousTime = await evaluate(`document.querySelector('.past-note').firstChild.textContent.trim()`);
   assert.match(previousTime, /GMT/);
   assert.ok(!historical.includes(new Date(Date.parse(old)+3600000).toISOString()),'stored-only range does not prefetch neighbors');
@@ -154,11 +154,11 @@ try {
   const oldest = new Date(Date.parse(old)-60*24*3600000).toISOString();
   for(let i=0;i<100&&!historical.includes(oldest);i++) await delay(80);
   assert.ok(historical.includes(oldest),'real map requests selected ninety-day instant');
-  assert.ok(await evaluate(`document.querySelector('.past-note').textContent.includes('Map shows ' + ${JSON.stringify(previousTime)})`));
+  assert.ok(await evaluate(`document.querySelector('.frame-status').textContent.includes('Map shows ' + ${JSON.stringify(previousTime)})`));
   pauseHistory = null;
   resume(503);
-  await until(`document.querySelector('.past-note .error') !== null`);
-  assert.ok(await evaluate(`!document.querySelector('.past-note').textContent.includes('Map shows')`));
+  await until(`document.querySelector('.frame-status.error') !== null`);
+  assert.ok(await evaluate(`!document.querySelector('.frame-status').textContent.includes('Map shows')`));
   const beforeZoom = timelineProduction.length;
   await until("document.querySelector('.maplibregl-ctrl-zoom-in')!==null");
   await evaluate("[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Nordics').click()");
@@ -243,7 +243,7 @@ try {
     // The full timestamp and the relative label coexist even during a drag.
     await touch('touchStart',await point(0)); await until(visible);
     await touch('touchMove',await point(168)); await assertLabel(168,'−7d'); await aligned(168);
-    await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
+    await until(`!document.querySelector('.frame-status')`);
     assert.ok(await evaluate(`document.querySelector('.time-bar output').getBoundingClientRect().bottom <= ${tooltip}.getBoundingClientRect().top + 1`));
     await checkMobile(width,true);
     await touch('touchEnd');
@@ -252,7 +252,7 @@ try {
     await selectRange(90); await until(`Number(${input}.min)===-2160`);
     await evaluate(`${input}.focus()`);
     await key('Home','Home',36); await assertLabel(2160,'−90d'); await aligned(2160);
-    await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
+    await until(`!document.querySelector('.frame-status')`);
     assert.match(await evaluate("document.querySelector('.time-bar output').textContent"),/\d{4}, \d{2}:\d{2} GMT[+-]\d+.*stored data only/);
     assert.ok(await evaluate(`document.querySelector('.time-bar output').getBoundingClientRect().bottom <= ${tooltip}.getBoundingClientRect().top + 1`));
     await checkMobile(width,true);

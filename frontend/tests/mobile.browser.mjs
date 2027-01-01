@@ -33,7 +33,7 @@ const target = (await (await fetch(new URL('/json', debug))).json()).find(p => p
 assert.ok(target);
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
-let id=0;
+let id=0, holdFrame=null;
 const replies=new Map(), foreign=[], exceptions=[];
 async function call(method, params={}) {
   const key=++id;
@@ -52,6 +52,7 @@ ws.addEventListener('message',event=>{
   async function intercept(){
     if(url.origin!==app.origin){foreign.push(url.origin);await call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});return;}
     if(url.pathname==='/api/v1/live/changes'){await call('Fetch.fulfillRequest',{requestId,responseCode:503});return;}
+    if(holdFrame && url.pathname==='/api/v1/live/europe' && url.searchParams.has('at')) await holdFrame;
     const response=responses[url.pathname];
     if(!response){await call('Fetch.continueRequest',{requestId});return;}
     await call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'},{name:'Cache-Control',value:'no-store'}],body:Buffer.from(JSON.stringify(response(url.searchParams))).toString('base64')});
@@ -77,7 +78,7 @@ async function open(path='/'){
   if(onlineOffer)await until(`document.querySelector('.online-choice button')?.getAttribute('aria-pressed')==='false'`);
   await until(`document.querySelector('.map canvas')?.getBoundingClientRect().height>0`);
 }
-const selectors=['.map-wrap','.map-buttons','.maplibregl-ctrl-top-right','.flow-choice','.past-note','.time-bar button:last-child','.legend','.legend strong','.legend .more','.legend .map-scale','.map-detail-panel','.panel-head button','.panel-head h2','.topbar','.brand','.top-meta','nav[aria-label="Views"]','.time-bar'];
+const selectors=['.map-wrap','.map-buttons','.maplibregl-ctrl-top-right','.flow-choice','.past-note','.frame-status','.time-bar button:last-child','.legend','.legend strong','.legend .more','.legend .map-scale','.map-detail-panel','.panel-head button','.panel-head h2','.topbar','.brand','.top-meta','nav[aria-label="Views"]','.time-bar'];
 const metrics=()=>evaluate(`(()=>{const box=s=>{const e=document.querySelector(s);if(!e || getComputedStyle(e).display==='none')return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom,scroll:e.scrollWidth,client:e.clientWidth,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}};return {width:innerWidth,height:innerHeight,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight,boxes:Object.fromEntries(${JSON.stringify(selectors)}.map(s=>[s,box(s)]))}})()`);
 const capture=async (name)=>{
   const m=await metrics();
@@ -130,7 +131,7 @@ const earlierByTouch=async(landscape=false)=>{
   if(landscape||onlineOffer){await evaluate('window.scrollTo(0,document.documentElement.scrollHeight)');await delay(100);}
   await tap(earlier);await until(`document.querySelector('.past-note')!==null`);
   if(landscape||onlineOffer){await evaluate('window.scrollTo(0,0)');await delay(100);}
-  await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
+  await until(`!document.querySelector('.frame-status')`);
 };
 const backByTouch=async()=>{
   await evaluate('window.scrollTo(0,document.documentElement.scrollHeight)');
@@ -176,7 +177,22 @@ try {
       assert.ok(await evaluate(`(()=>{const e=document.querySelector('.online-choice button'),r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`),'optional map choice remains reachable without being activated');
       await evaluate('window.scrollTo(0,0)');await delay(100);
     }
-    await earlierByTouch();
+    if(w===320 && !localBasemap){
+      let release;
+      holdFrame=new Promise(resolve=>{release=resolve;});
+      await tap(earlier);
+      await until("document.querySelector('.frame-status')!==null");
+      await tap('.legend .more');
+      await until("document.querySelector('.legend.open')!==null");
+      const pending=(await metrics()).boxes;
+      assert.ok(pending['.frame-status'].hit && disjoint(pending['.frame-status'],pending['.legend']));
+      await tap('.legend .more');
+      holdFrame=null;
+      release();
+      await until("!document.querySelector('.frame-status')");
+    }else{
+      await earlierByTouch();
+    }
     checkLayout(await capture(`${w}x${h}-past`),{historical:true});
     await tap('.legend .more');await until(`document.querySelector('.legend .more').getAttribute('aria-expanded')==='true'`);
     checkLayout(await capture(`${w}x${h}-legend-open`),{historical:true});

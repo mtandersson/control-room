@@ -9,7 +9,7 @@
   import TimeScrubber from './TimeScrubber.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
-  import { formatInstant } from './model';
+  import { HISTORY_REVISION_NOTE, formatInstant } from './model';
   import { findLink, linkFrame } from './link-model';
   import { HISTORY_RANGES, KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
@@ -34,6 +34,13 @@
       onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
       {#snippet overlay()}
+        {#if data.loading}
+          <div class="frame-status" role="status">
+            Loading… Map shows {data.past ? formatInstant(new Date(data.drawnAt).toISOString()) : 'live data'}
+          </div>
+        {:else if data.when !== null && data.pastError}
+          <div class="frame-status error" role="alert">{data.pastError}</div>
+        {/if}
         <ChoiceGroup variant="flow" label="Which flows to draw" choices={[{value:false,label:'Largest flows'},{value:true,label:'All flows'}]} value={allFlows} onchoose={choice => allFlows=choice}/>
         <div class={['legend', legendOpen && 'open']}>
           <strong>Price, €/MWh</strong>
@@ -47,7 +54,7 @@
           </div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–89 %</span><span><b style:background={theme.full}></b>≥90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
-          {#if data.when !== null}<p class="revision-note">Stored history · latest retained revisions.</p>{/if}
+          {#if data.when !== null}<p class="revision-note">{HISTORY_REVISION_NOTE}</p>{/if}
           {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if data.europe?.progress.failed}<p>{data.europe.progress.failed} series will be retried.</p>{/if}
           {#if data.europeError}<p class="error">Prices and flows: {data.europeError}</p>{/if}
@@ -69,13 +76,8 @@
           {#each HISTORY_RANGES as days}<option value={days} disabled={!data.canShowRange(days)}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
         </select>
       </label>
-      <output class={{ 'past-note': data.when !== null }} aria-live="polite">
+      <output aria-busy={data.loading} class={{ 'past-note': data.when !== null }} aria-live="polite">
         {selectedTime}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}
-        {#if data.loading}
-          <small> · loading… Map shows {data.past ? formatInstant(new Date(data.drawnAt).toISOString()) : 'live data'}</small>
-        {:else if data.when !== null && data.pastError}
-          <small class="error"> · {data.pastError}</small>
-        {/if}
       </output>
     </div>
     <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= data.historyHours} onclick={() => onMapStep(data.hoursBack + 1)}>‹</button>
@@ -96,6 +98,27 @@
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
+  /* Pending frame labels must not resize the timeline or the drawer. */
+  .frame-status {
+    position: absolute;
+    top: 56px;
+    left: 8px;
+    max-width: calc(100% - 60px);
+    z-index: 5;
+    padding: 5px 8px;
+    background: var(--card);
+    border-radius: 6px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  @media (min-width: 681px) {
+    .with-panel .frame-status { max-width: calc(100% - 440px * var(--s, 1)); }
+  }
+  @media (max-width: 680px) {
+    .frame-status { max-height: 48px; overflow: auto; }
+    .map-stage:not(.with-panel) .frame-status { top: 104px; }
+    .with-past .frame-status ~ .legend { max-height: calc(100% - 202px); }
+  }
   .past-note { color: var(--map-warn); font-weight: 600; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   /* On desktop these two items keep their original places in the flex bar. */

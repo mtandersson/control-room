@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   /** The shared map drawer, irrespective of the selected object. */
-  let { historical, variant, label, title, onClose, children }: {
-    historical: boolean; variant: 'zone-panel'|'link-panel'; label: string; title: string; onClose: () => void; children: Snippet;
+  let { variant, label, title, onClose, children }: {
+    variant: 'zone-panel'|'link-panel'; label: string; title: string; onClose: () => void; children: Snippet;
   } = $props();
   let headerHeight = $state(0);
 </script>
@@ -11,7 +11,6 @@
     <h2 tabindex="-1">{title}</h2>
     <button type="button" aria-label="Close panel" onclick={onClose}>×</button>
   </div>
-  {#if historical}<small>Stored history · latest retained revisions.</small>{/if}
   {@render children()}
 </aside>
 <style>
