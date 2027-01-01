@@ -15,13 +15,14 @@
   import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
-  import { arrowLayout, atLeast, halfway, placeZones } from './flow-layout';
+  import { arrowLayout, placeZones } from './flow-layout';
   import type { MapLayout } from './flow-layout';
   import layoutFile from './assets/flow-arrows.json';
   import { observedFor, observedShare, connectionMagnitude } from './connection-capacity';
   const flowShare = (border: Border) => (observed ? observedShare(border) : border.capacity?.share);
   import { capacityName } from './europe-model';
-  import { pairAnchors, screenGlyph } from './flow-anchors';
+  import { projectFlow, type ProjectedLink } from './flow-projection';
+  import { pairAnchors } from './flow-anchors';
   import type { Coordinate } from './flow-anchors';
   import type { MapSnapshot, Border } from './model';
   import { selectLabels } from './marker-layout';
@@ -311,76 +312,22 @@
     !allFlows &&
     border.id !== selectedSeries &&
     isMinorFlow(border.flow.value, flowShare(border), effectiveZoom(currentMap));
-  function placedLink(currentMap: GLMap, a: string, b: string, value: number | null) {
-    const placed = placedArrow(a, b, value);
-    if (!placed) return null;
-    const points = atLeast(
-      placed.path.map((p) => {
-        const q = currentMap.project(p);
-        return [q.x, q.y] as Coordinate;
-      }),
-      34 * display,
-    );
-    const center = placed.label
-      ? (() => {
-          const q = currentMap.project(placed.label);
-          return [q.x, q.y] as Coordinate;
-        })()
-      : halfway(points);
-    const at = (p: Coordinate) => currentMap.unproject(p).toArray() as Coordinate;
-    const [from, to] = points.slice(-2);
-    const midpoint = currentMap.unproject(center);
-    const kind: 'arrow' | 'zero' | 'missing' = value === null ? 'missing' : value === 0 ? 'zero' : 'arrow';
-    const path = kind === 'zero' ? [at(center), at(center)] : points.map(at);
-    return {
-      midpoint,
-      bearing: (Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI,
-      pixel: center,
-      path,
-      head: at(kind === 'zero' ? center : to),
-      kind,
-      placement: 'file' as 'file' | 'boundary' | 'gap',
-    };
-  }
-  function projectedLink(
-    currentMap: GLMap,
-    a: MapSnapshot['zones'][number],
-    b: MapSnapshot['zones'][number],
-    value: number | null,
-  ) {
-    // The arrow file has each border's own path. A border it lacks gets an arrow
-    // where the two zones meet.
-    const placed = placedLink(currentMap, a.id, b.id, value);
-    if (placed) return placed;
-    const anchor = getPairAnchor(a.id, b.id);
-    if (!anchor) return null;
-    const glyph = screenGlyph(
-      anchor,
-      (p) => {
-        const q = currentMap.project(p);
-        return [q.x, q.y];
-      },
+  function projectedLink(currentMap: GLMap, { a, b, flow: { value } }: Border) {
+    return projectFlow(
+      placedArrow(a, b, value),
+      () => getPairAnchor(a, b),
       value,
+      display,
+      (point) => {
+        const { x, y } = currentMap.project(point);
+        return [x, y];
+      },
+      (point) => {
+        const { lng, lat } = currentMap.unproject(point);
+        return [lng, lat];
+      },
     );
-    if (!glyph) return null;
-    const midpoint = currentMap.unproject(glyph.center);
-    // Zero is a dot, not even a short line. A degenerate screen segment is
-    // used only for label collision avoidance around the dot.
-    const path: Coordinate[] =
-      glyph.kind === 'zero'
-        ? [midpoint.toArray() as Coordinate, midpoint.toArray() as Coordinate]
-        : [glyph.start, glyph.end].map((p) => currentMap.unproject(p).toArray() as Coordinate);
-    return {
-      midpoint,
-      bearing: glyph.bearing,
-      pixel: glyph.center,
-      path,
-      head: currentMap.unproject(glyph.kind === 'zero' ? glyph.center : glyph.head).toArray() as Coordinate,
-      kind: glyph.kind,
-      placement: anchor.kind as 'file' | 'boundary' | 'gap',
-    };
   }
-  type ProjectedLink = NonNullable<ReturnType<typeof projectedLink>>;
   type Net = ReturnType<typeof localNet>;
   const netCache = new Map<string, { value: ReturnType<typeof localNetSeries> | null; expires: number }>();
   let visibleIds = $state('');
@@ -611,10 +558,8 @@
     const segments: ScreenSegment[] = [];
     const byId = new Map((view.data?.zones ?? []).map((zone) => [zone.id, zone]));
     for (const border of view.data?.borders ?? []) {
-      const a = byId.get(border.a),
-        b = byId.get(border.b);
-      if (!a || !b || tooSmall(currentMap, border)) continue;
-      const link = projectedLink(currentMap, a, b, border.flow.value);
+      if (!byId.has(border.a) || !byId.has(border.b) || tooSmall(currentMap, border)) continue;
+      const link = projectedLink(currentMap, border);
       if (!link) continue;
       const path = link.path.map((point) => currentMap.project(point));
       for (let i = 1; i < path.length; i++)
@@ -725,10 +670,8 @@
       height = container.clientHeight;
     const projected = new Map<string, ProjectedLink>();
     for (const border of data?.borders ?? []) {
-      const a = byId.get(border.a),
-        b = byId.get(border.b);
-      if (!a || !b || tooSmall(currentMap, border)) continue;
-      const link = projectedLink(currentMap, a, b, border.flow.value);
+      if (!byId.has(border.a) || !byId.has(border.b) || tooSmall(currentMap, border)) continue;
+      const link = projectedLink(currentMap, border);
       if (link) projected.set(border.id, link);
     }
     const zoneCandidates: LabelCandidate[] = [];
@@ -833,11 +776,9 @@
     const links: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
     const arrows: FeatureCollection<GeoPoint> = { type: 'FeatureCollection', features: [] };
     for (const border of data?.borders ?? []) {
-      const a = byId.get(border.a),
-        b = byId.get(border.b);
-      if (!a || !b || tooSmall(currentMap, border)) continue;
+      if (!byId.has(border.a) || !byId.has(border.b) || tooSmall(currentMap, border)) continue;
       const reading = border.flow.value,
-        link = projectedLink(currentMap, a, b, reading);
+        link = projectedLink(currentMap, border);
       if (!link) continue;
       const selectedPair = isSelectedFlow(border, active, activeSeries);
       const level = loadLevel(flowShare(border));
@@ -943,6 +884,7 @@
   // exact series identity even when paths overlap.
   function pickFlow(currentMap: GLMap, point: { x: number; y: number }): string | undefined {
     if (!onSelectBorder || !lastView) return;
+    // Pick the rendered layers so hit testing follows the projected path, head or zero dot.
     const hits = currentMap.queryRenderedFeatures(
       [
         [point.x - 4, point.y - 4],
@@ -1057,7 +999,7 @@
         const border = snapshot?.borders.find((item) => item.id === series);
         const a = snapshot?.zones.find((item) => item.id === border?.a),
           b = snapshot?.zones.find((item) => item.id === border?.b);
-        const link = border && a && b ? projectedLink(map, a, b, border.flow.value) : null;
+        const link = border && a && b ? projectedLink(map, border) : null;
         if (link) point = { x: link.pixel[0], y: link.pixel[1] };
       }
       if (!point) return;

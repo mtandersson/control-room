@@ -631,6 +631,27 @@ try {
   const wallBar=await evaluate(`(()=>{const track=document.querySelector('.wall-panel .link .track'), i=track.querySelector('i'), legend=document.querySelector('.wall-panel .scale');return {share:track.parentElement.querySelector('b').textContent,ratio:i.getBoundingClientRect().width/track.getBoundingClientRect().width,level:i.className,legend:legend.textContent,height:getComputedStyle(legend.querySelector('i')).height};})()`);
   assert.ok(Math.abs(wallBar.ratio-.95)<.01 && wallBar.level.includes('full') && !wallBar.legend.includes('no price') && Math.abs(parseFloat(wallBar.height)-10)<.1,JSON.stringify(wallBar));
 
+  // The wall has no interactive drawer. Its flow markers must still follow
+  // the projected lines when the map refits the Nordic viewport.
+  const wallFlow = `(() => {
+    const marker = document.querySelector('.wall-map .flow-marker[data-border=SE3-SE4]');
+    if (!marker || !marker.textContent.includes('3,800')) return null;
+    const map = document.querySelector('.wall-map .map').getBoundingClientRect();
+    const box = marker.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    if (!box.width || !box.height || x < map.left || x > map.right || y < map.top || y > map.bottom) return null;
+    return { width: map.width, x, y };
+  })()`;
+  await until(wallFlow);
+  const originalFlow = await evaluate(wallFlow);
+  await screen(1680, 1050);
+  await until(`(() => {
+    const resized = ${wallFlow};
+    return resized && resized.width !== ${originalFlow.width} &&
+      (resized.x !== ${originalFlow.x} || resized.y !== ${originalFlow.y});
+  })()`);
+  await screen(1440, 900);
+
   // Towns are named once the map is zoomed in, and not before.
   await open(); await until(`document.querySelector('.maplibregl-ctrl-zoom-in')!==null && document.querySelector('.zone-marker')!==null`);
   assert.equal(await evaluate(`document.querySelectorAll('.place-marker').length`), 0);
