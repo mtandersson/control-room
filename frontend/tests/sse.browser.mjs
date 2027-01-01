@@ -117,6 +117,29 @@ try {
   rejectStreams=true; streams[1].end(); price=91;
   await until('polling catches up while SSE fails',()=>evaluate(`document.querySelector('.zone-marker[data-zone=SE4] span')?.textContent === '91'`),18_000);
   assert.ok(failedStreams>=2,'the stream genuinely failed during fallback');
+  // Leave the failed stream behind, then traverse the same entries twice.
+  const visit = name => evaluate(`[...document.querySelectorAll('nav button')].find(b=>b.textContent===${JSON.stringify(name)}).click()`);
+  const visible = selector => until(selector,()=>evaluate(`!!document.querySelector('${selector}')`));
+  await visit('Coverage');
+  await visible('.coverage-view .matrix');
+  rejectStreams=false;
+  next=900_000;
+  const before=[europeReads,swedenReads,streams.length];
+  await visit('Sources');
+  await visible('#sources-heading');
+  await evaluate('history.back()');
+  await visible('.coverage-view .matrix');
+  assert.deepEqual([europeReads,swedenReads,streams.length],before,'static navigation starts no live readers');
+  await evaluate('history.back()');
+  await until('one new subscription',()=>streams.length===3);
+  write(streams[2],[]);
+  await shows(91);
+  await evaluate('history.forward()');
+  await visible('.coverage-view .matrix');
+  await until('leaving Map closes the active subscription',()=>streams[2].destroyed);
+  await evaluate('history.back()');
+  await until('one replacement subscription',()=>streams.length===4);
+  assert.equal(streams.filter(stream=>!stream.destroyed).length,1);
   assert.deepEqual(foreign,[]); assert.deepEqual(exceptions,[]);
   console.log('NOTE delayed first SSE subscription, no-op heartbeats, unrelated family, in-flight coalescing, fixed history, missed-event reconnect and real polling fallback passed');
 } finally { ws.close(); for (const stream of streams) stream.destroy(); proxy.closeAllConnections(); proxy.close(); }

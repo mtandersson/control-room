@@ -23,17 +23,16 @@
   import { liveZone } from './live-model';
   import { dayStart, formatInstant } from './model';
   import { calendarWindow } from './area-chart';
-  import { defaultChart, readTimeRoute, writeTimeRoute, timeView, type AreaChartState } from './time-route';
+  import { defaultChart, writeTimeRoute, timeView, type AreaChartState } from './time-route';
   import { priceScale } from './price-scale';
   import type { ScaleMode } from './price-scale';
   import { flag, oneOf, recall, remember } from './remember';
   import { initialThemeMode, systemTheme, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
-  const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data'],['coverage','Coverage'],['sources','Sources']] as const;
-  type View = typeof VIEWS[number][0]|'wall';
-  const viewFrom = () => { const asked = new URLSearchParams(location.search).get('view'); return asked === 'wall' ? asked : VIEWS.find(([id]) => id === asked)?.[0] ?? 'map'; };
-  let view = $state<View>(viewFrom());
+  import { VIEWS, canRefreshEurope, readDashboardRoute, usesLiveReaders, type View } from './dashboard-route';
+
+  let view = $state<View>('map');
   // Phones in landscape can be wider than the portrait breakpoint. Do not
   // replace desktop tabs just because a desktop window happens to be short.
   const mobileQuery = window.matchMedia('(max-width: 680px), (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse)');
@@ -55,23 +54,36 @@
   let width = $state(1440);
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
-  const data = new LiveData(() => view === 'map' || view === 'area', () => panel || view === 'area', () => view === 'area');
+  const data = new LiveData(() => timeView(view), () => panel || view === 'area', () => view === 'area');
   let zoneFrequency = $derived(view==='area'||view==='history'||view==='map'&&panel);
   let headerArea = $derived(zoneFrequency?gridArea(data.zoneId):overviewArea);
   let chooseOverviewArea = $derived(zoneFrequency?undefined:(area:GridArea)=>overviewArea=area);
-  // The audit is stored-only and the catalogue is static. Neither should
-  // start or keep the normal map/frequency/SSE readers running.
-  const liveReads = $derived(view !== 'coverage' && view !== 'sources');
+  const liveReads = $derived(usesLiveReaders(view));
+  const refreshEurope = $derived(canRefreshEurope(view, data.when ?? data.future));
   $effect(() => { if (liveReads) return untrack(() => data.start()); });
   let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme, scaleMode));
-  // A link that names a zone wins over the saved one. Set before the views are
-  // built, so that none of them first sees the saved zone.
-  data.zone = new URLSearchParams(location.search).get('zone') || recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value));
-  const initialTime=readTimeRoute(new URL(location.href),viewFrom(),data.now);
-  data.restoreTime(initialTime.at,initialTime.mapDays);
-  let chartState=$state<AreaChartState>(initialTime.chart);
-  let routeError=$state(initialTime.error);
-  let invalidTime=$state(!!initialTime.error && initialTime.at===null && new URLSearchParams(location.search).has('at'));
+  let chartState = $state<AreaChartState>(defaultChart());
+  let routeError = $state('');
+  let invalidTime = $state(false);
+
+  function restoreRoute(fallbackZone: string) {
+    const route = readDashboardRoute(new URL(location.href), data.now, fallbackZone);
+    view = route.view;
+    panel = route.panel;
+    data.zone = route.zone;
+    // Keep the map instant when visiting a view without time controls.
+    // Future deliveries and chart zoom belong to Areas alone.
+    if (timeView(view)) data.restoreTime(route.at, route.mapDays);
+    else data.areaFuture = null;
+    if (view === 'area') chartState = route.chart;
+    routeError = route.error;
+    invalidTime = route.invalidTime;
+    return route;
+  }
+
+  // Only a new document needs the saved preference. Back/Forward without
+  // a zone preserves the current selection and closes the map drawer.
+  restoreRoute(recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value)));
   function clearRouteError(){routeError='';invalidTime=false;}
   function alignChart(at:number|null){
     if(at===null)return;
@@ -130,13 +142,17 @@
     closeMenu();
     if (next !== 'area') data.areaFuture = null;
     if (next === 'area' && view !== 'area') alignChart(data.chosen);
-    address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && next !== 'sources' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
+    address(next, false);
+    view = next;
+    panel = false;
+    clearLink(refreshEurope);
+    window.scrollTo(0, 0);
   }
   setContext(sourcesNavigation, () => { show('sources'); void tick().then(() => document.getElementById('sources-heading')?.focus()); });
   function selectZone(id: string) {
     chosenLink = null; data.linkZone = null;
     data.zone = liveZone(id);
-    if (!(view === 'area' && (data.when !== null || data.future !== null))) data.readEurope();
+    if (refreshEurope) data.readEurope();
     if (view === 'map') { panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
   }
   // The wall view fills the screen when the browser allows it. Opened by its
@@ -196,20 +212,13 @@
     const restore = () => {
       closeMenu(!!navElement?.contains(document.activeElement));
       const before = data.seriesZone;
-      view = viewFrom(); if (view !== 'area') data.areaFuture = null; clearLink(false);
-      const route=readTimeRoute(new URL(location.href),view,data.now);
-      if(timeView(view)){
-        data.restoreTime(route.at,route.mapDays);
-        if(view==='area')chartState=route.chart;
+      clearLink(false);
+      const route = restoreRoute(data.zone);
+      const missingLiveSeries = timeView(view) && route.at === null && data.europe?.series_zone !== data.seriesZone;
+      if (refreshEurope && (before !== data.seriesZone || route.explicitZone || missingLiveSeries)) {
+        data.readEurope();
       }
-      routeError=route.error;invalidTime=!!route.error&&route.at===null&&new URLSearchParams(location.search).has('at');
-      const asked = new URLSearchParams(location.search).get('zone');
-      if (asked) data.zone = asked;
-      if (view !== 'coverage' && view !== 'sources' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked || timeView(view) && route.at===null && data.europe?.series_zone!==data.seriesZone)) data.readEurope();
-      panel = view === 'map' && !!asked;
     };
-    const initial = new URLSearchParams(location.search).get('zone');
-    if (initial) panel = view === 'map';
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (menuOpen) { event.preventDefault(); closeMenu(true); return; }
@@ -268,10 +277,10 @@
         {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
       {/if}
     </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && view !== 'sources'}{#if data.future !== null}<FrequencyChip frequency={null} area={headerArea} future/>{:else if data.when === null}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={headerArea} chooseArea={chooseOverviewArea}/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area={headerArea} compact chooseArea={chooseOverviewArea}/>{/if}{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if liveReads}{#if data.future !== null}<FrequencyChip frequency={null} area={headerArea} future/>{:else if data.when === null}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={headerArea} chooseArea={chooseOverviewArea}/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area={headerArea} compact chooseArea={chooseOverviewArea}/>{/if}{/if}</div>
   </header>
   {#if routeError}<div class="route-notice" role="alert">{routeError}{#if invalidTime} Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button></div>{/if}
-  {#if liveReads && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
+  {#if refreshEurope && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:connectionScale bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
       onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show} onMapStep={mapStep} onMapRange={mapRange} onMapCommit={commitMapTime} onNow={followNow}/>
