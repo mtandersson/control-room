@@ -138,11 +138,12 @@ async function answer({ requestId, request }) {
   requests.push(url.pathname + url.search);
   const respond = answers[url.pathname];
   if (!respond) unanswered.push(url.pathname);
-  const { status = 200, body, events } = respond ? await respond(url.searchParams, request) : { status: 404 };
+  const { status = 200, body, events, settled } = respond ? await respond(url.searchParams, request) : { status: 404 };
   // The page may have moved on and dropped the request.
   await call('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: [{ name: 'Content-Type', value: events ? 'text/event-stream' : 'application/json' }],
     ...(events && { body: Buffer.from(events.map(answers => `data: ${JSON.stringify(answers)}\n\n`).join('')).toString('base64') }),
     ...(body && { body: Buffer.from(JSON.stringify(body)).toString('base64') }) }).catch(() => {});
+  settled?.(); // Also when the page already cancelled this held answer.
 }
 async function call(method, params = {}) {
   const key = ++id;
@@ -298,6 +299,19 @@ try {
   assert.ok(requests.slice(linkStart).includes('/api/v1/live/europe?zone=SE_1'));
   await click('.link-panel button','×'); await until(`document.querySelector('.link-panel')===null`);
   await click('.flow-choice button','Largest flows');
+  // Production must render immediately while the independent normal request
+  // is genuinely pending. Control each response so a slow map can't skip the
+  // state we want to inspect.
+  let baselineReads = 0, releaseMissing, releaseReading, releaseNormal;
+  const missingBaseline = new Promise(resolve => { releaseMissing = resolve; });
+  const readingBaseline = new Promise(resolve => { releaseReading = resolve; });
+  const validBaseline = new Promise(resolve => { releaseNormal = resolve; });
+  answers = {...normal, '/api/v1/live/usual': async query=>{
+    const zone=query.get('zone');
+    if (++baselineReads===1) { await missingBaseline; return {body:{...usual(zone),types:[],next_change_ms:1000}}; }
+    if (baselineReads===2) { await readingBaseline; return {body:{...usual(zone),types:[],reading:true,next_change_ms:1000}}; }
+    await validBaseline; return {body:usual(zone)};
+  }};
   await click('.zone-marker[data-zone=SE4]');
   await until(`document.querySelector('.zone-panel')?.textContent.includes('Nuclear') && document.querySelector('.zone-panel svg')!==null`);
   assert.equal(await query('zone'), 'SE4');
@@ -306,8 +320,43 @@ try {
   assert.match(await text('.zone-panel .now'), /^84 /);
   assert.match(await text('.zone-panel .connections'), /from SE3\s*3,800\s*95 %/);
   assert.ok(requests.includes('/api/v1/live/production?zone=SE4'));
-  // What is below normal is said in words too, and what is missing is not zero.
+  const normalIndicator='.zone-panel .production-head .normal-indicator';
+  const normalHeading='.zone-panel .production-head';
+  const normalMarkers='.zone-panel .production-bars .track b';
+  const barsReading=()=>evaluate(`Array.from(document.querySelectorAll('.zone-panel .production-bars li')).map(li=>[li.querySelector('.name').textContent.trim(),li.querySelector('strong').textContent.trim()])`);
+  await until(`document.querySelector('${normalIndicator}').classList.contains('waiting') && document.querySelector('${normalHeading} [role=status]').textContent.includes('Reading normal production data')`);
+  assert.equal(await evaluate(`document.querySelectorAll('${normalMarkers}').length`),0);
+  const actualWhileWaiting=await barsReading();
+  assert.ok(actualWhileWaiting.some(([type,mw])=>type==='Nuclear'&&mw==='6,400'));
+  const headerWhileWaiting=await panelRect(normalHeading);
+  releaseMissing();
+  await until(`!document.querySelector('${normalIndicator}').classList.contains('waiting') && document.querySelector('${normalHeading} [role=status]').textContent.includes('No comparable normal production data')`);
+  assert.deepEqual(await barsReading(),actualWhileWaiting);
+  assert.deepEqual((await panelRect(normalHeading)).slice(0,4),headerWhileWaiting.slice(0,4));
+  assert.equal(await evaluate(`document.querySelectorAll('${normalMarkers}').length`),0);
+  releaseReading();
+  await until(`document.querySelector('${normalIndicator}').classList.contains('waiting') && document.querySelector('${normalHeading} [role=status]').textContent.includes('Reading earlier years')`);
+  assert.deepEqual((await panelRect(normalHeading)).slice(0,4),headerWhileWaiting.slice(0,4));
+  // The compact heading reserves identical geometry and fits a phone. Reduced
+  // motion turns the waiting glyph into a visible static dotted circle.
+  await screen(320,568,true);
+  await until(`innerWidth===320 && document.querySelector('${normalIndicator}').classList.contains('waiting')`);
+  const mobileHeader=await panelRect(normalHeading);
+  assert.ok(await evaluate(`document.querySelector('${normalHeading}').scrollWidth<=document.querySelector('${normalHeading}').clientWidth+1`));
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'},{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('${normalIndicator}')).animationName`),'none');
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('${normalIndicator}')).borderTopStyle`),'dotted');
+  await theme('dark');
+  releaseNormal();
+  // Available real normal markers replace the waiting glyph without moving the
+  // actual production heading; values still use their original actual MW.
   await until(`/Nuclear.*below normal, 6,400/s.test(document.querySelector('.zone-panel').textContent)`);
+  assert.ok(await evaluate(`Array.from(document.querySelectorAll('.zone-panel .production-bars li')).some(li=>li.textContent.includes('Nuclear')&&li.querySelector('.track b')&&li.title.includes('Normal for the hour: 6,900 MW'))`));
+  assert.equal(await evaluate(`document.querySelector('${normalIndicator}').classList.contains('waiting')`),false);
+  assert.deepEqual((await panelRect(normalHeading)).slice(0,4),mobileHeader.slice(0,4));
+  await screen(1440,900); await until(`innerWidth===1440`);
+  answers = {...normal};
+  // What is below normal is said in words too, and what is missing is not zero.
   assert.match(await text('.zone-panel'), /Wind\s*—\s*Not reported since/);
   assert.match(await text('.zone-panel'), /Offshore wind\s*512\s*Incomplete, without TenneT/);
   await escape(); await until(`document.querySelector('.zone-panel')===null`);
@@ -861,6 +910,7 @@ try {
   assert.equal(historyCalls.length,1);
   assert.match(await text('.power-slot .status-overlay'),/Previous live readings/);
   assert.equal(await evaluate("document.querySelector('.power-slot .retained').inert && document.querySelector('.power-slot .retained').getAttribute('aria-hidden')==='true'"),true);
+  assert.equal(await evaluate("document.querySelector('.power-slot .retained .normal-indicator.waiting')===null"),true,'old retained values do not spin for the newly selected hour');
   const loadingLayout=await powerLayout();
   assert.deepEqual(loadingLayout.drawer,liveLayout.drawer);
   assert.equal(loadingLayout.power[3],liveLayout.power[3],'pending history retains the previous power slot height');
@@ -1061,11 +1111,14 @@ try {
   const oldest = iso(clock - HOUR/2 - 168*HOUR);
   const pinned = await call('Page.addScriptToEvaluateOnNewDocument',{source:`Date.now=()=>${clock}`});
   const firstOpen = [];
+  let releaseFirstHistory;
+  const firstHistory = new Promise(resolve=>{releaseFirstHistory=resolve;});
   answers = {
     ...normal,
-    '/api/v1/live/zone-history': query => {
+    '/api/v1/live/zone-history': async query => {
       const zone = query.get('zone'), at = query.get('at');
       firstOpen.push({zone,at});
+      if(at===oldest) await firstHistory;
       return {body:storedFrame(zone,at,at===oldest ? 6 : 3)};
     },
     '/api/v1/live/europe': query => {
@@ -1077,7 +1130,10 @@ try {
   };
   await open('/?zone=SE4&at='+encodeURIComponent(oldest));
   await call('Page.removeScriptToEvaluateOnNewDocument',{identifier:pinned.identifier});
+  await until(`document.querySelector('.power-slot .production-head h3')?.textContent.includes('Production then') && document.querySelector('.power-slot .normal-indicator.waiting') && document.querySelector('.power-slot .production-head [role=status]').textContent.includes('Reading stored production history')`);
+  releaseFirstHistory();
   await until("document.querySelector('.zone-panel .historical-frequency')?.textContent.includes('49.97 Hz') && document.querySelector('.power-slot')?.textContent.includes('24/24 comparable hours')");
+  assert.equal(await evaluate("document.querySelector('.power-slot .normal-indicator.waiting')===null"),true);
   assert.deepEqual(firstOpen,[{zone:'SE4',at:oldest}]);
   assert.equal(await evaluate("document.querySelector('.time-scrubber input').value"),'-168');
   assert.match(await text(energy),/Last 24 hours.*24\/24 comparable hours/s);
@@ -1090,6 +1146,36 @@ try {
   assert.doesNotMatch(await text('.zone-panel'),/49.97 Hz|Normal for the hour: 200 MW/);
   assert.ok(await evaluate("document.querySelector('.topbar .frequency-unavailable')!==null"));
   answers={...normal};
+
+  // A slow normal response for the old area cannot clear the new area's
+  // waiting state or lend it old ticks. A failed new-area read stops waiting.
+  let releaseOldNormal, releaseFailedNormal, oldStarted, oldSettled;
+  const oldNormal = new Promise(resolve=>{releaseOldNormal=resolve;});
+  const failedNormal = new Promise(resolve=>{releaseFailedNormal=resolve;});
+  const oldRequestStarted = new Promise(resolve=>{oldStarted=resolve;});
+  const oldRequestSettled = new Promise(resolve=>{oldSettled=resolve;});
+  answers = {...normal, '/api/v1/live/usual': async query=>{
+    const zone=query.get('zone');
+    if(zone==='SE4') {oldStarted();await oldNormal;return {body:usual(zone),settled:oldSettled};}
+    await failedNormal;return {status:503,body:{code:'database_unavailable',message:'Invented normal failure.'}};
+  }};
+  await open('/?zone=SE4');
+  await until(`document.querySelector('.zone-panel .production-bars') && document.querySelector('.zone-panel .normal-indicator.waiting')`);
+  await oldRequestStarted;
+  await click('.map-buttons button','Nordics');
+  await until(`document.querySelector('.zone-marker[data-zone=SE3]')!==null`);
+  await click('.zone-marker[data-zone=SE3]');
+  await until(`document.querySelector('.zone-panel h2')?.textContent.includes('SE3') && document.querySelector('.zone-panel .normal-indicator.waiting') && document.querySelector('.zone-panel .production-bars')`);
+  releaseOldNormal();
+  await oldRequestSettled;
+  await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+  assert.equal(await evaluate(`document.querySelectorAll('${normalMarkers}').length`),0);
+  assert.ok(await evaluate(`document.querySelector('${normalIndicator}').classList.contains('waiting')`));
+  releaseFailedNormal();
+  await until(`document.querySelector('.zone-panel .normal-notice')?.textContent.includes('Normal production data unavailable.') && !document.querySelector('${normalIndicator}').classList.contains('waiting')`);
+  assert.match(await text('.zone-panel .production-bars'),/Nuclear\s*6,400/);
+  assert.equal(await evaluate(`document.querySelectorAll('${normalMarkers}').length`),0);
+  assert.doesNotMatch(await text('.zone-panel .production-head'),/Reading normal production data/);
 
   // Failures are stated and nothing is made up.
   answers = { ...normal, '/api/v1/live/se': () => ({ status: 500 }) };

@@ -309,7 +309,12 @@
     />
   </section>
   <section class="panel">
-    <ProductionBars production={data.production} usual={data.usual} error={data.productionError} />
+    <ProductionBars
+      production={data.production}
+      usual={data.usual}
+      normalStatus={data.normalStatus}
+      error={data.productionError}
+    />
   </section>
   {#if data.snapshot && data.swedish}
     <div class="live-charts">
