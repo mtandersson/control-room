@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { priceBarSelector } from './price-bars.mjs';
 const [debug,app]=process.argv.slice(2,4).map(s=>new URL(s));
 for(const url of [debug,app])assert.equal(url.hostname,'127.0.0.1');
 const hour=3600000, day=24*hour, now=Date.parse('2026-12-15T12:15:00Z'), hourNow=Math.floor(now/hour)*hour, midnight=Date.parse('2026-12-15T00:00:00+01:00');
@@ -115,7 +116,7 @@ const metric=()=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify
 async function capture(name){const m=await metric();if(process.env.PRICE_CAPTURE_DIR){await writeFile(join(process.env.PRICE_CAPTURE_DIR,name+'.png'),Buffer.from((await call('Page.captureScreenshot')).data,'base64'));await writeFile(join(process.env.PRICE_CAPTURE_DIR,name+'.json'),JSON.stringify(m,null,2));}return m;}
 // The ECharts SVG renderer paints price bars as filled paths. Compare only
 // their shape and fill, not the moving reference line or its text.
-const barExpression=`[...document.querySelectorAll('.zone-panel .chart svg path[fill]')].filter(e=>['#1f4e73','#2e6a90','#4d8299','#7d7350','#9c6232','#943a2a','#93bfe0','#b7d6ea','#d9e8ee','#f6e6b4','#f4ba77','#e48a6c'].includes(e.getAttribute('fill'))).map(e=>[e.getAttribute('d'),e.getAttribute('fill')])`;
+const barExpression=`[...document.querySelectorAll('.zone-panel .chart ${priceBarSelector}')].map(e=>[e.getAttribute('d'),e.getAttribute('fill')])`;
 const bars=()=>evaluate(barExpression);
 const remember=()=>evaluate(`window.priceChart=document.querySelector(${JSON.stringify(chart)});window.priceSvg=window.priceChart?.querySelector('svg')`);
 const tableValue=()=>evaluate(`document.querySelector('.day-prices tbody tr:first-child td')?.textContent.trim()`);
@@ -149,7 +150,7 @@ try{
     await until(`document.querySelector('.day-prices tbody tr:first-child td')?.textContent.trim()==='60'`);
     await evaluate(`document.querySelector('.zone-panel .days button:first-child').click()`);await exact(0,100);
     assert.equal(europeReads(),beforeDayChoice,'Today/Tomorrow uses existing delivered series, no additional Europe request');
-    await remember();const before=await capture(`${w}-now`);const initialBars=await bars();assert.ok(initialBars.length>0,'actual histogram bars exist');
+    await remember();const before=await capture(`${w}-now`);const initialBars=await bars();assert.equal(initialBars.length,dayPoints('SE4',0).length,'every actual hourly histogram bar is present');
     const initialReads=historicalReads();hold=true;await setHour(1);const first=await waitHeld(1);assert.equal(historicalReads(),initialReads+1,'one bundled map request for the selected hour');
     const pending=await checkRetained(`${w}-pending-same-day`,1);const firstMarker=await markerX('Requested');assert.ok(firstMarker!==null);
     await setHour(2);assert.equal(historicalReads(),initialReads+1,'pending scrub does not start another same-day chart request');await release(first,{priceShift:1000});const second=await waitHeld(2);assert.equal(historicalReads(),initialReads+2,'only the second requested map frame starts, no chart-specific request');
