@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.9.0](https://github.com/mtandersson/control-room/compare/v0.8.0...v0.9.0) (2027-01-01)
+
+
+### New features
+
+* **api:** answer every error with the same JSON object ([c79dc5a](https://github.com/mtandersson/control-room/commit/c79dc5a2bb1c778c6aa9400b19fdeb6d0ef373fa)), refs [#276](https://github.com/mtandersson/control-room/issues/276)
+* **api:** provide bounded stored area price chart ([a35d07c](https://github.com/mtandersson/control-room/commit/a35d07c96232c3c3caf67fbec886836625f1df36))
+* **api:** serve stored-only historical zone frames ([10ad721](https://github.com/mtandersson/control-room/commit/10ad721d9b273e38bae642fe01620c7b90b38765)), refs [#283](https://github.com/mtandersson/control-room/issues/283)
+* **collector:** backfill retained European interval history ([7e37c75](https://github.com/mtandersson/control-room/commit/7e37c75a3cdb3fc8bdcc0e7a9d6fbce38e75ed41))
+* **collector:** collect European power and consumption in background ([2a6f2ac](https://github.com/mtandersson/control-room/commit/2a6f2ac4607d4339201b3d63df05c223529a685b))
+* **coverage:** audit stored data coverage by zone and source ([e477d37](https://github.com/mtandersson/control-room/commit/e477d379c826300a7ad89e2d6d0079e3f260fd20))
+* extend physical flow backfill to 400 days ([d55f675](https://github.com/mtandersson/control-room/commit/d55f6757197d2514b237761f0bce0b4acbfdf911))
+* **history:** collect synchronous-area frequency continuously ([d6cfb54](https://github.com/mtandersson/control-room/commit/d6cfb548db9b7e759f8980c7bdb4933da396018b))
+* **history:** compare bidding zones over complete periods ([93cbcdf](https://github.com/mtandersson/control-room/commit/93cbcdf5a53cec14809b071ff7ce6eca361c476e)), refs [#310](https://github.com/mtandersson/control-room/issues/310)
+* **history:** compare production with retained prior-year hours ([a62d3e9](https://github.com/mtandersson/control-room/commit/a62d3e9c64945b6b1689348dd54f2c858e4404db))
+* **history:** repair evidenced gaps with bounded backfill ([8e5ee78](https://github.com/mtandersson/control-room/commit/8e5ee78989e45728c6172d75f700df7d97824eca))
+* **history:** retain measured synchronous-area frequency ([f2439a6](https://github.com/mtandersson/control-room/commit/f2439a60a6e8c4fa5fb616ddf0498cac3df85902)), refs [#311](https://github.com/mtandersson/control-room/issues/311)
+* **map:** compare connection power and observed peaks ([183d552](https://github.com/mtandersson/control-room/commit/183d552842b3ab2e7790d69025ff3411d56df062)), refs [#301](https://github.com/mtandersson/control-room/issues/301)
+* **map:** compare flows with reported capacity or observed peaks ([88ce73a](https://github.com/mtandersson/control-room/commit/88ce73a9904203ba0df8b66584239e6a6ec1f3e6))
+* **map:** extend stored history timeline to 90 days ([e10085f](https://github.com/mtandersson/control-room/commit/e10085fd33085c9ddfc5498d950d6b730f65725e)), refs [#309](https://github.com/mtandersson/control-room/issues/309)
+* **production:** include nearby completed days in live and historical normals ([8afabd0](https://github.com/mtandersson/control-room/commit/8afabd0fd55d3576c6f23ac431e176f975f4f3e7))
+* reuse sortable connection table in area view ([935c7bd](https://github.com/mtandersson/control-room/commit/935c7bdec729979495297568481213de51d54abf))
+* sort Europe flow and transfer capacity columns ([c06b834](https://github.com/mtandersson/control-room/commit/c06b834c71e73c7a4889210c63e6c3480dffa57b))
+* **store:** compile-check stable SQLite queries offline ([687c5f6](https://github.com/mtandersson/control-room/commit/687c5f62c4849a7ea45954d114dcde5f35e465b5))
+* **ui:** add an accessible mobile views menu ([559b2e4](https://github.com/mtandersson/control-room/commit/559b2e4ba651203876475c3a29703b6f49234dac))
+* **ui:** add history-first connection detail panel ([d38a135](https://github.com/mtandersson/control-room/commit/d38a135375feec851d291ff9e48f7cdb5fcb67f9))
+* **ui:** diverge connection capacity bars about zero ([dc42a7c](https://github.com/mtandersson/control-room/commit/dc42a7c6ca43ca2a8b088cadf1a872f7c6337565))
+* **ui:** navigate historical area readings through the price chart ([0a8be3f](https://github.com/mtandersson/control-room/commit/0a8be3f20b3a4425401c59912dc87347b0ca4b4d))
+* **ui:** present aligned energy balance as an operator panel ([2c17ad3](https://github.com/mtandersson/control-room/commit/2c17ad36d48774197b546dfabf367e41bf24f50b))
+* **ui:** show relative time while scrubbing map history ([f79a75c](https://github.com/mtandersson/control-room/commit/f79a75c000ec9784fa884099a43690e821a52950))
+* **ui:** show stored historical energy details in zone drawer ([3d69e8f](https://github.com/mtandersson/control-room/commit/3d69e8f3020aff72dc82281c24218b90f73bfbcf))
+
+
+### Bug fixes
+
+* **api:** avoid scheduling flow reads for stored-only frames ([1a3f317](https://github.com/mtandersson/control-room/commit/1a3f3174edb011c0fa09d086aee6fd6fe93283f6))
+* **api:** disclose British transmission-grid history scope ([b08074f](https://github.com/mtandersson/control-room/commit/b08074f15543387f480a688754ddd23d31e84880))
+* **api:** update Utoipa 6 and regenerate equivalent contract ([a56750c](https://github.com/mtandersson/control-room/commit/a56750c3211b46a900e229904357d47c84b8e130))
+* **api:** validate explorer time order before subtraction ([bd2d53f](https://github.com/mtandersson/control-room/commit/bd2d53f08eb8b2f7ce95e9b0c2216dfde6ed7e20))
+* **coverage:** audit elapsed intervals and suspend live reads ([cc9d900](https://github.com/mtandersson/control-room/commit/cc9d900a091f5fa15d56171844fd2f7fe89933c4))
+* **coverage:** authorize operator-derived coverage ([0e07771](https://github.com/mtandersson/control-room/commit/0e07771432b0a5cc328d45a64726f9175ac508af))
+* **coverage:** include Nordic directional JAO observations ([146f595](https://github.com/mtandersson/control-room/commit/146f595c9a6f7dd2334bc1b89da82f0bf6443d04))
+* **coverage:** require derivative grants and guard stopped readers ([4c0e122](https://github.com/mtandersson/control-room/commit/4c0e122b84c80921fea424bc2dea7e7f92c27c3b))
+* **data:** preserve missing Grid delivery slots ([fddbc87](https://github.com/mtandersson/control-room/commit/fddbc879392d97f4664deab59064ce260bb25746)), refs [#313](https://github.com/mtandersson/control-room/issues/313)
+* **explorer:** validate typed pagination keys before SQL reads ([09758d9](https://github.com/mtandersson/control-room/commit/09758d97842213ea82adc4285ed557ee519953bc))
+* **history:** use stored backfills for historical production normals ([acb80ca](https://github.com/mtandersson/control-room/commit/acb80ca76f2b867db783a20ad3d51e68c50e6b94))
+* **live:** bound each queued visit to one pass over its origins ([9f8bcae](https://github.com/mtandersson/control-room/commit/9f8bcae55884cedb0684d0fc1a362cf1387a32b7))
+* **live:** catch up after the initial SSE subscription ([65c74cb](https://github.com/mtandersson/control-room/commit/65c74cbc9de0c447ac27e41d1ead51785abb129a)), refs [#308](https://github.com/mtandersson/control-room/issues/308)
+* **live:** queue selected refreshes fairly and retry from completion ([e5249f0](https://github.com/mtandersson/control-room/commit/e5249f03bc363e84b7f86747413de7141968bd26))
+* **live:** serve cached zone power before refreshing ([83e9490](https://github.com/mtandersson/control-room/commit/83e9490101fc2d3405b3d5a4a997a7785018f82e)), refs [#291](https://github.com/mtandersson/control-room/issues/291)
+* **map:** compact the mobile timeline ([74906d3](https://github.com/mtandersson/control-room/commit/74906d37637c5837db07be779329bed84efccccd))
+* **map:** keep mobile history and legend controls reachable ([0472a53](https://github.com/mtandersson/control-room/commit/0472a530629e80cbafe1a1e57682495e5e742da6))
+* **map:** preserve zone drawer layout in history ([0daa636](https://github.com/mtandersson/control-room/commit/0daa636990904ce53ed85c8ebafec57e87135492))
+* **map:** retain day-price chart while historical frames load ([137db21](https://github.com/mtandersson/control-room/commit/137db21aba90062f066b40f443cbdd1d6f1ca1a0))
+* **store:** reject negative schema versions before migration ([990a83f](https://github.com/mtandersson/control-room/commit/990a83ff2977a2b8fe619d6daf3e885716a0ca6e))
+* **theme:** expire manual choices after one hour ([e2bbd6e](https://github.com/mtandersson/control-room/commit/e2bbd6ef9201933ac076c1c310ba827964c64984))
+* **ui:** attribute all contributing historical readings ([32209b9](https://github.com/mtandersson/control-room/commit/32209b952a103b2d9f207b1c6dca421f72aa12c6))
+* **ui:** clarify exceptional reading quality in context ([ea99292](https://github.com/mtandersson/control-room/commit/ea9929210afe812d0a307e9107c265c5ee25eb2c))
+* **ui:** group Swedish bidding zones in selectors ([847c783](https://github.com/mtandersson/control-room/commit/847c783030fe0e2479bf84973a1b10a44d2fcf64)), refs [#265](https://github.com/mtandersson/control-room/issues/265)
+* **ui:** keep additional historical readings behind a disclosure ([cccf4b0](https://github.com/mtandersson/control-room/commit/cccf4b0d6fbbcbc29c632ab0c219c7e4ae501f5e))
+* **ui:** keep area time navigation stored-only and exact ([d2a8b87](https://github.com/mtandersson/control-room/commit/d2a8b87cff38ab7b7c0ee0cf7110fbf833f3a669))
+* **ui:** simplify energy balance MW precision ([7d14d67](https://github.com/mtandersson/control-room/commit/7d14d67c976c938b0ea5156037a885cdc4657809))
+
 ## [0.8.0](https://github.com/mtandersson/control-room/compare/v0.7.0...v0.8.0) (2026-12-31)
 
 
