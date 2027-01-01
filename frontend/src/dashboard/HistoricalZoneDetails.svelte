@@ -1,6 +1,6 @@
 <script lang="ts">
   import ChoiceGroup from './ChoiceGroup.svelte';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { ZoneHistory } from '../api/generated/types.gen';
   import { getZoneHistory } from '../api/generated/sdk.gen';
   import { dashboardData, reasonOf } from '../api/client';
@@ -20,7 +20,8 @@
   import ValuesDisclosure from './ValuesDisclosure.svelte';
   import HistoricalCredits from './HistoricalCredits.svelte';
 
-  let { zone, at, theme }: {zone:string; at:number; theme:Theme} = $props();
+  let { zone, at: selectedAt, theme, expanded=false }: {zone:string; at:number; theme:Theme; expanded?:boolean} = $props();
+  let at = $derived(Math.floor(selectedAt / 3_600_000) * 3_600_000);
   let responseState = $state<{key:HistoryKey; answer:HistoryState<ZoneHistory>}|null>(null);
   const frames = historyFrames<ZoneHistory>(
     async (key,signal) => checkedHistory(await dashboardData(signal, signal => getZoneHistory({query:{zone:key.zone,at:iso(key.at)},signal})),key),
@@ -36,8 +37,8 @@
   let facts = $derived(frame ? historicalBalance(frame) : null);
   let pending = $derived(!current || current.pending);
   let unavailable = $derived(pending ? 'Reading stored history…' : current?.error ? reasonOf(current.error) : 'No stored values for this hour.');
-  let metric = $state<HistoryMetric>('generation');
-  let showDetails = $state(false);
+  let metric = $state<HistoryMetric>(untrack(()=>expanded?'load':'generation'));
+  let showDetails = $state(untrack(()=>expanded));
   const metrics = [['generation','Production'],['load','Consumption'],['exchange','Net exchange']] as const;
   let readings = $derived(frame ? historicalReadings(frame,metric) : []);
   let chartSources = $derived(uniqueCredits(readings.flatMap(r=>r.sources)));
@@ -52,7 +53,7 @@
     <div class="history-head">
       <h3>Energy balance · completed hour</h3>
       <p>Completed hour: {period({start:iso(start),end:iso(at)})} (end exclusive).</p>
-      <p>Stored hourly means ending at the map instant, not instant readings or later intervals.</p>
+      <p>Stored hourly means ending at this completed-hour boundary, not instant readings or later intervals.</p>
       {#if pending}<p role="status">{unavailable}</p>{:else if current?.error}<p class="warn" role="alert">{unavailable}</p>{/if}
       <button class="plain-link" type="button" disabled={pending} onclick={() => frames.refresh()}>Refresh stored readings</button>
     </div>

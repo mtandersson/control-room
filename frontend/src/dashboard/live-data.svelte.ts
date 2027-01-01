@@ -40,12 +40,15 @@ export class LiveData {
   usual = $state<Usual|null>(null);
   // The earlier hour asked for; null follows the present.
   chosen = $state<number|null>(null);
+  areaFuture = $state<number|null>(null);
+  future = $derived.by(() => this.#onArea() ? this.areaFuture : null);
   historyDays = $state<HistoryDays>(7);
   historyHours = $derived(this.historyDays * 24);
   past = $state<EuropeSnapshot|null>(null);
   pastError = $state('');
 
-  #onMap: () => boolean;
+  #timeView: () => boolean;
+  #onArea: () => boolean;
   #watching: () => boolean;
   #europe: ReturnType<typeof repeat>|undefined;
 
@@ -64,11 +67,13 @@ export class LiveData {
   /** Only for a Swedish zone. */
   swedish = $derived(this.snapshot?.zones.find(z => z.id === this.zone));
 
-  // Earlier hours are shown on the map only.
-  when = $derived.by(() => this.#onMap() ? this.chosen : null);
+  // The map and Areas share the same historical selection. Published future
+  // prices belong to Areas only; the map can never show future physical flow.
+  when = $derived.by(() => this.#timeView() && this.future === null ? this.chosen : null);
   #hourNow = $derived(Math.floor(this.now / HOUR) * HOUR);
-  hoursBack = $derived(this.chosen === null ? 0 : Math.min(this.historyHours, Math.round((this.#hourNow - this.chosen) / HOUR)));
-  loading = $derived(this.when !== null && !this.pastError && (!this.past?.at || Date.parse(this.past.at) !== this.when || this.past.series_zone !== this.seriesZone));
+  hoursBack = $derived(this.chosen === null ? 0 : Math.max(0, Math.min(this.historyHours, Math.round((this.#hourNow - this.chosen) / HOUR))));
+  historicalFrame = $derived(this.when !== null && this.past?.at && Date.parse(this.past.at) === this.when && this.past.series_zone === this.seriesZone ? this.past : null);
+  loading = $derived(this.when !== null && !this.pastError && !this.historicalFrame);
   // While the next hour is on its way the last loaded one stays on the map, so
   // that dragging the slider does not blank it. `drawnAt` labels what is drawn.
   drawnAt = $derived(this.when === null ? this.now : this.past?.at ? Date.parse(this.past.at) : this.pastError ? this.when : this.now);
@@ -90,12 +95,16 @@ export class LiveData {
   flowSeries = $derived(this.europe && this.europe.series_zone === this.zoneId
     && !this.europe.borders.some(b => b.flow_status === 'pending' && (b.a === this.zoneId || b.b === this.zoneId)) ? this.europe.flow_series : null);
 
-  /** `onMap`: the map is the open view. `watching`: someone looks at the zone. */
-  constructor(onMap: () => boolean, watching: () => boolean) {
-    this.#onMap = onMap;
+  /** `timeView`: Map or Areas. `watching`: someone looks at the zone. */
+  constructor(timeView: () => boolean, watching: () => boolean, onArea: () => boolean = () => false) {
+    this.#timeView = timeView;
+    this.#onArea = onArea;
     this.#watching = watching;
     // The oldest hour moves with the clock.
     $effect(() => { const oldest = this.#hourNow - this.historyHours * HOUR; if (this.chosen !== null && this.chosen < oldest) this.chosen = oldest; });
+    $effect(() => {
+      if (this.future !== null && this.future <= this.now) this.selectInstant(this.future);
+    });
     const frames = pastFrames<EuropeSnapshot>(
       ({ at, zone }, signal) => dashboardData(signal, signal => getEurope({ query: { zone, at: new Date(at).toISOString() }, signal })),
       (frame, failure) => { this.past = frame; this.pastError = frame ? '' : reasonOf(failure); },
@@ -110,7 +119,7 @@ export class LiveData {
     });
     $effect(() => () => frames.stop());
     // Read production only for a zone someone is looking at.
-    const watched = $derived(this.#watching() && this.when === null ? this.zoneId : null);
+    const watched = $derived(this.#watching() && this.when === null && this.future === null ? this.zoneId : null);
     $effect(() => {
       const zone = watched;
       this.production = null; this.productionError = ''; this.usual = null;
@@ -122,6 +131,19 @@ export class LiveData {
     if (HISTORY_RANGES.some(range => range === days)) this.historyDays = days as HistoryDays;
   }
   goBack(hours: number) { this.chosen = hours > 0 ? this.#hourNow - Math.min(this.historyHours, hours) * HOUR : null; }
+  selectInstant(at: number) {
+    if (!Number.isFinite(at)) return;
+    if (at > this.now) { this.areaFuture = at; this.chosen = null; return; }
+    this.areaFuture = null;
+    // Preserve the actual delivery timestamp, not a bucket mean or a rounded hour.
+    const oldest = this.#hourNow - HISTORY_RANGES.at(-1)! * 24 * HOUR;
+    if (at < oldest) return;
+    if (at < this.#hourNow - this.historyHours * HOUR) {
+      this.historyDays = HISTORY_RANGES.find(days => at >= this.#hourNow - days * 24 * HOUR) ?? 90;
+    }
+    this.chosen = at;
+  }
+  followNow() { this.areaFuture = null; this.chosen = null; }
 
   /** Reads the map again at once, as for a newly chosen zone. */
   readEurope() { this.#europe?.again(); }

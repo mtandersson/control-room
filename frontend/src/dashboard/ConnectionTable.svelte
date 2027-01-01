@@ -9,7 +9,7 @@
   import { shortZone } from './price-scale';
   import { preliminaryFlow } from './reading-cues';
   // `children` are more rows. A `long` table scrolls on its own.
-  let { borders, generatedAt, long = false, sortable = false, children }: { borders: EuropeBorder[]; generatedAt: string; long?: boolean; sortable?: boolean; children?: Snippet } = $props();
+  let { borders, generatedAt, long = false, sortable = false, historical = false, children }: { borders: EuropeBorder[]; generatedAt: string; long?: boolean; sortable?: boolean; historical?: boolean; children?: Snippet } = $props();
   let order = $state<BorderOrder>(largestFlows);
   function sortBy(column: BorderColumn) {
     const ascending = order.column === column ? order.direction === 'descending' : column === 'connection';
@@ -18,11 +18,11 @@
   let rows = $derived(sortable ? orderedBorders(borders, null, order) : borders);
   const signed = new Intl.NumberFormat('en-GB', { signDisplay: 'exceptZero', maximumFractionDigits: 2 });
   const mw = (value: number|null|undefined) => value == null ? '—' : formatValue(Math.round(value));
-  const headers: [BorderColumn, string, string][] = [
-    ['connection', 'Connection', ''], ['flow', 'Latest flow', 'MW and direction'],
+  let headers = $derived<[BorderColumn, string, string][]>([
+    ['connection', 'Connection', ''], ['flow', historical?'Flow at selected time':'Latest flow', 'MW and direction'],
     ['spread', 'Price spread', '€/MWh'], ['value', 'Flow value', '€/h'],
-    ['then', 'Capacity then', 'MW, same direction'], ['latest', 'Latest capacity', 'MW → / ←'],
-  ];
+    ['then', 'Capacity then', 'MW, same direction'], ['latest', historical?'Capacity at selected time':'Latest capacity', 'MW → / ←'],
+  ]);
 </script>
 
 <ScrollRegion className={long ? 'table-scroll long' : 'table-scroll'} maxHeight={long ? '560px' : undefined}><table class="live-table"><thead><tr>

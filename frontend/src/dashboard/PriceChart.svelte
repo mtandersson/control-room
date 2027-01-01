@@ -12,15 +12,15 @@
   const dayOf = (ms: number) => formatDay(iso(ms));
   const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
   echarts.use([CustomChart, LineChart, GridComponent, MarkLineComponent, TooltipComponent, SVGRenderer]);
-  let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false, zeroLine = false }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean; zeroLine?:boolean } = $props();
+  let { readings, from, to, reference, referenceLabel = 'Now', colorFor, ink, height = 230, dates = false, zeroLine = false, describe, onReady }: { readings: Reading[]; from: string; to: string; reference: string; referenceLabel?:string; colorFor?:(value:number)=>string; ink?:{axis:string;grid:string}; height?:number; /** Axis and tooltip name days, not clock times. */ dates?:boolean; zeroLine?:boolean; describe?: (reading: Reading) => string; onReady?: (chart: EChartsType) => void } = $props();
   let container: HTMLDivElement;
   let chart = $state<EChartsType | null>(null);
-  onMount(() => mountSvgChart(container, instance => chart = instance));
+  onMount(() => mountSvgChart(container, instance => { chart = instance; onReady?.(instance); }));
   // A new historical hour can contain the very same day of prices. Avoid
   // replacing the histogram for an equal series or a reference-line change.
   // Include its rendered colours, since the map's relative scale may change.
   let picture = $derived(JSON.stringify([from, to, dates, ink?.axis, ink?.grid, !!colorFor,
-    readings.map(r => [r.start, r.end, r.value, r.value === null ? null : colorFor?.(r.value)])]));
+    readings.map(r => [r.start, r.end, r.value, r.value === null ? null : colorFor?.(r.value), describe?.(r)])]));
   let marker = $derived(JSON.stringify([reference, referenceLabel, zeroLine, from, to, ink?.axis]));
   let previous: EChartsType|null = null, previousPicture = '', previousMarker = '';
   $effect(() => {
@@ -45,14 +45,15 @@
           ? { id: 'readings', type: 'custom', markLine,
             tooltip: { formatter: (p: DefaultLabelFormatterCallbackParams) => {
               if (!Array.isArray(p.value)) return '';
-              const [start, value]: unknown[] = p.value;
+              const [start, value, , description]: unknown[] = p.value;
               if (!finite(start) || !finite(value) || !Number.isFinite(new Date(start).getTime())) return '';
-              return `${dates ? dayOf(start) : chartTick(start).replace('\n', ' ')}\n${formatValue(value)}`;
-            } }, data: readings.map(r => [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
+              return typeof description === 'string' ? description : `${dates ? dayOf(start) : chartTick(start).replace('\n', ' ')}\n${formatValue(value)}`;
+            } }, data: readings.map(r => describe ? [Date.parse(r.start), r.value, Date.parse(r.end), describe(r)] : [Date.parse(r.start), r.value, Date.parse(r.end)]), encode: { x: [0, 2], y: 1 },
             renderItem: ((_, api) => {
               const start = api.value(0), value = api.value(1), end = api.value(2);
               if (!finite(start) || !finite(value) || !finite(end)) return;
-              const [x0, y] = api.coord([start, value]), [x1, zero] = api.coord([end, 0]);
+              if (describe && (end<=fromInstant || start>=toInstant)) return;
+              const [x0, y] = api.coord([describe ? Math.max(start,fromInstant) : start, value]), [x1, zero] = api.coord([describe ? Math.min(end,toInstant) : end, 0]);
               if (![x0, y, x1, zero].every(finite)) return;
               return { type: 'rect', shape: { x: x0, y: Math.min(y, zero), width: Math.max(1, x1 - x0 - 0.5), height: Math.max(1.5, Math.abs(zero - y)) }, style: { fill: colorFor(value) } };
             }) satisfies NonNullable<CustomSeriesOption['renderItem']> }
