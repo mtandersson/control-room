@@ -115,6 +115,7 @@ Expected outcomes, checked against actual values on each successful run:
 
 | Synthetic case | Expected |
 | --- | --- |
+| First production timeline request | All 168 historical slider positions checked for solar and load, including missing intervals and revised values |
 | Oldest completed-hour selection, then seven daily boundaries | 8 × 24 = 192 exact contiguous hours, including preceding 24h; no cross-hour substitution |
 | Complete comparable balance | 111 of 192; 28 of those flagged estimated; zero and signed directional import/export remain real, incomplete comparisons are null |
 | Same-source seasonal normal | 45 comparable days, 3 seasons; 5th/median/95th fixture percentiles 0/20/1000 MW; estimated selected wind has no normal |
@@ -126,10 +127,11 @@ Expected outcomes, checked against actual values on each successful run:
 
 The command prints the actual anchor/oldest instant, observed comparison counts
 and each area's actual sample/gap counts. A mismatch fails rather than filling
-from another hour, current frame, unrelated source or synchronous grid. Keep
-#281's real installation history/availability separate: neither this replay
-nor unattended fake-reader success proves a publisher has any particular
-retained interval, cadence, or seven-day completeness.
+from another hour, current frame, unrelated source or synchronous grid. The Chromium live suite also opens a fresh document at the oldest slider
+instant, checks the balance, production, Normal and both frequency displays,
+then steps forward into incomplete coverage. These #281 checks establish
+how the dashboard uses stored history. Actual coverage depends on the local
+database and each publisher's cadence and availability.
 
 The Coverage UI exposes seven consecutive 24-hour **UTC** blocks ending at the
 last completed hour. Each known series has its own duration denominator. Do
@@ -144,8 +146,7 @@ unconfigured and partial/unverified are separate from measured zero. A historica
 frame must use selected-hour stored readings and the matching normal comparison,
 not live data or a later hour. For the map's completed-hour balance and production,
 see [private live](private-live.md); for storage provenance and interval
-resolution, see [database](database.md). Review #281 and any outstanding source
-coverage issue (notably #225) before signing off.
+resolution, see [database](database.md). Review outstanding source coverage issues (notably #225) before signing off.
 
 Nominal collection schedule (not publisher SLA, actual coverage or a promise
 of fresh observations):

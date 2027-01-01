@@ -62,21 +62,23 @@ physical exchange (export minus import) come from that stored window, not
 from live samples or a later hour. Map prices and connection readings still
 describe the selected instant. A balance or daily comparison is only shown
 for comparable known components; unavailable or scope-incomplete readings
-remain stated as such. The visible drawer keeps one connection table at the
-map instant, the completed-hour balance and production by type. The optional
-**More historical details** disclosure contains individual completed-hour
-borders, a chart and accessible table of the window's production, consumption
-and net exchange, and component breakdowns with their sources. Refreshing
-stored readings does not issue provider requests. Frequency at an historical
-map instant uses the newest permitted stored actual measurement from its
-synchronous area at or before that instant, no more than one minute old.
-The header remains Nordic; the zone drawer uses its own area. It is not a
-completed-hour average, and never substituted from another time/area. The
-continuous rolling frequency collection and live reads retain one actual sample
-per minute, independent of visitors. Older unavailable history and missing
-measurements remain gaps. The historical usual production section compares the
-completed hour with stored comparable hours from previous years; the live
-baseline and statistics for other reporting periods are not substituted.
+remain stated as such. The drawer shows one connection table at the
+map instant, the completed-hour balance and production by type. **Last 24 hours**
+reports the number of comparable hours and the end of the window. Opening a
+zone directly at the oldest selection needs up to eight days of stored
+intervals to show its entire preceding day. The server reads this window on
+demand, independently of the shorter live production response.
+
+With a zone drawer open, the header and drawer use that zone's synchronous
+area. Without a selected zone, the map header uses the chosen overview area.
+Historical frequency is the newest permitted stored measurement at or before
+the selected instant, at most one minute old. A different area or hour cannot
+supply a missing sample. The rolling collector retains the latest actual
+sample per measured minute. A new database may have no frequency history yet.
+
+Historical Normal uses comparable stored production at the same local hour on
+nearby completed days and around previous yearly anniversaries. The live
+baseline and statistics for other reporting periods are never substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
 flow history first. It shows the 24 hours ending at the displayed map time
@@ -602,8 +604,9 @@ Only five-minute intervals with both plant size classes, onshore and offshore
 wind and solar are counted. The map averages them over complete hours.
 Danish load still comes from ENTSO-E. The map adds
 `&timeline=true` to include up to 169 hours of stored values.
-Each refresh requests only those hours. Older hours appear as
-the database accumulates observations. The response also includes eSett's
+The flag widens the local read. Routine upstream refreshes keep their
+30- or 60-hour windows. Older values come from retained observations and
+eligible background backfill. The response also includes eSett's
 settled net production per type as GWh for complete days (the Swedish zones;
 not FI, DK1 or NO2; trails by days). Which types exist differs between zones; a
 type without values is left out, and one the API cannot read keeps its earlier

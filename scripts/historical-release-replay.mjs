@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {withOfflineReleaseFixture} from './release-fixture.mjs';
 import {client} from '../frontend/src/api/generated/client.gen.ts';
-import {getDataCoverage,getEurope,getZoneHistory} from '../frontend/src/api/generated/sdk.gen.ts';
+import {getDataCoverage,getEurope,getProduction,getZoneHistory} from '../frontend/src/api/generated/sdk.gen.ts';
 import {requireData} from '../frontend/src/api/client.ts';
 import {checkedHistory,historicalBalance,historicalHour,historicalMix,historicalReadings} from '../frontend/src/dashboard/history-model.ts';
 import {gridArea,GRID_AREAS,gridAreas,historicalSample} from '../frontend/src/dashboard/frequency-model.ts';
@@ -198,6 +198,18 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
     assert.equal(frame.flow_series.length,5,ctx);
     assert.ok(frame.flow_series.every(b=>b.points.every(v=>utc(v.end)<=fromHour(i))),ctx+' no later delivery in stored chart');
   }
+  // The first production read in a fresh process must serve the entire
+  // slider from storage, even without a successful rolling fetch marker.
+  const timeline=await read(getProduction({query:{zone,timeline:true},signal:signal()}));
+  const solarPoints=timeline.generation.find(row=>row.type==='solar').points;
+  const loadPoints=timeline.consumption.find(row=>row.type==='load').points;
+  for(let i=24;i<192;i++){
+    const expectedHour=revisedExpected(i,revI);
+    const valueAt=points=>points.find(point=>utc(point.start)===fromHour(i))?.value??null;
+    assert.equal(valueAt(solarPoints),expectedHour.solar,'timeline solar '+iso(fromHour(i)));
+    assert.equal(valueAt(loadPoints),expectedHour.load,'timeline load '+iso(fromHour(i)));
+  }
+  console.log('PASS: first production timeline read covers all 168 selected hours including gaps and revisions.');
   const counts=Object.fromEntries(gridAreas.map(area=>[area,{samples:0,gaps:0}]));
   let coveredHours=0,comparableHours=0,estimatedHours=0;
   // Eight window ends: oldest selectable hour and each subsequent day.
