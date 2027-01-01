@@ -29,7 +29,7 @@
   let kind = $derived(border?.capacity_kind ? capacityName[border.capacity_kind] : null);
 </script>
 
-<MapDetailPanel variant="link-panel" label={`${a} ↔ ${b} connection details`} title={`${a} ↔ ${b}`} {onClose}>
+<MapDetailPanel historical={when !== null} variant="link-panel" label={`${a} ↔ ${b} connection details`} title={`${a} ↔ ${b}`} {onClose}>
   <p class="subtitle">Physical interconnection · {when === null ? 'latest readings' : formatInstant(iso(when))}</p>
   {#if error}<p class="notice warn" role="status">{error}{#if frame} · Showing earlier reported values.{/if}</p>{/if}
   {#if border?.flow_status === 'stale'}<p class="warn notice">{when === null ? note('stale') : 'Last source refresh failed.'}</p>{/if}

@@ -77,7 +77,7 @@ async function open(path='/'){
   if(onlineOffer)await until(`document.querySelector('.online-choice button')?.getAttribute('aria-pressed')==='false'`);
   await until(`document.querySelector('.map canvas')?.getBoundingClientRect().height>0`);
 }
-const selectors=['.map-wrap','.map-buttons','.maplibregl-ctrl-top-right','.flow-choice','.past-note','.past-note span','.past-note button','.legend','.legend strong','.legend .more','.legend .map-scale','.map-detail-panel','.panel-head button','.topbar','.brand','.top-meta','nav[aria-label="Views"]','.time-bar'];
+const selectors=['.map-wrap','.map-buttons','.maplibregl-ctrl-top-right','.flow-choice','.past-note','.time-bar button:last-child','.legend','.legend strong','.legend .more','.legend .map-scale','.map-detail-panel','.panel-head button','.panel-head h2','.topbar','.brand','.top-meta','nav[aria-label="Views"]','.time-bar'];
 const metrics=()=>evaluate(`(()=>{const box=s=>{const e=document.querySelector(s);if(!e || getComputedStyle(e).display==='none')return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom,scroll:e.scrollWidth,client:e.clientWidth,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}};return {width:innerWidth,height:innerHeight,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight,boxes:Object.fromEntries(${JSON.stringify(selectors)}.map(s=>[s,box(s)]))}})()`);
 const capture=async (name)=>{
   const m=await metrics();
@@ -112,14 +112,11 @@ function checkLayout(m,{historical=false,selected=false,portrait=true,mobile=tru
     }
   }
   if(historical){
-    const note=b['.past-note'], timestamp=b['.past-note span'], back=b['.past-note button'];
-    assert.ok(within(note,map),`history container fits map ${JSON.stringify({note,map})}`);
-    assert.ok(within(timestamp,note)&&within(back,note),'timestamp and Back to now fit container, including text wrapping');
-    assert.ok(disjoint(timestamp,back),'timestamp and Back to now do not overlap');
-    assert.ok(back.hit,'Back to now can receive a touch, even when a drawer is selected');
-    if(portrait||selected&&mobile)assert.ok(back.w>=44&&back.h>=44,'Back to now touch target');
-    if(panel)assert.ok(disjoint(note,panel),'Back to now and full timestamp are not covered by the drawer');
-    if(b['.maplibregl-ctrl-top-right'])assert.ok(disjoint(note,b['.maplibregl-ctrl-top-right']),'history note does not cover map zoom controls');
+    const timestamp=b['.past-note'], back=b['.time-bar button:last-child'];
+    assert.ok(within(timestamp,time)&&within(back,time),'one timestamp and return action fit the timeline');
+    assert.ok(disjoint(timestamp,back),'timestamp and return action do not overlap');
+    assert.ok(back.w>=44&&back.h>=44,'Now touch target');
+    if(panel)assert.ok(disjoint(time,panel),'drawer leaves timeline clear');
   }
   if(!selected&&portrait){
     const legend=b['.legend'], title=b['.legend strong'], more=b['.legend .more'], scale=b['.legend .map-scale'];
@@ -131,12 +128,23 @@ function checkLayout(m,{historical=false,selected=false,portrait=true,mobile=tru
 }
 const earlierByTouch=async(landscape=false)=>{
   if(landscape||onlineOffer){await evaluate('window.scrollTo(0,document.documentElement.scrollHeight)');await delay(100);}
-  await tap(earlier);await until(`document.querySelector('.past-note button')!==null`);
+  await tap(earlier);await until(`document.querySelector('.past-note')!==null`);
   if(landscape||onlineOffer){await evaluate('window.scrollTo(0,0)');await delay(100);}
   await until(`!document.querySelector('.time-bar output').textContent.includes('loading')`);
 };
-const backByTouch=async()=>{await tap('.past-note button');await until(`document.querySelector('.past-note')===null && document.querySelector('.time-bar output').textContent.trim()==='Now'`);};
-const closeByTouch=async()=>{await tap('.panel-head button');await until(`document.querySelector('.map-detail-panel')===null`);};
+const backByTouch=async()=>{
+  await evaluate('window.scrollTo(0,document.documentElement.scrollHeight)');
+  await delay(100);
+  await tap('.time-bar button:last-child');
+  await evaluate('window.scrollTo(0,0)');
+  await delay(100);
+  await until(`document.querySelector('.past-note')===null && document.querySelector('.time-bar output').textContent.trim()==='Now'`);};
+const closeByTouch=async()=>{
+  await evaluate("document.querySelector('.map-detail-panel').scrollTop=10000");
+  const boxes=(await metrics()).boxes;
+  assert.ok(within(boxes['.panel-head h2'],boxes['.map-detail-panel']),'title remains visible');
+  assert.ok(within(boxes['.panel-head button'],boxes['.map-detail-panel']),'close stays inside scrolled drawer');
+  await tap('.panel-head button');await until(`document.querySelector('.map-detail-panel')===null`);};
 async function openLink(){
   // Zoom to the Nordic flows and touch a visible flow marker.
   await tap('.map-buttons button');
@@ -183,6 +191,22 @@ try {
     checkLayout(await capture(`${w}x${h}-zone-now`),{selected:true});
     await earlierByTouch();
     checkLayout(await capture(`${w}x${h}-zone-past`),{historical:true,selected:true});
+    assert.ok(await evaluate("document.querySelector('.zone-panel').innerText.includes('latest retained revisions')"));
+    if(w===320){
+      assert.ok(await evaluate(`(()=>{
+        const panel=document.querySelector('.zone-panel');
+        panel.scrollTop=panel.scrollHeight;
+        return panel.scrollTop>0;
+      })()`),'long history scrolls');
+      const scrolled=(await metrics()).boxes;
+      assert.ok(scrolled['.panel-head button'].hit && scrolled['.panel-head h2'].hit);
+      assert.ok(await evaluate(`(()=>{
+        const control=document.querySelector('.zone-panel .bar-choice select');
+        control.focus();
+        control.scrollIntoView({block:'start'});
+        return control.getBoundingClientRect().top >= document.querySelector('.panel-head').getBoundingClientRect().bottom;
+      })()`),'focused select clears the sticky header');
+    }
     await backByTouch(); await closeByTouch();
     await openLink();
     checkLayout(await capture(`${w}x${h}-link-now`),{selected:true});
@@ -216,12 +240,14 @@ try {
   // Ordinary desktop rendering retains the original geometry and interaction.
   await call('Emulation.setTouchEmulationEnabled',{enabled:false});
   await screen(1440,900,false);await media('light');await open('/?zone=SE4');await delay(250);
-  await capture('desktop-zone-now');await evaluate(`document.querySelector(${JSON.stringify(earlier)}).click()`);await until(`document.querySelector('.past-note button')!==null`);await delay(250);await capture('desktop-zone-past');
-  await evaluate(`document.querySelector('.past-note button').focus()`);
+  await capture('desktop-zone-now');await evaluate(`document.querySelector(${JSON.stringify(earlier)}).click()`);await until(`document.querySelector('.past-note')!==null`);await delay(250);const desktop=await capture('desktop-zone-past');
+  assert.ok(disjoint(desktop.boxes['.past-note'],desktop.boxes['.time-bar button:last-child']));
+  assert.ok(desktop.boxes['.time-bar button:last-child'].hit);
+  await evaluate(`document.querySelector('.time-bar button:last-child').focus()`);
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
   await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await until(`document.querySelector('.past-note')===null`);
   }
   assert.deepEqual(foreign,[]);assert.deepEqual(exceptions,[]);
-  console.log(onlineOffer?'NOTE 320/375px with optional detailed-map privacy notice: map remains useful, timeline reachable by scrolling, no online requests.':localBasemap?'NOTE 320/375px with local detailed map and its attribution: historical overlay, legend and both drawers remain reachable.':'NOTE Mobile (320/375/390/430 portrait, 568/812 landscape): historical overlay, legend, zone and link drawers, navigation and native touch controls fit; desktop keyboard works.');
+  console.log(onlineOffer?'NOTE 320/375px with optional detailed-map privacy notice: map remains useful, timeline reachable by scrolling, no online requests.':localBasemap?'NOTE 320/375px with local detailed map and its attribution: historical timeline, legend and both drawers remain reachable.':'NOTE Mobile (320/375/390/430 portrait, 568/812 landscape): historical timeline, legend, zone and link drawers, navigation and native touch controls fit; desktop keyboard works.');
 }finally{ws.close();}

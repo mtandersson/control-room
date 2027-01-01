@@ -67,7 +67,7 @@
   let priceStatus = $derived(historical ? '' : priceCue(data.place?.status, price));
 </script>
 
-<MapDetailPanel variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
+<MapDetailPanel {historical} variant="zone-panel" label={`${data.zoneLabel} details`} title={data.zoneLabel} {onClose}>
   <p class="now">{price === null ? '—' : formatValue(Math.round(price))} <span>€/MWh {data.when === null ? 'now' : 'then'}{priceStatus ? ` · ${priceStatus}` : ''}</span></p>
   <DayPrices readings={dayReady ? data.dayReadings : []} zone={data.zoneId} at={data.when ?? data.drawnAt} past={historical} ready={dayReady} loading={dayLoading} error={dayError} colorFor={scale.color} ink={theme} {provider}/>
   <h3>{historical ? 'Connections then' : 'Connections now'} <label class="bar-choice"><span>Bar scale</span><select bind:value={connectionScale}>
