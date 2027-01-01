@@ -455,12 +455,31 @@ try {
   const chartTexts = section => evaluate(`[...document.querySelectorAll('${section} .chart svg text')].map(e=>e.textContent)`);
   const barSelector = (section, fill) => `${section} .chart svg :is(path,rect)[fill="${fill}"]`;
   const barCount = (section, fill) => evaluate(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length`);
-  const hoverBar = async (section, fill, index) => {
-    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
-    // ECharts restores the hovered bar's fill before its tooltip disappears.
-    // The rich-text tooltip can cover the next bar and intercept the mouse.
-    await until(`[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length>${index} && !document.querySelector(${JSON.stringify(`${section} .chart svg [fill="#14283a"]`)})`);
-    const [x,y] = await evaluate(`(()=>{const bars=[...document.querySelectorAll(${JSON.stringify(barSelector(section,fill))})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x);const bar=bars[${index}];bar.scrollIntoView({block:'center'});const r=bar.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()`);
+  const hoverBar = async (section, fill, index, expectedCount) => {
+    const selector = JSON.stringify(barSelector(section,fill));
+    const svgSelector = JSON.stringify(`${section} .chart svg`);
+    // Do not rely on a global pointer-leave notification when jumping to a
+    // fixed screen coordinate. Move inside the actual chart to an empty SVG
+    // margin, so ZRender receives a real move over no data item.
+    await evaluate(`document.querySelector(${svgSelector}).scrollIntoView({block:'center',inline:'nearest'})`);
+    const blankMargin = `(()=>{const svg=document.querySelector(${svgSelector});const r=svg.getBoundingClientRect();
+      for(const [dx,dy] of [[4,4],[12,4],[4,12],[12,12]]){
+        const x=r.left+dx,y=r.top+dy;if(document.elementFromPoint(x,y)===svg)return [x,y];
+      }return null;})()`;
+    await until(`${blankMargin}!==null`);
+    const [blankX,blankY] = await evaluate(blankMargin);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:blankX,y:blankY});
+    // ECharts can restore a hovered bar before its rich-text tooltip is gone.
+    // Require all expected fixture bars and no tooltip, then prove the intended
+    // next bar really is the pointer hit target instead of an overlay.
+    await until(`[...document.querySelectorAll(${selector})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).length===${expectedCount} && !document.querySelector(${JSON.stringify(`${section} .chart svg [fill="#14283a"]`)})`);
+    const barTarget = `(()=>{const bars=[...document.querySelectorAll(${selector})].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0;}).sort((a,b)=>a.getBoundingClientRect().x-b.getBoundingClientRect().x);
+      const bar=bars[${index}];if(!bar)return null;const r=bar.getBoundingClientRect();
+      for(const [fx,fy] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]){
+        const x=r.left+r.width*fx,y=r.top+r.height*fy;if(document.elementFromPoint(x,y)===bar)return [x,y];
+      }return null;})()`;
+    await until(`${barTarget}!==null`);
+    const [x,y] = await evaluate(barTarget);
     await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
   };
   const trendSection = 'section[aria-labelledby=trend-title]';
@@ -468,7 +487,7 @@ try {
   assert.ok(rows.some(r => /0.*-1.*1/.test(r)), 'measured zero stays in the table');
   for (const [index, ago, value] of [[0,4,'-2'],[2,2,'40']]) {
     const date = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Stockholm',dateStyle:'medium'}).format(new Date(day(ago,0,false).date+'T12:00Z'));
-    await hoverBar(trendSection,'#a9bfcd',index);
+    await hoverBar(trendSection,'#a9bfcd',index,3);
     await until(`(()=>{const labels=[...document.querySelectorAll('${trendSection} .chart svg text')].map(e=>e.textContent);return labels.includes(${JSON.stringify(date)})&&labels.includes(${JSON.stringify(value)})})()`);
   }
   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
@@ -541,7 +560,7 @@ try {
   const mixLabels = await chartTexts(mixSection);
   assert.ok(mixLabels.includes('60 %') && mixLabels.includes('75 %'));
   assert.ok(mixLabels.every(label=>!/NaN|undefined/.test(label)));
-  await hoverBar(mixSection,'#e24d8b',1);
+  await hoverBar(mixSection,'#e24d8b',1,2);
   await until(`(()=>{const labels=[...document.querySelectorAll('${mixSection} .chart svg text')].map(e=>e.textContent).join(' ');return labels.includes('2025 (1 months), includes estimates')&&/Nuclear\\s+60\\.0 %\\s+0\\.60 TWh/.test(labels)&&/Total\\s+1\\.00 TWh/.test(labels)})()`);
   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:1,y:1});
   await click('section[aria-labelledby=mix-title] button', 'Months');
