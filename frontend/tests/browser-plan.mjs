@@ -5,7 +5,8 @@ export function browserSuites(fixture, broken) {
   const local = { CONTROL_ROOM_BASEMAP: fixture };
   return [
     { name: 'live', servers: [plain] },
-    { name: 'sse', servers: [plain] },
+    // SSE builds its own origin; don't load the upstream health page first.
+    { name: 'sse', servers: [plain], blankStart: true },
     { name: 'timeline', servers: [plain] },
     { name: 'day-prices', servers: [plain] },
     { name: 'mobile', servers: [plain] },
