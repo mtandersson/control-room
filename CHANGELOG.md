@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.10.0](https://github.com/mtandersson/control-room/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### New features
+
+* **coverage:** report durable historical backfill progress ([daa5dae](https://github.com/mtandersson/control-room/commit/daa5dae98e553bae29bcc5fe8e8d9fb9d328bb10))
+* **ui:** centralize source metadata and simplify credits ([0f0ebd9](https://github.com/mtandersson/control-room/commit/0f0ebd99a0af9802bad41b6e57ab79c4737609de))
+
+
+### Bug fixes
+
+* **backfill:** prioritize recent history without starving deep collection ([88a7187](https://github.com/mtandersson/control-room/commit/88a7187ff61a75d8e93c62bb815f9f67fec522c5))
+* **ci:** publish after the required gate despite skipped lanes ([43b14c6](https://github.com/mtandersson/control-room/commit/43b14c6c06a5567e6d7fb21e878c6dea497feae3))
+* **data:** quarantine uncertain legacy Grid intervals with compatible provenance ([9a0d818](https://github.com/mtandersson/control-room/commit/9a0d818d4fc4393f75ccc01567e0f9982aec7b79))
+* **db:** make offline inspection read-only and verify recovery ([05fb968](https://github.com/mtandersson/control-room/commit/05fb968e57273b6da094d2f77b538d6293c158f7))
+* **deps:** remediate locked SQLite and generator security advisories ([7d3d267](https://github.com/mtandersson/control-room/commit/7d3d2670c7c06054f2ac490353f21f0e77d1279e))
+* **health:** verify storage readiness and expose collector degradation ([d8d1a2a](https://github.com/mtandersson/control-room/commit/d8d1a2a8b195d6c6cb2c7615e1d6dcd6646961bc))
+* **rights:** isolate unresolved provider eligibility ([90795ee](https://github.com/mtandersson/control-room/commit/90795eefdc3f78a3b668f2fff51f9e746bdb1b3e))
+* **security:** verify owner-only HTTP boundary ([3686449](https://github.com/mtandersson/control-room/commit/36864491cd6798b831a730779901bf21e040fcf5))
+* **ui:** keep map controls visible and consolidate historical time ([246e241](https://github.com/mtandersson/control-room/commit/246e241540ed6ab1f9602de5d0ed5ef45021b65f)), refs [#407](https://github.com/mtandersson/control-room/issues/407) [#408](https://github.com/mtandersson/control-room/issues/408)
+* **ui:** preserve exact historical time in navigation URLs ([14c034b](https://github.com/mtandersson/control-room/commit/14c034b5866f7fcd998c016e3444af86bb6eadc8))
+* **ui:** show frequency for the correct synchronous grid ([739f98b](https://github.com/mtandersson/control-room/commit/739f98bd0b9e1179d3b5674f174601ddf42729f2))
+
 ## [0.9.0](https://github.com/mtandersson/control-room/compare/v0.8.0...v0.9.0) (2027-01-01)
 
 
