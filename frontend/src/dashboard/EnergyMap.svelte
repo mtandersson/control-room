@@ -15,13 +15,15 @@
   import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
-  import { arrowLayout, atLeast, halfway, placeZones } from './flow-layout';
+  import { arrowLayout, placeZones } from './flow-layout';
   import type { MapLayout } from './flow-layout';
   import layoutFile from './assets/flow-arrows.json';
   import { observedFor, observedShare, connectionMagnitude } from './connection-capacity';
   const flowShare = (border: Border) => (observed ? observedShare(border) : border.capacity?.share);
   import { capacityName } from './europe-model';
-  import { pairAnchors, screenGlyph } from './flow-anchors';
+  import { pairAnchors } from './flow-anchors';
+  import { projectLink } from './projected-link';
+  import type { ProjectedLink } from './projected-link';
   import type { Coordinate } from './flow-anchors';
   import type { MapSnapshot, Border } from './model';
   import { selectLabels } from './marker-layout';
@@ -311,76 +313,29 @@
     !allFlows &&
     border.id !== selectedSeries &&
     isMinorFlow(border.flow.value, flowShare(border), effectiveZoom(currentMap));
-  function placedLink(currentMap: GLMap, a: string, b: string, value: number | null) {
-    const placed = placedArrow(a, b, value);
-    if (!placed) return null;
-    const points = atLeast(
-      placed.path.map((p) => {
-        const q = currentMap.project(p);
-        return [q.x, q.y] as Coordinate;
-      }),
-      34 * display,
-    );
-    const center = placed.label
-      ? (() => {
-          const q = currentMap.project(placed.label);
-          return [q.x, q.y] as Coordinate;
-        })()
-      : halfway(points);
-    const at = (p: Coordinate) => currentMap.unproject(p).toArray() as Coordinate;
-    const [from, to] = points.slice(-2);
-    const midpoint = currentMap.unproject(center);
-    const kind: 'arrow' | 'zero' | 'missing' = value === null ? 'missing' : value === 0 ? 'zero' : 'arrow';
-    const path = kind === 'zero' ? [at(center), at(center)] : points.map(at);
-    return {
-      midpoint,
-      bearing: (Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI,
-      pixel: center,
-      path,
-      head: at(kind === 'zero' ? center : to),
-      kind,
-      placement: 'file' as 'file' | 'boundary' | 'gap',
-    };
-  }
   function projectedLink(
     currentMap: GLMap,
     a: MapSnapshot['zones'][number],
     b: MapSnapshot['zones'][number],
     value: number | null,
-  ) {
-    // The arrow file has each border's own path. A border it lacks gets an arrow
-    // where the two zones meet.
-    const placed = placedLink(currentMap, a.id, b.id, value);
-    if (placed) return placed;
-    const anchor = getPairAnchor(a.id, b.id);
-    if (!anchor) return null;
-    const glyph = screenGlyph(
-      anchor,
-      (p) => {
-        const q = currentMap.project(p);
-        return [q.x, q.y];
+  ): ProjectedLink | null {
+    return projectLink(
+      {
+        project: (p) => {
+          const q = currentMap.project(p);
+          return [q.x, q.y];
+        },
+        unproject: (p) => {
+          const q = currentMap.unproject(p);
+          return [q.lng, q.lat];
+        },
       },
+      placedArrow(a.id, b.id, value),
+      () => getPairAnchor(a.id, b.id),
       value,
+      display,
     );
-    if (!glyph) return null;
-    const midpoint = currentMap.unproject(glyph.center);
-    // Zero is a dot, not even a short line. A degenerate screen segment is
-    // used only for label collision avoidance around the dot.
-    const path: Coordinate[] =
-      glyph.kind === 'zero'
-        ? [midpoint.toArray() as Coordinate, midpoint.toArray() as Coordinate]
-        : [glyph.start, glyph.end].map((p) => currentMap.unproject(p).toArray() as Coordinate);
-    return {
-      midpoint,
-      bearing: glyph.bearing,
-      pixel: glyph.center,
-      path,
-      head: currentMap.unproject(glyph.kind === 'zero' ? glyph.center : glyph.head).toArray() as Coordinate,
-      kind: glyph.kind,
-      placement: anchor.kind as 'file' | 'boundary' | 'gap',
-    };
   }
-  type ProjectedLink = NonNullable<ReturnType<typeof projectedLink>>;
   type Net = ReturnType<typeof localNet>;
   const netCache = new Map<string, { value: ReturnType<typeof localNetSeries> | null; expires: number }>();
   let visibleIds = $state('');

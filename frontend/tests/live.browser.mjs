@@ -31,7 +31,8 @@ const sweden = {
 };
 const place = (id, value) => ({ id, label: id, longitude: 0, latitude: 0, status: value === null ? 'none' : 'ok',
   price: value === null ? null : { start: iso(quarter), end: iso(quarter + HOUR), value } });
-const placed = JSON.parse(await readFile(new URL('../src/dashboard/assets/flow-arrows.json', import.meta.url), 'utf8')).zones;
+const arrowFile = JSON.parse(await readFile(new URL('../src/dashboard/assets/flow-arrows.json', import.meta.url), 'utf8'));
+const placed = arrowFile.zones;
 const mapPrices = { SE_1: 11, SE_2: 12, SE3: 43, SE4: 84, DK_1: 95, DK2: 96, DE_LU: 101, FI: 21, NO_1: 55 };
 const flow = (a, b, mw, max, kind = 'nordic', source = 'svk') => ({ a, b, flow: { at: iso(quarter), mw, ...(source && { source }) }, flow_status: 'ok',
   capacity_kind: kind, capacity_now: maximum(max), capacity_at_flow: maximum(max) });
@@ -186,6 +187,7 @@ try {
   assert.equal(await priceOf('SE3'), '43');
   await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')!==null`);
   assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE3-SE4]').getAttribute('aria-label')`), /3800 MW, 95 % of capacity$/);
+  assert.equal(await evaluate(`document.querySelector('.flow-marker[data-border=SE3-SE4]').dataset.placement`),'file');
   assert.match(await evaluate(`document.querySelector('.flow-marker[data-border=SE_2-SE3]').getAttribute('aria-label')`), /5000 MW, 80 % of capacity$/);
   assert.equal(await text('.flow-marker[data-border=SE3-SE4] b.full'), '95 %');
   assert.equal(await text('.flow-marker[data-border=SE_2-SE3] b.warn'), '80 %');
@@ -235,14 +237,18 @@ try {
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('SE4 → SE3')`);
   assert.match(await text('.link-panel .reading'), /-500\s*MW.*SE4 → SE3/);
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')?.getAttribute('aria-label').includes('500 MW')`);
   assert.match(await text('.link-panel'), /Last source refresh failed\./);
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('Physical flow unavailable for this time')`);
   assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
+  // Missing readings are omitted from this map snapshot, not converted to zero.
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')===null`);
   assert.equal(await text('.link-panel h2'),'SE3 ↔ SE4');
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('No net physical flow')`);
   assert.match(await text('.link-panel .reading'), /0\s*MW\s*No net physical flow/);
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4] .flow-label')?.textContent==='0'`);
   assert.match(await text('.link-panel .reading'), /unavailable \(no flow direction\)/);
   assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
   answers = {...normal};
@@ -628,6 +634,8 @@ try {
   wallZoneRequest = null;
   await until(`document.querySelector('.wall-panel .link .track i')!==null && document.querySelector('.wall-panel .scale i')!==null`);
   await call('Network.setCacheDisabled', { cacheDisabled: false });
+  await until(`document.querySelector('.flow-marker[data-border=SE3-SE4]')?.dataset.placement==='file'`);
+  assert.equal(await evaluate(`(()=>{const e=document.querySelector('.flow-marker[data-border=SE3-SE4]');return e.tagName==='DIV'&&e.getAttribute('aria-hidden')==='true'&&e.textContent.includes('3,800')})()`),true,'wall uses the same geometry and reading without interactive flow markers');
   const wallBar=await evaluate(`(()=>{const track=document.querySelector('.wall-panel .link .track'), i=track.querySelector('i'), legend=document.querySelector('.wall-panel .scale');return {share:track.parentElement.querySelector('b').textContent,ratio:i.getBoundingClientRect().width/track.getBoundingClientRect().width,level:i.className,legend:legend.textContent,height:getComputedStyle(legend.querySelector('i')).height};})()`);
   assert.ok(Math.abs(wallBar.ratio-.95)<.01 && wallBar.level.includes('full') && !wallBar.legend.includes('no price') && Math.abs(parseFloat(wallBar.height)-10)<.1,JSON.stringify(wallBar));
 
@@ -1085,6 +1093,27 @@ try {
   await mouse(await placeOf('.flow-marker[data-border=SE3-SE4]'));
   await until(`document.querySelector('.link-panel')?.textContent.includes('95 % of 4,000 MW')`);
   await escape();
+  await until(`document.querySelector('.link-panel')===null`);
+  // Use two actual positioned tags to calibrate the north-up Mercator map.
+  // Pick an unobstructed point of the rendered file path on canvas, not its DOM
+  // label. This checks that the same geometry feeds rendering and picking.
+  const anchors = Object.fromEntries((await evaluate(`fetch('/api/v1/zones').then(r=>r.json())`)).map(z=>[z.id,[z.longitude,z.latitude]]));
+  for(const {zone,at} of placed)anchors[zone]=at;
+  const tags=await middles(), a='SE_1', b='SE4';
+  const mercator=lat=>Math.log(Math.tan(Math.PI/4+lat*Math.PI/360));
+  const sx=(tags[b][0]-tags[a][0])/(anchors[b][0]-anchors[a][0]);
+  const sy=(tags[b][1]-tags[a][1])/(mercator(anchors[b][1])-mercator(anchors[a][1]));
+  const projection=([lon,lat])=>[tags[a][0]+(lon-anchors[a][0])*sx,tags[a][1]+(mercator(lat)-mercator(anchors[a][1]))*sy];
+  const path=arrowFile.borders.find(e=>e.a==='SE3'&&e.b==='SE4').path.map(projection);
+  const [start,end]=path,dx=end[0]-start[0],dy=end[1]-start[1],length=Math.hypot(dx,dy);
+  const grow=Math.max(0,(34/length-1)/2);
+  const pathCandidates=[.5,.6,.4,.7,.3,.8,.2,.9,.1,1,0].map(t=>t*(1+2*grow)-grow).map(t=>[start[0]+t*dx,start[1]+t*dy]);
+  let canvasHit;
+  for(const p of pathCandidates)if(await evaluate(`document.elementFromPoint(${p[0]},${p[1]})===document.querySelector('.map canvas')`)){canvasHit=p;break;}
+  assert.ok(canvasHit,`an unobstructed actual flow on canvas: ${JSON.stringify(pathCandidates)}`);
+  await mouse(canvasHit);
+  await until(`document.querySelector('.link-panel h2')?.textContent==='SE3 ↔ SE4'`);
+  await escape();await until(`document.querySelector('.link-panel')===null`);
   // Beside its tag, the area itself opens too.
   const [x, y] = await placeOf('[data-zone=SE_1]');
   await mouse([x, y - 40]);
