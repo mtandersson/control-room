@@ -770,7 +770,43 @@ mod tests {
 
     #[tokio::test]
     async fn britain_comes_from_its_own_sources_in_euro() {
-        let app = router(service(fake(Arc::default())).await).await;
+        // Anchor both synthetic flow publishers to one hour. The normal Grid
+        // fixture rounds down to the current hour, whereas Elexon is normally
+        // now minus 30 seconds; during the first 30 seconds of an hour the
+        // Grid fixture would actually be newer, and correctly win instead.
+        // This scenario specifically tests a newer Elexon measurement.
+        let anchor =
+            DateTime::<Utc>::from_timestamp(Utc::now().timestamp().div_euclid(3600) * 3600, 0)
+                .unwrap();
+        let other = fake(Arc::default());
+        let fetch: Fetch = Arc::new(move |url| {
+            let fuel = url.path().ends_with("FUELINST");
+            let grid_flow =
+                url.host_str() == Some("grid.rebase.energy") && url.path().contains(FLOW);
+            let result = other(url);
+            Box::pin(async move {
+                let body = result.await?;
+                if !fuel && !grid_flow {
+                    return Some(body);
+                }
+                let mut data: Json_ = serde_json::from_slice(&body).ok()?;
+                if fuel {
+                    for row in data["data"].as_array_mut()? {
+                        row["startTime"] = serde_json::json!(anchor);
+                    }
+                }
+                if grid_flow {
+                    let points = data["points"].as_array_mut()?;
+                    let count = points.len();
+                    for (i, point) in points.iter_mut().enumerate() {
+                        point["valid_time"] =
+                            serde_json::json!(anchor - Duration::hours((count - i) as i64));
+                    }
+                }
+                serde_json::to_vec(&data).ok()
+            })
+        });
+        let app = router(service(fetch).await).await;
         let (_, body) = request(&app, "localhost").await;
         let gb = body["zones"]
             .as_array()

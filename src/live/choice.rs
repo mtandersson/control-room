@@ -543,6 +543,45 @@ mod tests {
     }
 
     #[test]
+    fn british_flow_uses_the_newest_measurement_just_after_the_hour() {
+        let hour = "2027-01-01T10:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let now = hour + Duration::seconds(5);
+        let border = border("FR", "GB");
+        let mut cache = Cache::default();
+        put(
+            &mut cache,
+            &border.entity,
+            FLOW,
+            entry("rebase-grid", vec![at(hour, 0, 60, 30.0)]),
+        );
+        let recent = now - Duration::seconds(30);
+        put(
+            &mut cache,
+            &border.entity,
+            gb::FLOW,
+            entry("elexon", vec![at(recent, 0, 5, 300.0)]),
+        );
+        // At five seconds past the hour the rounded Grid measurement is newer.
+        let chosen = Flow::of(border, &cache, now, false);
+        assert_eq!(
+            (chosen.operator, chosen.reading.unwrap().value),
+            (None, 30.0)
+        );
+        // A newly published operator measurement now wins for the same border.
+        put(
+            &mut cache,
+            &border.entity,
+            gb::FLOW,
+            entry("elexon", vec![at(hour + Duration::seconds(1), 0, 5, 300.0)]),
+        );
+        let chosen = Flow::of(border, &cache, now, false);
+        assert_eq!(
+            (chosen.operator, chosen.reading.unwrap().value),
+            (Some("elexon"), 300.0)
+        );
+    }
+
+    #[test]
     fn capacity_is_matched_to_its_own_interval() {
         let now = Utc::now();
         let border = border("SE_1", "SE_2");
