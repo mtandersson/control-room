@@ -10,7 +10,11 @@ cargo run --locked
 
 This is what the app shows. `CONTROL_ROOM_ENABLE_PRIVATE_LIVE`, which used to turn
 it on, is no longer read. `CONTROL_ROOM_OFFLINE=1` starts the server without
-contacting any source: only what the database already holds is shown, and nothing is written to it.
+contacting any source. It opens an existing current-schema database read-only,
+without migrations or stored data writes; a missing default file uses
+ephemeral memory. An invalid, older or explicitly selected missing file is
+refused. See [read-only inspection and deliberate migration](database.md#read-only-inspection-and-deliberate-migration)
+for WAL sidecar requirements and the standalone migrate-only mode.
 
 ## Views
 

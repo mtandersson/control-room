@@ -32,6 +32,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().len() > 1 {
         return Err("control-room takes no arguments; see .env.example for its settings".into());
     }
+    if live::flag(live::MIGRATE_ONLY, std::env::var_os(live::MIGRATE_ONLY))
+        .map_err(|error| error.to_string())?
+    {
+        if live::flag(live::OFFLINE, std::env::var_os(live::OFFLINE))
+            .map_err(|error| error.to_string())?
+        {
+            return Err(
+                "CONTROL_ROOM_MIGRATE_ONLY=1 cannot be combined with CONTROL_ROOM_OFFLINE=1".into(),
+            );
+        }
+        live::migrate_database(std::env::var_os(live::DATABASE))
+            .await
+            .map_err(|error| error.to_string())?;
+        eprintln!("Database setup/migration complete; no server or providers started.");
+        return Ok(());
+    }
     let bind = bind_address()?;
     // Open pages hold a connection each, which the server waits for when it stops.
     let (close, closing) = watch::channel(false);

@@ -98,3 +98,61 @@ database can lose recent changes. Never delete `-wal` or `-shm` files, use
 
 [Private live view](private-live.md#settings-in-env) has the command to run it with
 a volume.
+
+## Recovery drill
+
+See [the private backup and recovery runbook](database.md#private-backup-and-recovery)
+for capture, checks, retention, migrations and rollback. Work with a stopped
+database or a consistent SQLite snapshot, not an isolated main file from a
+running WAL instance.
+
+For example, after preparing a **new empty dedicated** named volume according
+to the ownership check above, with a private backup file and an already
+verified image digest:
+
+```sh
+# Substitute the actual values. The absolute backup file must be readable by
+# the mapped non-root app identity, without making personal data world-readable.
+IMAGE='ghcr.io/mtandersson/control-room@sha256:<verified-new-image-digest>'
+VOLUME='control-room-rehearsal'
+SNAPSHOT='/private/backups/verified.sqlite'
+docker volume create "$VOLUME"
+docker run --rm --network none \
+  --mount "type=volume,source=$VOLUME,target=/data" \
+  --mount "type=bind,source=$SNAPSHOT,target=/backup.sqlite,readonly" \
+  --entrypoint /bin/sh "$IMAGE" -ec '
+    test "$(id -u):$(id -g)" = 10001:10001
+    test -z "$(ls -A /data)"
+    umask 077
+    cat /backup.sqlite > /data/restore.sqlite
+    test "$(stat -c %a /data/restore.sqlite)" = 600
+  '
+docker run --rm --network none \
+  --mount "type=volume,source=$VOLUME,target=/data" \
+  -e CONTROL_ROOM_DATABASE=/data/restore.sqlite \
+  -e CONTROL_ROOM_MIGRATE_ONLY=1 "$IMAGE"
+```
+
+If ownership or permissions prevent the copy, the storage administrator can
+grant narrow access for this dedicated rehearsal; never weaken the source
+backup's privacy to make the example work. Run the current image offline on
+the copied volume to review values. To roll back, create **another new volume**
+from the pre-migration snapshot and use the exact older verified image without
+the migrate-only setting. Never attach these rehearsal volumes to a production
+instance. Prefer a digest pin over a moving tag.
+
+The container CI smoke exercises this path with a v2 schema (the one shipped
+by v0.8.0), invented retained observations, repeated offline restarts,
+an independent restored volume and disk exhaustion in a small isolated
+tmpfs. To run it manually with a locally built candidate and optionally a
+previous release image you have already verified and pulled:
+
+```sh
+bash scripts/database-container-smoke.sh control-room:local
+# Include an exact older image by digest to exercise actual older binary startup:
+bash scripts/database-container-smoke.sh control-room:local \
+  "ghcr.io/mtandersson/control-room@sha256:<verified-older-image-digest>"
+```
+
+These tests create and clean up their own unnamed scratch volumes; no
+deployment, production data, provider traffic or remote writes are involved.
