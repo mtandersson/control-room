@@ -1,6 +1,7 @@
 //! Read-only audit of interval coverage. A successful fetch is deliberately
 //! not evidence of delivery coverage, and zero observations are still data.
 use super::{
+    backfill::{self, progress::BackfillProgress},
     catalog::CATALOG,
     net::{Local, uncached},
     origins::{self, Kind},
@@ -207,6 +208,8 @@ struct DataCoverage {
     generated_at: i64,
     /// Collector configuration only; actual results below are measured from SQLite.
     collection: CoverageCollection,
+    /// Durable job progress is separate from measured intervals. Older servers may omit it.
+    backfill: Option<BackfillProgress>,
     /// All current catalog zones, even if no reader or series is available.
     zones: Vec<CoverageZone>,
     /// All catalog connections, even if no stored flow is available.
@@ -612,6 +615,7 @@ async fn audit(
         to,
         generated_at: now.timestamp(),
         collection,
+        backfill: None,
         zones,
         borders,
     })
@@ -640,9 +644,25 @@ async fn read(_: Local, State(state): State<AuditState>) -> Result<Response, Api
     if !can_cache_live() {
         return Err(ApiError::NO_RIGHTS);
     }
-    Ok(uncached(
-        audit(&state.store, state.keys, state.collection, Utc::now()).await?,
-    ))
+    let mut coverage = audit(&state.store, state.keys, state.collection, Utc::now()).await?;
+    // Progress is a separate persisted snapshot with its own clock, so a
+    // newer worker attempt cannot look like a clock rollback merely because
+    // the observation coverage query took time.
+    coverage.backfill = Some(
+        backfill::progress::audit(
+            &state.store,
+            state.keys,
+            backfill::Config::from_limits(
+                state.collection.history_days,
+                state.collection.flow_days,
+            ),
+            state.collection.offline,
+            state.collection.durable,
+            Utc::now,
+        )
+        .await?,
+    );
+    Ok(uncached(coverage))
 }
 pub(super) fn router(store: Store, keys: Keys, collection: CoverageCollection) -> Router {
     Router::new()
@@ -655,6 +675,10 @@ pub(super) fn router(store: Store, keys: Keys, collection: CoverageCollection) -
 }
 #[cfg(test)]
 pub(super) fn openapi() -> utoipa::openapi::OpenApi {
+    use backfill::progress::{
+        BackfillAvailability, BackfillCounts, BackfillKind, BackfillSourceProgress, BackfillWindow,
+    };
+
     #[derive(utoipa::OpenApi)]
     #[openapi(
         paths(read),
@@ -667,7 +691,13 @@ pub(super) fn openapi() -> utoipa::openapi::OpenApi {
             CoverageMeasure,
             CoverageSource,
             CoverageSeries,
-            CoverageDay
+            CoverageDay,
+            BackfillProgress,
+            BackfillAvailability,
+            BackfillCounts,
+            BackfillKind,
+            BackfillSourceProgress,
+            BackfillWindow
         ))
     )]
     struct Api;

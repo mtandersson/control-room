@@ -497,6 +497,35 @@ markers and a seven-day cooldown even on an empty or failed response;
 the recent, deep and audit cursors resume from their respective durable attempts.
 No extra repair quota or frequency archive requests are introduced.
 
+The Coverage audit also reports the current configured historical plan's
+**persisted job markers**, separately from measurement coverage. It uses
+the same absolute chunks, recent/deep split, configured readers and current
+source permissions as backfill, and queries only their exact bulk and
+repair keys through the SQLite fetches index. It does not start collection.
+The four exclusive counts are completion marker, no bulk attempt marker,
+retry due and waiting for cooldown. Empty, partial and failed latest bulk
+answers are subsets of the retry counts. Separate repair markers count
+chunks with an attempt, not repaired intervals. Latest attempt and earliest
+cooldown end are timestamps, not an execution schedule. Progress captures
+its UTC plan day at the start and its audit timestamp after the marker read;
+a concurrent newer attempt therefore receives its normal cooldown. A read
+crossing midnight keeps the original explicit plan window until the next
+refresh. Genuine future marker timestamps remain visible and retryable under
+the worker's clock-rollback rule.
+
+The denominator counts currently eligible range-addressable planned chunks,
+not measurements, bytes, remaining network calls or a completeness ETA.
+A locally complete scalar chunk can be skipped without a fetch marker;
+neither an absent marker nor a complete marker proves missing or measured
+intervals. Observation age, native cadence, estimated and unverified
+durations remain the distinct stored-interval audit. Disabled or unavailable
+durable backfill has no active denominator. Offline mode can inspect retained
+markers for its current configured plan without making upstream requests.
+Only persisted state is shown: a failed local write's in-memory retry
+overlay continues to protect the scheduler but does not masquerade as
+durable progress. Obsolete jobs and revoked/unconfigured routes do not
+contribute to current progress.
+
 Historical results fill gaps only: previously stored observations, including
 measured zeros and any estimates, are not overwritten or shortened. Missing
 readings stay missing; no zeros or instantaneous data are synthesized from
