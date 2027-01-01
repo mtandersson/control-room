@@ -13,6 +13,8 @@ jobs:
       browser-matrix: ${{ steps.browser-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
@@ -31,6 +33,8 @@ jobs:
           matrix=$(node frontend/tests/run-browser.mjs --matrix)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - run: npm ci --prefix frontend
+      # The first parent of the PR merge commit is the tested base revision.
+      - run: npm run format:check --prefix frontend -- HEAD^1
       - run: npm run check --prefix frontend
       - run: node --test frontend/tests/*.test.mjs
       - run: npm run build --prefix frontend

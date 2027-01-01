@@ -6,6 +6,20 @@ The visual goal: an original, polished European control-room dashboard inspired 
 
 Svelte + TypeScript + Vite, MapLibre GL JS for a real geographic map, modular Apache ECharts with SVG rendering for price charts. Build static assets once and serve them from the single Rust binary. Use ordinary HTML text, controls and tables so users can copy numbers and select text. WebAssembly itself does not prevent selection, but an all-canvas UI does; a heavy Rust/WASM renderer adds little here. Add WASM selectively later if measured bottlenecks justify it.
 
+### Formatting UI changes
+
+Run `npm ci --prefix frontend` and then `npm run format --prefix frontend` from the repository root.
+This formats staged, unstaged and untracked Svelte and TypeScript files in `frontend/src` and
+`frontend/arrow-editor`. Review the diff before staging. Generated clients, vendor trees, datasets
+and build output stay outside the check.
+
+To check a whole branch without writing files, run
+`npm run format:check --prefix frontend -- "$(git merge-base origin/main HEAD)"` after fetching main.
+To apply the same check to the working tree including committed changes, pass the merge base
+with `npm run format --prefix frontend -- "$(git merge-base origin/main HEAD)"`.
+Pull requests compare the tested merge commit to its first parent. Keep mechanical formatting
+and behavior changes in separate commits when touching an older component.
+
 ### Visual layout
 
 ```text
