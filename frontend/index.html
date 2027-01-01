@@ -3,7 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#0e1624" />
+    <!-- Choose before the bundle and first paint. Only here is an old manual
+         choice read/validated; the application consumes the validated mode. -->
+    <script>
+      (() => {
+        let mode = '';
+        try {
+          const saved = JSON.parse(localStorage.getItem('control-room.choice.theme') || 'null');
+          const now = Date.now();
+          if (saved?.version === 1 && (saved.mode === 'light' || saved.mode === 'dark')
+              && Number.isSafeInteger(saved.changedAt) && saved.changedAt >= 0
+              && saved.changedAt <= now && now - saved.changedAt < 60 * 60 * 1000) {
+            mode = saved.mode;
+          }
+        } catch { /* Missing, malformed or refused storage follows the device. */ }
+        const shown = mode || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+        document.documentElement.dataset.startThemeMode = mode;
+        document.documentElement.dataset.startTheme = shown;
+        document.querySelector('meta[name="theme-color"]').content = shown === 'light' ? '#f4f7fa' : '#0e1624';
+      })();
+    </script>
+    <style>
+      :root { color-scheme: dark; background: #0b1521; }
+      :root:not(:has(.live))[data-start-theme="light"] { color-scheme: light; background: #f4f7fa; }
+      @media (prefers-color-scheme: light) {
+        :root:not([data-start-theme]):not(:has(.live)) { color-scheme: light; background: #f4f7fa; }
+      }
+    </style>
     <title>Control Room</title>
   </head>
   <body>
