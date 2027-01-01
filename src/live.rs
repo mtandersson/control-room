@@ -27,6 +27,7 @@ mod origins;
 mod parse;
 mod parts;
 mod power;
+mod price_chart;
 mod rates;
 mod reach;
 mod series;
@@ -176,6 +177,7 @@ pub async fn router(
                 flow_days: history.flow_days(),
             },
         ))
+        .merge(price_chart::router(store.clone()))
         .merge(history::router(store))
         .merge(sweden::router(collector.clone()))
         .merge(changes::router(collector, closing))
