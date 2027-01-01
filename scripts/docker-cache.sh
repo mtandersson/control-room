@@ -1,71 +1,79 @@
 #!/usr/bin/env bash
-# Trusted-main only registry cache. The application is still built, loaded,
+# Public registry cache: anonymous CI readers, trusted-main-only writers. The application is still built, loaded,
 # smoke-tested and saved by the caller; this cache is never a release image.
 set -euo pipefail
 # Keep the token in this shell only, from before the first external command.
 # Both metadata authentication and Docker login use stdin, never child env.
 export -n GHCR_TOKEN
 source "$(dirname "$0")/ci-trust.sh"
-if ! trusted_main; then
-  echo 'Registry caching is restricted to this repository main pushes.' >&2
+mode=${1:-}
+# Disallow even a mistakenly injected credential in the anonymous reader lane.
+if ! public_cache_ci || { ! trusted_main && [[ ${GHCR_TOKEN+x} ]]; }; then
+  echo 'Registry caching is restricted to public CI with anonymous readers.' >&2
+  exit 1
+fi
+if [[ "$mode" == login || "$mode" == export ]] && ! trusted_main; then
+  echo 'Registry authentication and export are restricted to trusted main pushes.' >&2
   exit 1
 fi
 
 cache=ghcr.io/mtandersson/control-room-buildcache:main
 builder=control-room-buildcache
 config=${RUNNER_TEMP:?runner temp required}/control-room-docker-cache
+context=$RUNNER_TEMP/control-room-public-cache-context
 sha=${GITHUB_SHA:?commit SHA required}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid revision' >&2; exit 1; }
 export DOCKER_CONFIG="$config"
 
-# GHCR grants anonymous pull tokens for public packages. A private or absent
-# package returns 403; anything else (including transport errors) is ambiguous.
-# Discard the response so no registry token is ever retained or logged.
-cache_not_public() {
+# Require the deliberately public existing cache. Discard the anonymous token
+# response; no credential is retained or logged. A miss or ambiguous response
+# disables shared caching without affecting the ordinary build.
+cache_public() {
   local status
   status=$(curl --disable --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' \
     'https://ghcr.io/token?service=ghcr.io&scope=repository:mtandersson/control-room-buildcache:pull') || return 1
-  [[ "$status" == 403 ]]
+  [[ "$status" == 200 ]]
 }
 
-# Probe authenticated metadata using the same short-lived workflow token as
-# login. 404 may mean a missing package (GHCR creates it private by default)
-# or a private package inaccessible to this token; a public name is separately
-# ruled out by the anonymous registry check. Other statuses fail closed.
-# Validate the known public release package first, proving the metadata endpoint
-# and credentials work; never write a registry package's visibility settings.
-private_cache_or_absent() {
-  cache_not_public || return 1
-  local temp status pkg
+# Only the trusted writer additionally verifies authenticated metadata for the
+# exact existing package and owner. No first-time creation or visibility change.
+public_cache_verified() {
+  cache_public || return 1
+  local temp status
   temp=$(mktemp "$config/metadata.XXXXXXXX") || return 1
-  for pkg in control-room control-room-buildcache; do
-    if ! status=$(printf 'Authorization: Bearer %s\n' "$GHCR_TOKEN" | curl --disable --silent --show-error --max-time 10 \
-      --header @- --header 'Accept: application/vnd.github+json' --output "$temp" --write-out '%{http_code}' \
-      "https://api.github.com/users/mtandersson/packages/container/$pkg"); then
-      rm -f "$temp"; return 1
-    fi
-    if [[ "$pkg" == control-room ]]; then
-      if [[ "$status" != 200 ]] || ! jq -e '.name == "control-room" and .owner.login == "mtandersson"' "$temp" >/dev/null 2>&1; then
-        rm -f "$temp"; return 1
-      fi
-    elif [[ "$status" == 200 ]]; then
-      if ! jq -e '.name == "control-room-buildcache" and .owner.login == "mtandersson" and .visibility == "private"' "$temp" >/dev/null 2>&1; then
-        rm -f "$temp"; return 1
-      fi
-    elif [[ "$status" != 404 ]]; then
-      rm -f "$temp"; return 1
-    fi
-  done
+  if ! status=$(printf 'Authorization: Bearer %s\n' "$GHCR_TOKEN" | curl --disable --silent --show-error --max-time 10 \
+    --header @- --header 'Accept: application/vnd.github+json' --output "$temp" --write-out '%{http_code}' \
+    'https://api.github.com/users/mtandersson/packages/container/control-room-buildcache'); then
+    rm -f "$temp"; return 1
+  fi
+  if [[ "$status" != 200 ]] || ! jq -e '.name == "control-room-buildcache" and .owner.login == "mtandersson" and .repository.full_name == "mtandersson/control-room" and .visibility == "public"' "$temp" >/dev/null 2>&1; then
+    rm -f "$temp"; return 1
+  fi
   rm -f "$temp"
+}
+
+# Exact tracked commit only, never the CI checkout with untracked artifacts,
+# credentials, local databases or .git. Pin and test the public build policy
+# before any cache import/export; build arguments/secrets are never passed.
+prepare_context() {
+  [[ $(git rev-parse HEAD) == "$sha" ]] || return 1
+  mkdir -m 700 "$context" || return 1
+  git archive --format=tar "$sha" | tar -xf - -C "$context" || return 1
+  python3 "$context/scripts/check-public-cache-context.py" "$context"
 }
 
 # All arguments shared by the tested build and the optional hot export. The
 # builder gets registry auth through Docker, never a secret/build arg/context.
 build_args=(--builder "$builder" --progress=plain --label "org.opencontainers.image.revision=$sha")
-case ${1:-} in
+case "$mode" in
   setup)
+    if ! cache_public || ! prepare_context; then
+      echo '::notice::Public registry cache or reviewed public context unavailable; using ordinary build.'
+      echo 'ready=false' >> "${GITHUB_OUTPUT:?}"
+      exit 0
+    fi
     mkdir -m 700 "$config"
-    # Persist the private config path only for this trusted, ephemeral job.
+    # Isolated Docker config: empty for every anonymous reader, login only on main.
     printf 'DOCKER_CONFIG=%s\n' "$config" >> "${GITHUB_ENV:?}"
     if docker buildx create --driver docker-container --name "$builder" && docker buildx inspect "$builder" --bootstrap; then
       echo 'ready=true' >> "${GITHUB_OUTPUT:?}"
@@ -75,8 +83,8 @@ case ${1:-} in
     fi
     ;;
   login)
-    if ! private_cache_or_absent; then
-      echo '::warning::Cannot establish that registry cache is private or absent; shared cache disabled.'
+    if ! public_cache_verified; then
+      echo '::warning::Cannot verify the existing public registry cache; shared cache disabled.'
       echo 'ready=false' >> "${GITHUB_OUTPUT:?}"
       exit 0
     fi
@@ -99,13 +107,14 @@ case ${1:-} in
     if [[ ${3:-} == true ]]; then
       # Newly created, missing, or temporarily unavailable cache is a cold
       # build, not a reason to block publication. Never retry a failed build.
-      if cache_not_public && docker buildx imagetools inspect --raw "$cache" >/dev/null 2>&1; then
+      if cache_public && docker buildx imagetools inspect --raw "$cache" >/dev/null 2>&1; then
         imports=(--cache-from "type=registry,ref=$cache")
       else
         echo '::notice::Registry cache absent or unavailable; building cold.'
       fi
     fi
-    docker buildx build "${build_args[@]}" "${imports[@]}" --load -t control-room:ci .
+    [[ -d "$context" && ! -L "$context" ]]
+    docker buildx build "${build_args[@]}" "${imports[@]}" --load -t control-room:ci "$context"
     ;;
   export)
     [[ $(git rev-parse HEAD) == "$sha" ]]
@@ -119,23 +128,24 @@ case ${1:-} in
       echo '::notice::Skipping superseded main registry cache export.'
       exit 0
     fi
-    # Recheck anonymously immediately before the write, in case an owner made
-    # the cache package public while the build was in progress.
-    if ! cache_not_public; then
-      echo '::warning::Registry cache is public or visibility is uncertain; skipping export.'
+    # Recheck the existing public package immediately before the write; never
+    # initialize an absent package or make a private package public.
+    if ! cache_public; then
+      echo '::warning::Registry cache is no longer verified public; skipping export.'
       exit 0
     fi
+    [[ -d "$context" && ! -L "$context" ]]
     # Same builder with a hot graph; do not load, push or replace the tested
     # release image. Bound the optional export so it cannot stall CI indefinitely.
     if ! timeout --kill-after=10s 120s docker buildx build "${build_args[@]}" \
-        --output type=cacheonly --cache-to "type=registry,ref=$cache,mode=max,oci-mediatypes=true,image-manifest=true" .; then
+        --output type=cacheonly --cache-to "type=registry,ref=$cache,mode=max,oci-mediatypes=true,image-manifest=true" "$context"; then
       echo '::warning::Optional registry cache export failed or timed out; tested container remains valid.'
     fi
     ;;
   cleanup)
     docker buildx rm "$builder" >/dev/null 2>&1 || true
-    docker logout ghcr.io >/dev/null 2>&1 || true
-    rm -rf -- "$config"
+    if trusted_main; then docker logout ghcr.io >/dev/null 2>&1 || true; fi
+    rm -rf -- "$config" "$context"
     ;;
   *) echo "Unknown registry cache operation: ${1:-}" >&2; exit 2 ;;
 esac
