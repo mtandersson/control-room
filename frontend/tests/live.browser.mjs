@@ -46,8 +46,8 @@ const linkHistory = end => [
 const europe = zone => ({
   mode: 'private-live-europe', generated_at: iso(quarter), next_change_ms: 60_000, at: null, progress: { keyed: true, read: 9, failed: 0, total: 9 },
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
-  borders: [flow('SE_1', 'SE_2', 2000, 4000), flow('SE_2', 'SE3', 5000, 6250), { ...flow('SE3', 'SE4', 3800, 4000), price_spread: 15 }, flow('FI', 'SE3', -120, 1200),
-    flow('DE_LU', 'DK_1', -1500, 2500, 'core', null)],
+  borders: [{ ...flow('SE_1', 'SE_2', 2000, 4000), price_spread: 308.50176 }, { ...flow('SE_2', 'SE3', 5000, 6250), price_spread: 123.400764 }, { ...flow('SE3', 'SE4', 3800, 4000), price_spread: 15 }, { ...flow('FI', 'SE3', -120, 1200), price_spread: -10.234 },
+    { ...flow('DE_LU', 'DK_1', -1500, 2500, 'core', null), price_spread: 0 }],
   series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20.789) }] : ['SE3','SE4'].includes(zone) ? [{ a: 'SE3', b: 'SE4', points: linkHistory(hourNow) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
   rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
@@ -424,6 +424,19 @@ try {
   await click('.europe-flows input');
   assert.deepEqual(await heading(), [[0, 'descending']]);
   assert.equal((await names()).length, 5);
+  // Only the hourly value display rounds to whole euros: keep signed/grouped
+  // values, exact price-spread precision and unrounded numeric sorting.
+  const marketCells = Object.fromEntries((await fields(table)).map(c => [c[0], c.slice(2, 4)]));
+  assert.deepEqual(marketCells['SE1 – SE2'], ['+308.5', '+617,004']); // actual 617003.52
+  assert.deepEqual(marketCells['SE2 – SE3'], ['+123.4', '+617,004']); // actual 617003.82
+  assert.deepEqual(marketCells['FI – SE3'], ['-10.23', '-1,228']);
+  assert.deepEqual(marketCells['DE – DK1'], ['0', '0']);
+  await click(`${table} th button`, 'Flow value');
+  assert.deepEqual(await heading(), [[3, 'descending']]);
+  assert.deepEqual((await names()).slice(0, 2), ['SE2 – SE3', 'SE1 – SE2'], 'same rounded display but exact raw value order');
+  await click(`${table} th button`, 'Flow value');
+  assert.deepEqual(await heading(), [[3, 'ascending']]);
+  assert.deepEqual(await names(), ['FI – SE3', 'DE – DK1', 'SE3 – SE4', 'SE1 – SE2', 'SE2 – SE3']);
   // The zone chosen last is remembered, and a link that names another wins.
   await open('/?view=history');
   await until(`document.querySelector('#trend-title')?.textContent.includes('SE2')`);
@@ -718,6 +731,10 @@ try {
   assert.match(await text('.area-flows tbody'), /Last refresh failed; showing earlier values/);
   assert.match(await text('.area-flows tbody'), /NO1 – SE3.*0.*NO1 ↔ SE3/s);
   assert.match(await text('.area-flows tbody'), /NO3 – SE3.*Not reported.*No capacity series/s);
+  const sparseMarket = Object.fromEntries((await fields('.area-flows')).map(c => [c[0], c.slice(2, 4)]));
+  assert.deepEqual(sparseMarket['NO1 – SE3'], ['0', '0'], 'measured zero remains a value');
+  assert.deepEqual(sparseMarket['NO2 – SE3'], ['—', '—'], 'missing flow value remains missing');
+  assert.deepEqual(sparseMarket['NO3 – SE3'], ['—', '—'], 'unsupported flow value remains missing');
   await click('.area-flows th button', 'Latest flow');
   assert.equal(await text('.area-flows tbody tr:first-child th'), 'NO1 – SE3');
   assert.match(await text('.inspector .net'), /Net import.*not included.*1,080 MW/s);

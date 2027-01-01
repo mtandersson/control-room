@@ -4,7 +4,7 @@ import { gridArea, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/p
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
-import { europeMap, orderedBorders, shareOfMaximum } from '../src/dashboard/europe-model.ts';
+import { europeMap, flowValue, orderedBorders, shareOfMaximum } from '../src/dashboard/europe-model.ts';
 
 const border = (a, b, mw) => ({ a, b, flow: mw === null ? null : { at: '2025-01-01T00:00:00Z', mw }, flow_status: 'ok', capacity_kind: 'nordic', capacity_now: null, capacity_at_flow: { a_to_b: 100, b_to_a: 200 } });
 
@@ -41,6 +41,17 @@ test('all connection headers use the displayed metric; gaps last and ties by nam
   }
   assert.equal(names('spread', 'ascending', 'NL'), 'CBE');
   assert.equal(borders.map(b => b.a).join(''), 'CBDAE');
+});
+test('hourly connection value stays unrounded for exact sorting, including negative, zero and missing', () => {
+  const value = (a,mw,spread) => ({...border(a,'SE4',mw),price_spread:spread});
+  const low=value('A',2000,308.50176), high=value('B',5000,123.400764);
+  const negative=value('C',-120,-10.234), zero=value('D',0,2), missing=value('E',null,2);
+  assert.equal(flowValue(low),617003.52);
+  assert.equal(flowValue(high),617003.82);
+  assert.equal(flowValue(negative),-1228.08);
+  assert.equal(flowValue(zero),0);
+  assert.equal(flowValue(missing),null);
+  assert.deepEqual(orderedBorders([low,high,negative,zero,missing],null,{column:'value',direction:'descending'}).map(b=>b.a),['B','A','D','C','E']);
 });
 test('price colours follow the prices on screen and never guess', () => {
   const scale = priceScale([10, 20, 30, 40, 50, 60]);
