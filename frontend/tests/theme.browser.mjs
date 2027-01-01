@@ -5,6 +5,7 @@ const [debug, app] = process.argv.slice(2, 4).map(s => new URL(s));
 for (const url of [debug, app]) assert.equal(url.hostname, '127.0.0.1');
 const target = (await (await fetch(new URL('/json', debug))).json()).find(p => p.type === 'page');
 assert.ok(target);
+assert.equal(target.url, 'about:blank', 'exercise startup from an opaque origin');
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok, fail) => {
   ws.addEventListener('open', ok, {once:true}); ws.addEventListener('error', fail, {once:true});
@@ -107,6 +108,13 @@ async function click(mode) {
 try {
   await call('Page.enable'); await call('Runtime.enable'); await call('Network.enable');
   await call('Network.setCacheDisabled',{cacheDisabled:true});
+  // The target may advertise its pending URL before the document commits.
+  // Explicitly load a non-app page and wait for the real same-origin document
+  // before touching localStorage or installing application instrumentation.
+  const health = new URL('/health/live', app);
+  const navigation = await call('Page.navigate',{url:health.href});
+  assert.ok(!navigation.errorText && !navigation.isDownload, `Cannot load theme storage origin: ${navigation.errorText ?? 'unexpected download'}`);
+  await until(`location.href===${JSON.stringify(health.href)} && location.origin===${JSON.stringify(app.origin)} && document.readyState==='complete'`);
   await call('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]});
   await call('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
     const key=${JSON.stringify(key)}, get=Storage.prototype.getItem, set=Storage.prototype.setItem;
@@ -119,7 +127,7 @@ try {
   })();`});
   await clock(t0); await screen(1440,900);
   await media('light');
-  // The initial health page already shares the app's origin.
+  // Seed the confirmed health document without running the application.
   await evaluate(`localStorage.setItem(${JSON.stringify(key)},JSON.stringify('dark'));
     localStorage.setItem('control-room.choice.zone',JSON.stringify('SE4'));
     localStorage.setItem('control-room.choice.price.scale',JSON.stringify('fixed'));`);

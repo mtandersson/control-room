@@ -100,8 +100,9 @@ async function startServer(settings) {
 
 // Open a page on the app's origin that does not run the app. Every test loads the
 // app itself, and a load still in progress would show up in its request counts.
-async function startBrowser(origin) {
-  const url = `${origin}/health/live`;
+// The theme suite deliberately starts blank to exercise its explicit origin setup.
+async function startBrowser(origin, blankStart = false) {
+  const url = blankStart ? 'about:blank' : `${origin}/health/live`;
   const profile = await mkdtemp(join(work, 'profile-'));
   const flags = ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
@@ -119,10 +120,10 @@ async function startBrowser(origin) {
   });
 }
 
-async function run({ name, file = name, servers, args = [] }) {
+async function run({ name, file = name, servers, args = [], blankStart }) {
   const urls = [];
   for (const settings of servers) urls.push(await startServer(settings));
-  const debug = await startBrowser(urls[0]);
+  const debug = await startBrowser(urls[0], blankStart);
   const test = start(process.execPath, [join(root, `frontend/tests/${file}.browser.mjs`), debug, ...urls, ...args]);
   let timedOut = false;
   const timer = global.setTimeout(() => { timedOut = true; stop(test); }, 180_000);
