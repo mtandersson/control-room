@@ -1024,6 +1024,40 @@ try {
   await open('/?zone=SE3');
   await heldMobileDrag(); // genuine mobile page load, not a resize
   await screen(1440,900);
+  // A new document must open the oldest slider instant without warming up
+  // a live zone first. Pin the clock to keep the endpoint stable at rollover.
+  const clock = Math.floor(Date.now()/HOUR)*HOUR + HOUR/2;
+  const oldest = iso(clock - HOUR/2 - 168*HOUR);
+  const pinned = await call('Page.addScriptToEvaluateOnNewDocument',{source:`Date.now=()=>${clock}`});
+  const firstOpen = [];
+  answers = {
+    ...normal,
+    '/api/v1/live/zone-history': query => {
+      const zone = query.get('zone'), at = query.get('at');
+      firstOpen.push({zone,at});
+      return {body:storedFrame(zone,at,at===oldest ? 6 : 3)};
+    },
+    '/api/v1/live/europe': query => {
+      const body = europe(query.get('zone')), at = query.get('at');
+      if(!at)return {body};
+      const sample = at===oldest ? {at:iso(Date.parse(at)-5000),hz:49.97,source:storedCredit} : null;
+      return {body:{...body,at,historical_frequency:{at,areas:[{id:'NSA',sample}]}}};
+    },
+  };
+  await open('/?zone=SE4&at='+encodeURIComponent(oldest));
+  await call('Page.removeScriptToEvaluateOnNewDocument',{identifier:pinned.identifier});
+  await until("document.querySelector('.zone-panel .historical-frequency')?.textContent.includes('49.97 Hz') && document.querySelector('.power-slot')?.textContent.includes('24/24 comparable hours')");
+  assert.deepEqual(firstOpen,[{zone:'SE4',at:oldest}]);
+  assert.equal(await evaluate("document.querySelector('.time-scrubber input').value"),'-168');
+  assert.match(await text(energy),/Last 24 hours.*24\/24 comparable hours/s);
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*120.*Normal for the hour: 200 MW/s);
+  assert.match(await text('.topbar .historical-frequency'),/49.97 Hz/);
+  assert.ok(!requests.some(r=>r.startsWith('/api/v1/live/usual?') || (r.startsWith('/api/v1/live/production?') && !r.includes('timeline=true'))));
+  await evaluate(`document.querySelector('[aria-label="One hour later"]').click()`);
+  await until("document.querySelector('.zone-panel .frequency-unavailable') && document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')");
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Wind.*No stored wind interval/s);
+  assert.doesNotMatch(await text('.zone-panel'),/49.97 Hz|Normal for the hour: 200 MW/);
+  assert.ok(await evaluate("document.querySelector('.topbar .frequency-unavailable')!==null"));
   answers={...normal};
 
   // Failures are stated and nothing is made up.
