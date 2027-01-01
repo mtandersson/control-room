@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { zoneBalance } from '../src/dashboard/balance.ts';
-import { balancePanel } from '../src/dashboard/balance-panel.ts';
+import { balancePanel, formatSignedBalanceMw } from '../src/dashboard/balance-panel.ts';
 
 const hour = 3_600_000, start = Date.UTC(2026, 0, 1);
 const hours = Array.from({ length: 24 }, (_, i) => i);
@@ -74,4 +74,21 @@ test('stale or pending data never assert a current exchange; keep reported value
   const [, pending] = panel(power(120, 95, 0), flows, false, true);
   assert.equal(pending.net, null);
   assert.equal(pending.netStatus, 'Awaiting data');
+});
+
+
+test('signed balance summary rounds only for display and never turns a nonzero into zero', () => {
+  const cases = [
+    [-1290.355, '-1,290.4'], [-69.652, '-69.7'], [1290.355, '+1,290.4'], [10, '+10'],
+    [1.04, '+1'], [1.05, '+1.1'], [-1.05, '-1.1'], [0.049, '+<0.1'], [-0.049, '-<0.1'],
+    [0.0004, '+<0.1'], [-0.0004, '-<0.1'], [0.05, '+0.1'], [-0.05, '-0.1'], [0, '0'], [-0, '0'],
+    [999.95, '+1,000'],
+  ];
+  for (const [value, expected] of cases) assert.equal(formatSignedBalanceMw(value), expected);
+  const [b, p] = panel(power(2000, 1000, 0), [border('A', 'Z', 1290.355)]);
+  assert.equal(p.net, -1290.355);
+  assert.equal(p.groups[0].parts[1].reading.mw, 1290.355);
+  assert.ok(Math.abs(b.difference - 2290.355) < 1e-9);
+  assert.equal(formatSignedBalanceMw(p.net), '-1,290.4');
+  assert.equal(p.net, -1290.355);
 });

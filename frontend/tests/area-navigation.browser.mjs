@@ -33,7 +33,7 @@ const stored=(q,{empty=false}={})=>{
 };
 const storedReading=(type,mw)=>({type,mw,missing:[],estimated:false,source:credit});
 const history=q=>({mode:'private-live-zone-history',zone:q.get('zone'),at:q.get('at'),usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15',unavailable:'No samples',types:[]},hours:Array.from({length:24},(_,i)=>{
-  const end=Date.parse(q.get('at'))-(23-i)*hour; return {start:iso(end-hour),end:iso(end),comparable:true,generation:[storedReading('solar',2222)],load:storedReading('load',456),storage:[],flows:[{a:'SE3',b:'SE4',mw:321,source:credit,estimated:false}],missing:[]};})});
+  const end=Date.parse(q.get('at'))-(23-i)*hour; return {start:iso(end-hour),end:iso(end),comparable:true,generation:[storedReading('solar',2222)],load:storedReading('load',3582.007),storage:[],flows:[{a:'SE3',b:'SE4',mw:1290.355,source:credit,estimated:false}],missing:[]};})});
 const responses={
  '/api/v1/live/europe':europe,'/api/v1/live/price-chart':stored,'/api/v1/live/zone-history':history,
  '/api/v1/live/se':()=>({refreshing:false,mode:'private-live',generated_at:iso(now),next_change_ms:900000,zones:Object.entries(prices).filter(([id])=>/^SE/.test(id)).map(([id,value])=>({id,price:series(value),load:series(6000)})),flow_status:'ok',fingrid_status:null,energinet_status:'ok',capacity_status:'ok',links:[],settlement:[],monthly_status:'ok',monthly_use:null,sources:[credit]}),
@@ -88,6 +88,10 @@ try{
    holdHistory=true;const oldHistory=historyCalls().length,beforeHistory=frameCalls().length;const tapAt=await locateBar(pointIndex);assert.equal(tapAt.count,replyData.points.filter(p=>p.value!==null).length);await tapPoint({x:tapAt.x,y:tapAt.y},touch);const frame=await waitHeld('/api/v1/live/europe',q=>q.get('at')===coarse.sample_at);assert.equal(await selected(),coarse.sample_at);assert.equal(frame.q.get('stored_only'),'true','Area history never requests missing-flow provider repair');
    assert.equal(await text('.inspector .chart-head strong'),'—');assert.ok(await evaluate(`document.querySelector('.area-flows')===null && document.querySelector('.area-history')!==null`));
    holdHistory=false;await release(frame,europe(frame.q));await until(`document.querySelector('.inspector .chart-head strong')?.textContent==='1,234' && document.querySelector('.area-flows').textContent.includes('321') && document.querySelector('.area-history').textContent.includes('2,222')`);
+   await until(`document.querySelector('.area-history .exchange .net')?.textContent.includes('-1,290.4')`);
+   assert.match(await text('.area-history .exchange .net'), /^-1,290\.4\s*MW$/);
+   assert.match(await text('.area-history .exchange .residual strong'), /^-69\.7 MW$/);
+   assert.match(await text('.area-history .totals'), /Import\s*1,290\.355/);
    assert.match(await text('.area-flows'),/Last source refresh failed/);assert.doesNotMatch(await text('.area-flows'),/showing earlier values/);assert.equal(chartCalls().length,startCalls+1,'selecting a bar never reloads its own chart');assert.ok(frameCalls().slice(beforeHistory).every(r=>r.q.stored_only==='true'),'Area history and any adjacent requests use stored-only');assert.ok(historyCalls().slice(oldHistory).some(r=>r.q.at===iso(Math.floor(Date.parse(coarse.sample_at)/hour)*hour)));assert.match(await text('.topbar'),/49.97 Hz/);assert.match(await text(`${chart} svg`),/Selected/);await capture(`${w}-selected`);
    // Selecting a zoom range does not move the detail selection, and requests
    // native intervals if the user narrows it to less than 48 hours.
