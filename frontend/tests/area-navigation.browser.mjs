@@ -123,5 +123,54 @@ try{
  // The first actual sample in a partially recorded daily mean can be future,
  // with no corresponding live-series point. Read the native stored price only.
  coarseFuture=true;await open();await range(30);await ready('day');const beforeFutureFrame=frameCalls().length,beforeFutureHistory=historyCalls().length;holdChart=true;await observe(iso(futureInstant));const futureLookup=await waitHeld('/api/v1/live/price-chart',q=>q.get('from')===iso(futureInstant));assert.equal(futureLookup.q.get('to'),iso(futureInstant+quarter));assert.match(await text('.price-note'),/Reading the published price/);assert.equal(await selected(),iso(futureInstant));holdChart=false;await release(futureLookup,stored(futureLookup.q));await until(`document.querySelector('.inspector .chart-head strong')?.textContent==='4,321'`);assert.equal(frameCalls().length,beforeFutureFrame);assert.equal(historyCalls().length,beforeFutureHistory);assert.ok(await evaluate(`document.querySelector('.area-history,.area-flows,.live-charts,[aria-label="Energy balance"]')===null`));assert.equal(await evaluate(`document.querySelector('${widget}').dataset.resolution`),'day','future lookup never replaces the mean-chart resolution');
- assert.deepEqual(foreign,[]);assert.deepEqual(exceptions,[]);console.log('NOTE Area graph: six real viewports, native mouse/touch bar selection and drag-to-zoom; coarse sample, exact stored readings, loading retention, zero/missing, shared Map selection and Back/Forward, future price only, no duplicate range request, superseded range/zone, failed instant handling, Area stored-only vs Map default and coarse future native lookup.');
+ // Historical URLs restore the same actual sample, chart window and zone on
+ // reload and in another navigation. Current and historical values deliberately differ.
+ coarseFuture=false;
+ const param=name=>evaluate(`new URLSearchParams(location.search).get(${JSON.stringify(name)})`);
+ const urlNow=()=>evaluate('location.href');
+ const chartReady=()=>until(`document.querySelector('${widget} .chart-slot')?.getAttribute('aria-busy')==='false'`);
+ async function openRoute(url){await call('Page.navigate',{url});await until(`document.querySelector('.selected-time')!==null`);}
+ for(const [w,h,touch] of [[1440,900,false],[390,844,true]]){
+   await screen(w,h,touch);await open();await range(30);await ready('day');
+   const first=await evaluate(`document.querySelector('${select}').options[2].value`);await observe(first);
+   await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(first)}&&document.querySelector('.inspector .chart-head strong')?.textContent==='1,234'`);
+   assert.equal(await param('at'),first);assert.equal(await param('range'),'30');assert.ok(await param('chartDay'));
+   await drag(.25,.42,touch);await ready('hour');const copied=await urlNow(),from=await param('chartFrom'),to=await param('chartTo');assert.ok(from&&to);assert.equal(await param('at'),first);
+   await call('Page.reload',{ignoreCache:true});await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(first)}&&document.querySelector('.inspector .chart-head strong')?.textContent==='1,234'`);await ready('hour');
+   assert.equal(await param('chartFrom'),from);assert.equal(await param('chartTo'),to);assert.equal(await evaluate(`document.querySelector('${widget}').dataset.range`),'30');
+   await action('Now');await until(`!document.querySelector('.selected-time')?.dataset.at&&document.querySelector('.inspector .chart-head strong')?.textContent==='84'`);
+   assert.equal(await param('at'),null);assert.equal(await param('chartFrom'),null);
+   await evaluate('history.back()');await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(first)}`);await ready('hour');assert.equal(await param('chartFrom'),from);
+   await evaluate('history.forward()');await until(`!document.querySelector('.selected-time')?.dataset.at`);assert.equal(await param('at'),null);
+   await openRoute(copied);await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(first)}`);await ready('hour');assert.equal(await param('chartFrom'),from);
+   await nav('Map',touch);await until(`document.querySelector('.past-note')!==null`);assert.equal(await param('at'),first);assert.equal(await param('range'),null);
+   await nav('Areas',touch);await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(first)}`);await chartReady();
+   const before=await param('at');await evaluate(`(()=>{const e=document.querySelector('select[aria-label="Select bidding zone"]');e.value='SE3';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);await until(`document.querySelector('.inspector h2')?.textContent.includes('SE3') && document.querySelector('.inspector .chart-head strong')?.textContent==='1,234'`);assert.equal(await param('at'),before);assert.equal(await param('zone'),'SE3');
+   await evaluate('history.back()');await until(`document.querySelector('.inspector h2')?.textContent.includes('SE4')`);assert.equal(await param('at'),before);
+   // Repeated local hour is not ambiguous: the two UTC instants display their
+   // different offsets and are requested verbatim.
+   for(const [at,offset] of [['2026-10-25T00:15:00.000Z','GMT+2'],['2026-10-25T01:15:00.000Z','GMT+1']]){
+      await openRoute(new URL('/?view=area&zone=SE4&at='+encodeURIComponent(at),app).href);
+      await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(at)} && document.querySelector('.inspector .chart-head strong')?.textContent==='1,234'`);assert.match(await text('.selected-time'),new RegExp(offset.replace('+','\\+')));assert.ok(frameCalls().some(r=>r.q.at===at&&r.q.stored_only==='true'));
+   }
+   for(const [bad,message] of [['not-a-time','invalid'],['2026-02-30T00:00:00Z','invalid'],['2026-01-01T00:00:00Z','older']]){
+      const count=frameCalls().length;await openRoute(new URL('/?view=area&zone=SE4&at='+encodeURIComponent(bad),app).href);await until(`document.querySelector('.route-notice')?.textContent.includes(${JSON.stringify(message)}) && document.querySelector('.inspector .chart-head strong')?.textContent==='84'`);assert.equal(await selected(),null);assert.equal(frameCalls().length,count);assert.match(await text('.route-notice'),/Showing live readings instead/);await press('.route-notice button');assert.equal(await param('at'),null);
+   }
+   const tomorrow=iso(futureInstant);await openRoute(new URL('/?view=area&zone=SE4&at='+encodeURIComponent(tomorrow),app).href);await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(tomorrow)}&&document.querySelector('.future-note')!==null`);assert.ok(await evaluate(`document.querySelector('.area-history,.area-flows')===null`));
+   await call('Page.navigate',{url:new URL('/?zone=SE4&at='+encodeURIComponent(tomorrow),app).href});await until(`document.querySelector('.route-notice')?.textContent.includes('cannot show future')`);assert.equal(await evaluate(`document.querySelector('.past-note')`),null);
+   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'));
+   // Map direct links retain exact non-hour Area samples and an open drawer.
+   const mapped='2026-10-25T01:15:00.000Z',mapURL=new URL('/?zone=SE4&at='+encodeURIComponent(mapped)+'&mapDays=90',app).href;
+   const mapReady=()=>until(`document.querySelector('.zone-panel .now')?.textContent.startsWith('1,234') && document.querySelector('.past-note')?.textContent.includes('GMT+1')`);
+   await call('Page.navigate',{url:mapURL});await mapReady();assert.equal(await param('at'),mapped);assert.equal(await param('mapDays'),'90');
+   assert.equal(await evaluate(`document.querySelector('.history-range select').value`),'90');assert.equal(await evaluate(`document.querySelector('.history-range select option[value="7"]').disabled`),true);
+   await call('Page.reload',{ignoreCache:true});await mapReady();assert.equal(await param('at'),mapped);assert.ok(frameCalls().some(r=>r.q.at===mapped));
+   await press('.past-note button');await until(`document.querySelector('.past-note')===null && document.querySelector('.zone-panel .now')?.textContent.startsWith('84')`);assert.equal(await param('at'),null);
+   await evaluate('history.back()');await mapReady();assert.equal(await param('at'),mapped);
+   await evaluate('history.forward()');await until(`document.querySelector('.past-note')===null`);assert.equal(await param('at'),null);
+   await call('Page.navigate',{url:mapURL});await mapReady();await nav('Areas',touch);await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(mapped)}`);
+   await nav('Links',touch);await until(`new URLSearchParams(location.search).get('view')==='links'`);assert.equal(await param('at'),null);
+   await evaluate('history.back()');await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(mapped)}`);assert.equal(await param('at'),mapped);
+ }
+ assert.deepEqual(foreign,[]);assert.deepEqual(exceptions,[]);console.log('NOTE Area graph: six real viewports, native mouse/touch bar selection and drag-to-zoom; coarse sample, exact stored readings, loading retention, zero/missing, shared Map selection and Back/Forward, future price only, no duplicate range request, superseded range/zone, failed instant handling, Area stored-only vs Map default and coarse future native lookup; historical UTC link reload/copy, chart range+zoom, Back/Forward, DST repeated hours, invalid/out-of-range/future semantics.');
 } finally { ws.close(); }

@@ -24,7 +24,8 @@
   import { dashboardData, reasonOf } from '../api/client';
   import { QUARTER } from './model';
   import type { LiveData } from './live-data.svelte';
-  let { data, scale, theme, onSelect }: { data: LiveData; scale: PriceScale; theme: Theme; onSelect: (id: string) => void } = $props();
+  import type { AreaChartState } from './time-route';
+  let { data, scale, theme, onSelect, chartState, onChartChange, onTimeChange, onNow }: { data: LiveData; scale: PriceScale; theme: Theme; onSelect: (id: string) => void; chartState:AreaChartState; onChartChange:(state:AreaChartState)=>void; onTimeChange:(at:number)=>void; onNow:()=>void } = $props();
   let historical = $derived(data.when !== null);
   let future = $derived(data.future !== null);
   let selectedAt = $derived(data.future ?? data.when);
@@ -54,7 +55,7 @@
   function selectTime(instant:number, actual:PriceChartPoint|null) {
     if(data.future!==instant) futureAnswer=null;
     chosenFuture=instant>data.now && actual ? {zone:data.zoneId,point:actual} : null;
-    data.selectInstant(instant);
+    onTimeChange(instant);
   }
   let price = $derived(future ? futurePrice : historical && data.when!==null
     ? place?.price && readingAt([place.price],data.when) ? place.price : null : place?.price ?? null);
@@ -67,6 +68,7 @@
     <ZoneSelect anchors={data.anchors} value={data.zoneId} label="Select bidding zone" {onSelect} maxWidth="75%" minWidth="0"/>
   </div>
   <div class={["selected-time",selectedAt===null&&"current-time"]} role="status" data-at={selectedAt===null?undefined:iso(selectedAt)}><strong>{selectedAt===null?`Live now · ${formatInstant(iso(data.now))}`:`${future?'Future delivery':'Selected time'} · ${formatInstant(iso(selectedAt))}`}</strong></div>
+  {#if historical}<p class="notice revision-note">Stored history uses the latest retained revisions, not what was known at the time.</p>{/if}
   {#if !place && !future && !historical}
     <p class="notice">{data.europeError || 'Loading observations…'}</p>
   {:else}
@@ -81,7 +83,7 @@
   {/if}
   <ColourLegend variant="area" bins={scale.bins}/>
   <AreaPriceNavigator zone={data.zoneId} now={data.now} {selectedAt} colorFor={scale.color} {theme}
-    onSelect={selectTime} onNow={()=>{chosenFuture=null;futureAnswer=null;data.followNow();}} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError} historical={historical||future}>
+    onSelect={selectTime} onNow={()=>{chosenFuture=null;futureAnswer=null;onNow();}} {chartState} {onChartChange} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError} historical={historical||future}>
     {#snippet afterChart(priceCredits)}
   {#if future}
     <p class="notice future-note">Only published prices are available for this future delivery. Physical readings and capacity use are unavailable for this future time.</p>

@@ -20,7 +20,9 @@
   import { LiveData } from './live-data.svelte';
   import { findLink, seriesZoneForLink } from './link-model';
   import { liveZone } from './live-model';
-  import { formatInstant } from './model';
+  import { dayStart, formatInstant } from './model';
+  import { calendarWindow } from './area-chart';
+  import { defaultChart, readTimeRoute, writeTimeRoute, timeView, type AreaChartState } from './time-route';
   import { priceScale } from './price-scale';
   import type { ScaleMode } from './price-scale';
   import { flag, oneOf, recall, remember } from './remember';
@@ -60,6 +62,18 @@
   // A link that names a zone wins over the saved one. Set before the views are
   // built, so that none of them first sees the saved zone.
   data.zone = new URLSearchParams(location.search).get('zone') || recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value));
+  const initialTime=readTimeRoute(new URL(location.href),viewFrom(),data.now);
+  data.restoreTime(initialTime.at,initialTime.mapDays);
+  let chartState=$state<AreaChartState>(initialTime.chart);
+  let routeError=$state(initialTime.error);
+  let invalidTime=$state(!!initialTime.error && initialTime.at===null && new URLSearchParams(location.search).has('at'));
+  function clearRouteError(){routeError='';invalidTime=false;}
+  function alignChart(at:number|null){
+    if(at===null)return;
+    const window=chartState.zoomed??calendarWindow(chartState.anchor??data.now,chartState.days);
+    if(at<window.from||at>=window.to)chartState={...chartState,anchor:dayStart(at),zoomed:null};
+    else if(chartState.anchor===null)chartState={...chartState,anchor:dayStart(data.now)};
+  }
   // One each, so that an old tab does not put back its other choices.
   $effect(() => remember('zone', data.zone));
   // A reload never renews the one-hour lifetime. Only the explicit button
@@ -76,11 +90,24 @@
   $effect(() => remember('flows.all', allFlows));
   $effect(() => remember('legend.open', legendOpen));
   function address(next: View, open: boolean) {
+    clearRouteError();
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
     if (next === 'area' || next === 'history' || open) url.searchParams.set('zone', data.zone); else url.searchParams.delete('zone');
-    history.pushState(null, '', url);
+    const at=next==='area'?(data.areaFuture??data.chosen):next==='map'?data.chosen:null;
+    writeTimeRoute(url,next,at,data.historyDays,chartState,data.now);
+    if(url.href!==location.href)history.pushState(null, '', url);
   }
+  function commitMapTime(){address('map',panel);}
+  function mapStep(hours:number){data.goBack(hours);commitMapTime();}
+  function mapRange(days:number){data.historyRange(days);commitMapTime();}
+  function followNow(){data.followNow();chartState=defaultChart();address(view,panel);}
+  function selectTime(at:number){
+    data.selectInstant(at);
+    if(chartState.anchor===null)chartState={...chartState,anchor:dayStart(data.now)};
+    address('area',false);
+  }
+  function selectChart(state:AreaChartState){chartState=(data.chosen!==null||data.areaFuture!==null)&&state.anchor===null?{...state,anchor:dayStart(data.now)}:state;address('area',false);}
   async function focusMenuToggle() {
     await tick();
     if (mobileNav) menuToggle?.focus({ preventScroll: true });
@@ -97,6 +124,7 @@
   function show(next: View) {
     closeMenu();
     if (next !== 'area') data.areaFuture = null;
+    if (next === 'area' && view !== 'area') alignChart(data.chosen);
     address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && next !== 'sources' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
   }
   setContext(sourcesNavigation, () => { show('sources'); void tick().then(() => document.getElementById('sources-heading')?.focus()); });
@@ -164,9 +192,15 @@
       closeMenu(!!navElement?.contains(document.activeElement));
       const before = data.seriesZone;
       view = viewFrom(); if (view !== 'area') data.areaFuture = null; clearLink(false);
+      const route=readTimeRoute(new URL(location.href),view,data.now);
+      if(timeView(view)){
+        data.restoreTime(route.at,route.mapDays);
+        if(view==='area')chartState=route.chart;
+      }
+      routeError=route.error;invalidTime=!!route.error&&route.at===null&&new URLSearchParams(location.search).has('at');
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) data.zone = asked;
-      if (view !== 'coverage' && view !== 'sources' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked)) data.readEurope();
+      if (view !== 'coverage' && view !== 'sources' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked || timeView(view) && route.at===null && data.europe?.series_zone!==data.seriesZone)) data.readEurope();
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');
@@ -231,12 +265,13 @@
     </nav>
     <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage' && view !== 'sources'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
+  {#if routeError}<div class="route-notice" role="alert">{routeError}{#if invalidTime} Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button></div>{/if}
   {#if liveReads && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}
     <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:connectionScale bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
-      onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show}/>
+      onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show} onMapStep={mapStep} onMapRange={mapRange} onMapCommit={commitMapTime} onNow={followNow}/>
   {:else if view === 'area'}
-    <AreaView {data} {scale} {theme} onSelect={selectZone}/>
+    <AreaView {data} {scale} {theme} onSelect={selectZone} {chartState} onChartChange={selectChart} onTimeChange={selectTime} onNow={followNow}/>
   {:else if view === 'links'}
     <LinksView {data}/>
   {:else if view === 'data'}
@@ -252,6 +287,9 @@
 </main>
 
 <style>
+  .route-notice { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; border:1px solid var(--map-warn); border-radius:6px; color:var(--map-ink); font-size:12px; margin:4px 0; }
+  .route-notice button { min-height:36px; }
+  @media(max-width:680px) {.route-notice button {min-height:44px;}}
   nav { display: flex; flex-wrap: wrap; gap: 4px; }
   nav button { background: transparent; border-color: transparent; min-height: 36px; }
   nav button[aria-current=page] { background: #d8e8f5; color: #0b1521; }
