@@ -38,6 +38,7 @@ const suites = [
   { name: 'coverage', servers: [plain] },
   { name: 'basemap', servers: [local, plain, { CONTROL_ROOM_BASEMAP: broken }] },
   { name: 'online-basemap', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }, plain] },
+  { name: 'theme', servers: [plain] },
 ];
 
 const running = new Set();

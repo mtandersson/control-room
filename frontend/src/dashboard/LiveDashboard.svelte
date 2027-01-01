@@ -23,7 +23,7 @@
   import { priceScale } from './price-scale';
   import type { ScaleMode } from './price-scale';
   import { flag, oneOf, recall, remember } from './remember';
-  import { DARK, themeFor, watchTheme } from './theme';
+  import { initialThemeMode, systemTheme, themeFor, watchTheme } from './theme';
   import type { ThemeMode } from './theme';
   import { displayScale } from './wall-model';
   const VIEWS = [['map','Map'],['area','Areas'],['links','Links'],['history','History'],['data','Data'],['coverage','Coverage']] as const;
@@ -45,7 +45,7 @@
   let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
   // On a phone the legend shows only the price scale until it is opened.
   let legendOpen = $state(recall('legend.open', false, flag));
-  let system = $state.raw(DARK), mode = $state<ThemeMode>(recall('theme', null, oneOf('light', 'dark', null)));
+  let system = $state.raw(systemTheme()), mode = $state<ThemeMode>(initialThemeMode());
   let theme = $derived(themeFor(mode, system));
   let width = $state(1440);
   let height = $state(900);
@@ -61,7 +61,15 @@
   data.zone = new URLSearchParams(location.search).get('zone') || recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value));
   // One each, so that an old tab does not put back its other choices.
   $effect(() => remember('zone', data.zone));
-  $effect(() => remember('theme', mode));
+  // A reload never renews the one-hour lifetime. Only the explicit button
+  // writes a timestamp; the chosen palette stays stable in this document.
+  function chooseTheme(chosen: ThemeMode) {
+    mode = chosen;
+    if (chosen !== null) remember('theme', { version: 1, mode: chosen, changedAt: Date.now() });
+  }
+  $effect(() => {
+    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme.dark ? '#0e1624' : '#f4f7fa');
+  });
   $effect(() => remember('price.scale', scaleMode));
   $effect(() => remember('flows.scale', connectionScale));
   $effect(() => remember('flows.all', allFlows));
@@ -219,7 +227,7 @@
         {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
       {/if}
     </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chosen => mode = chosen}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
+    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if view !== 'coverage'}{#if data.future !== null}<span class="notice" aria-label="Future physical readings unavailable">— Hz · future</span>{:else if data.when === null}<FrequencyChip frequency={data.frequency} area="NSA"/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area="NSA" compact/>{/if}{/if}</div>
   </header>
   {#if view !== 'coverage' && data.error && !(view==='area' && (data.when!==null || data.future!==null))}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
   {#if view === 'map'}

@@ -25,6 +25,14 @@ export const LIGHT: Theme = {
 export type ThemeMode = 'light'|'dark'|null;
 export const themeFor = (mode: ThemeMode, system: Theme) => mode === null ? system : mode === 'light' ? LIGHT : DARK;
 const QUERY = '(prefers-color-scheme: light)';
+/** Initial device preference is synchronous, including the first render. */
+export const systemTheme = () => window.matchMedia(QUERY).matches ? LIGHT : DARK;
+/** The blocking bootstrap in index.html validates the timestamp and chooses
+ * the first-paint palette before this module can run. */
+export function initialThemeMode(): ThemeMode {
+  const mode = document.documentElement.dataset.startThemeMode;
+  return mode === 'light' || mode === 'dark' ? mode : null;
+}
 /** Follows the system setting, including a change while the page is open. */
 export function watchTheme(apply: (theme: Theme) => void): () => void {
   const media = window.matchMedia(QUERY);

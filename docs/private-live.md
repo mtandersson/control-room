@@ -14,7 +14,12 @@ contacting any source: only what the database already holds is shown, and nothin
 
 ## Views
 
-The first page is the map alone, in the system's light or dark theme (the sun or moon button in the header switches it, and the browser remembers it): day-ahead
+The first page is the map alone, in the system's light or dark theme. The sun
+or moon button in the header overrides it for the current page; a reload
+uses that manual choice only within one hour of the last button press.
+Reloading does not renew the timestamp, and expired, old or invalid saved
+choices fall back to the device. Without a manual override the open page
+follows system theme changes. The map shows day-ahead
 price as colour, and measured flows as arrows with the figure in MW. An arrow
 turns amber from 70 % of capacity and red from 90 %, where a maximum exists for
 the time of the flow. A day-ahead NTC or offered capacity on an
@@ -96,8 +101,9 @@ own water and places instead.
 The price colours are relative by default: their limits follow the prices on
 screen. The legend and the wall screen can switch to a fixed scale (under 0,
 0–40, 40–80, 80–120, 120–200 and 200 €/MWh or more), where one price always has
-the same colour. Choices such as this, the theme, the selected area and the
-History settings are saved in the browser's local storage. The open view and the
+the same colour. Choices such as this, the selected area and the History
+settings are saved in the browser's local storage. Manual theme choices have
+the separate one-hour lifetime described above. The open view and the
 shown hour are not: a visit starts on the map, at now, and a link that names a
 view or a zone is followed.
 
