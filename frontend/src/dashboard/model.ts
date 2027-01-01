@@ -104,3 +104,5 @@ export function withGaps(readings: Reading[], from: string, to: string): Reading
   gap(Date.parse(to));
   return rows;
 }
+
+export const HISTORY_REVISION_NOTE = 'Stored history · latest retained revisions.';

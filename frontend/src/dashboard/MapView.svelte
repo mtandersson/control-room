@@ -9,7 +9,7 @@
   import TimeScrubber from './TimeScrubber.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';
   import type { Theme } from './theme';
-  import { formatInstant } from './model';
+  import { HISTORY_REVISION_NOTE, formatInstant } from './model';
   import { findLink, linkFrame } from './link-model';
   import { HISTORY_RANGES, KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
@@ -18,6 +18,7 @@
     connectionScale: ConnectionScale; chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
     onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void; onMapStep:(hours:number)=>void; onMapRange:(days:number)=>void; onMapCommit:()=>void; onNow:()=>void;
   } = $props();
+  let selectedTime = $derived(data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString()));
   let frame = $derived(linkFrame(data.europe, data.past, data.when));
   // The catalogue includes missing flows as well. Keep the chosen connection's
   // identity during a gap or while a different historical hour loads.
@@ -33,15 +34,16 @@
       onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
       {#snippet overlay()}
-        {#if data.when !== null}
-          <div class="past-note" role="status">
-            <span title="Stored history uses the latest retained revisions, not a reconstruction of what was known then.">Not now: <strong>{formatInstant(new Date(data.when).toISOString())}</strong><span class="sr-only">. Stored history uses the latest retained revisions.</span></span>
-            <button type="button" onclick={onNow}>Back to now</button>
+        {#if data.loading}
+          <div class="frame-status" role="status">
+            Loading… Map shows {data.past ? formatInstant(new Date(data.drawnAt).toISOString()) : 'live data'}
           </div>
+        {:else if data.when !== null && data.pastError}
+          <div class="frame-status error" role="alert">{data.pastError}</div>
         {/if}
         <ChoiceGroup variant="flow" label="Which flows to draw" choices={[{value:false,label:'Largest flows'},{value:true,label:'All flows'}]} value={allFlows} onchoose={choice => allFlows=choice}/>
         <div class={['legend', legendOpen && 'open']}>
-          <strong>{data.when === null || data.drawnAt === data.now ? 'Price now' : `Price ${formatInstant(new Date(data.drawnAt).toISOString())}`}, €/MWh</strong>
+          <strong>Price, €/MWh</strong>
           <button type="button" class="plain-link more" aria-expanded={legendOpen} onclick={() => legendOpen = !legendOpen}>{legendOpen ? 'Less' : 'More'}</button>
           <ColourLegend variant="map" bins={scale.bins} missing={theme.noPrice}/>
           <div class="scale-row"><ScaleChoice mode={scaleMode} onchoose={chosen => scaleMode = chosen}/></div>
@@ -52,7 +54,7 @@
           </div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–89 %</span><span><b style:background={theme.full}></b>≥90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
-          {#if data.when !== null}<p class="revision-note">Stored history · latest retained revisions.</p>{/if}
+          {#if data.when !== null}<p class="revision-note">{HISTORY_REVISION_NOTE}</p>{/if}
           {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if data.europe?.progress.failed}<p>{data.europe.progress.failed} series will be retried.</p>{/if}
           {#if data.europeError}<p class="error">Prices and flows: {data.europeError}</p>{/if}
@@ -74,11 +76,13 @@
           {#each HISTORY_RANGES as days}<option value={days} disabled={!data.canShowRange(days)}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
         </select>
       </label>
-      <output aria-live="polite">{data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}{#if data.loading}<small> · loading…</small>{:else if data.pastError}<small class="error"> · {data.pastError}</small>{/if}</output>
+      <output aria-busy={data.loading} class={{ 'past-note': data.when !== null }} aria-live="polite">
+        {selectedTime}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}
+      </output>
     </div>
     <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= data.historyHours} onclick={() => onMapStep(data.hoursBack + 1)}>‹</button>
     <TimeScrubber hoursBack={data.hoursBack} keptHours={data.historyHours}
-      absolute={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
+      absolute={selectedTime}
       onChange={hours => data.goBack(hours)} onCommit={onMapCommit}/>
     <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => onMapStep(data.hoursBack - 1)}>›</button>
     <button type="button" disabled={data.chosen === null} onclick={onNow}>Now</button>
@@ -89,30 +93,41 @@
   /* Beside the map the panel would leave a corner of the zoom buttons. */
   @media (min-width: 681px) { .with-panel :global(.maplibregl-ctrl-top-right) { display: none; } }
   /* On a very large window the bars and cards grow with the map's text. */
-  .time-bar, .map-stage :global(.flow-choice), .past-note, .legend { zoom: var(--s, 1); }
+  .time-bar, .map-stage :global(.flow-choice), .legend { zoom: var(--s, 1); }
   .map-page { flex: 1; min-height: 0; margin: 8px 0 0; display: flex; flex-direction: column; }
   .map-stage { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
   /* The map takes what the context notes below it leave. */
   .map-stage :global(.map-wrap) { flex: 1; min-height: 0; height: auto; }
-  .past-note { position: absolute; z-index: 5; top: 56px; left: 10px; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; white-space: nowrap; font-size: 14px; background: var(--card); border: 2px solid var(--map-warn); border-radius: 999px; box-shadow: 0 6px 24px #0004; }
-  .past-note strong { color: var(--map-warn); }
-  .past-note button { border-radius: 999px; min-height: 34px; }
+  /* Pending frame labels must not resize the timeline or the drawer. */
+  .frame-status {
+    position: absolute;
+    top: 56px;
+    left: 8px;
+    max-width: calc(100% - 60px);
+    z-index: 5;
+    padding: 5px 8px;
+    background: var(--card);
+    border-radius: 6px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  @media (min-width: 681px) {
+    .with-panel .frame-status { max-width: calc(100% - 440px * var(--s, 1)); }
+  }
+  @media (max-width: 680px) {
+    .frame-status { max-height: 48px; overflow: auto; }
+    .map-stage:not(.with-panel) .frame-status { top: 104px; }
+    .with-past .frame-status ~ .legend { max-height: calc(100% - 202px); }
+  }
+  .past-note { color: var(--map-warn); font-weight: 600; }
   .time-bar { display: flex; align-items: center; gap: 8px; padding: 8px 2px; }
   /* On desktop these two items keep their original places in the flex bar. */
   .time-summary { display: contents; }
   .history-range select { max-width: 100%; font-size: 13px; min-height: 36px; }
   .time-bar button { min-width: 40px; min-height: 36px; }
   .time-bar output { min-width: 19em; font-size: 13px; font-variant-numeric: tabular-nums; order: 1; }
-  .time-bar button:last-child { order: 2; }
+  .time-bar button:last-child { order: 2; min-width: 44px; min-height: 44px; }
   @media (max-width: 680px) {
-    /* Detailed basemap attribution can leave less height inside the map. */
-    .map-stage { --mobile-note-top: clamp(100px, calc(100% - 230px), 108px); }
-    .past-note { top: var(--mobile-note-top); left: 8px; right: 8px; justify-content: space-between; gap: 6px; padding: 1px 4px 1px 10px; white-space: normal; border-radius: 12px; font-size: 12px; }
-    .past-note span { min-width: 0; overflow-wrap: anywhere; }
-    .past-note button { flex: none; min-height: 44px; white-space: nowrap; padding: 5px 8px; }
-    /* The flow chooser is hidden behind the selected detail drawer. Use its
-       free space so the history control stays above that drawer. */
-    .with-panel .past-note { top: clamp(68px, calc(40% - 52px), 76px); }
     .time-bar { display: grid; grid-template-columns: 44px minmax(0,1fr) 44px auto; align-items: center; gap: 4px; padding: 2px 0; }
     .time-summary { grid-row: 1; grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; }
     .time-bar output { order: -1; flex: 1; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
@@ -138,15 +153,11 @@
   @media (max-width: 680px) {
     .map-stage :global(.flow-choice) { left: 8px; top: 56px; }
     .legend { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 6px; padding: 2px 10px 8px; bottom: 44px; }
-    /* A long localized historical timestamp may wrap, but never under More. */
     .legend strong { overflow-wrap: anywhere; }
     .legend .more { display: block; position: static; min-width: 44px; min-height: 44px; }
     .legend :global(.map-scale), .legend .scale-row, .legend .keys, .legend p { grid-column: 1 / -1; }
     .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress, .legend:not(.open) .revision-note { display: none; }
-    /* On the shortest phones, scroll the legend instead of covering the
-       history control. Leave room for its 50px height, 4px gap and the
-       44px attribution below the legend. */
-    .with-past .legend { max-height: max(90px, calc(100% - var(--mobile-note-top) - 98px)); overflow: auto; overscroll-behavior: contain; }
+    .with-past .legend { max-height: calc(100% - 150px); overflow: auto; overscroll-behavior: contain; }
     .map-stage :global(.map-reference) { display: none; }
     .with-panel .legend, .with-panel :global(.flow-choice) { display: none; }
   }
@@ -157,15 +168,7 @@
     .map-page:has(:global(.online-choice)), .map-stage:has(:global(.online-choice)) { min-height: auto; }
     .map-stage:has(:global(.online-choice)) :global(.map-wrap) { flex-basis: 350px; height: 350px; min-height: 350px; }
   }
-  /* A short phone in landscape can retain its side drawer at desktop width,
-     but the note must fit in the portion of the map that remains visible. */
   @media (min-width: 681px) and (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse) {
-    .with-panel .past-note { top: 62px; right: 420px; gap: 6px; justify-content: space-between; padding: 3px 4px 3px 10px; white-space: normal; border-radius: 12px; font-size: 12px; }
-    .with-panel .past-note span { min-width: 0; overflow-wrap: anywhere; }
-    .with-panel .past-note button { flex: none; min-height: 44px; white-space: nowrap; padding: 5px 8px; }
     .with-panel .legend, .with-panel :global(.flow-choice) { display: none; }
-  }
-  @media (max-width: 680px) and (max-height: 430px) and (orientation: landscape) {
-    .with-panel .past-note { top: 62px; right: 46px; }
   }
 </style>

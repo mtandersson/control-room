@@ -831,7 +831,7 @@ try {
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz|50.02 Hz/);
 
   await earlier();
-  await until("document.querySelector('.zone-panel .historical-frequency .frequency-unavailable')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  await until("document.querySelector('.zone-panel .historical-frequency .frequency-unavailable')!==null && document.querySelector('.zone-panel .connections')!==null && document.querySelector('.time-bar output').getAttribute('aria-busy')==='false'");
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/51.99 Hz|49.91 Hz|50.02 Hz/);
   await until(`document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')`);
   assert.match(await text(powerSlot+' .production-head'),/0 MW, incomplete/);
@@ -958,7 +958,7 @@ try {
     for(let tries=0;tries<100&&historyCalls.length===callsBeforeDrag;tries++)await new Promise(r=>setTimeout(r,20));
     assert.ok(historyCalls.length>callsBeforeDrag);
     holdNextHistory=null;releaseTouch();
-    await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production then') && !document.querySelector('.power-slot .retained') && !document.querySelector('.time-bar output').textContent.includes('loading')");
+    await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production then') && !document.querySelector('.power-slot .retained') && document.querySelector('.time-bar output').getAttribute('aria-busy')==='false'");
     assert.ok(await noExtras());
     await click('.time-bar button','Now');
     await until("document.querySelector('.power-slot .production-head')?.textContent.includes('Production now') && !document.querySelector('.power-slot .retained')");
@@ -1345,7 +1345,7 @@ try {
   await open('/?zone=IT_SARD');
   await until("document.querySelector('.zone-panel')!==null");
   await earlier();
-  await until("document.querySelector('.zone-panel .frequency-unavailable')?.getAttribute('aria-label')?.includes('unavailable for this synchronous area') && document.querySelector('.power-slot .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  await until("document.querySelector('.zone-panel .frequency-unavailable')?.getAttribute('aria-label')?.includes('unavailable for this synchronous area') && document.querySelector('.power-slot .exchange')!==null && document.querySelector('.zone-panel .connections')!==null && document.querySelector('.time-bar output').getAttribute('aria-busy')==='false'");
   assert.doesNotMatch(await text('.zone-panel .historical-frequency'),/49.91 Hz/);
 
 
@@ -1419,7 +1419,7 @@ try {
   // because the live flow's last read failed. The true preliminary source is
   // still preliminary even when selecting a past hour.
   await earlier();
-  await until("document.querySelector('.zone-panel .now')?.textContent.includes('then') && document.querySelector('.zone-panel .connections .reading-cue')?.textContent==='Preliminary' && !document.querySelector('.time-bar output').textContent.includes('loading')");
+  await until("document.querySelector('.zone-panel .now')?.textContent.includes('then') && document.querySelector('.zone-panel .connections .reading-cue')?.textContent==='Preliminary' && document.querySelector('.time-bar output').getAttribute('aria-busy')==='false'");
   assert.equal(await text('.zone-panel .now'),'0 €/MWh then');
   assert.deepEqual((await qualityRows()).map(row=>row.cue),['Preliminary',null]);
   await captureQuality('historical-desktop');

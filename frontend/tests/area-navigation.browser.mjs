@@ -165,7 +165,7 @@ try{
    await call('Page.navigate',{url:mapURL});await mapReady();assert.equal(await param('at'),mapped);assert.equal(await param('mapDays'),'90');
    assert.equal(await evaluate(`document.querySelector('.history-range select').value`),'90');assert.equal(await evaluate(`document.querySelector('.history-range select option[value="7"]').disabled`),true);
    await call('Page.reload',{ignoreCache:true});await mapReady();assert.equal(await param('at'),mapped);assert.ok(frameCalls().some(r=>r.q.at===mapped));
-   await press('.past-note button');await until(`document.querySelector('.past-note')===null && document.querySelector('.zone-panel .now')?.textContent.startsWith('84')`);assert.equal(await param('at'),null);
+   await press('.time-bar button:last-child');await until(`document.querySelector('.past-note')===null && document.querySelector('.zone-panel .now')?.textContent.startsWith('84')`);assert.equal(await param('at'),null);
    await evaluate('history.back()');await mapReady();assert.equal(await param('at'),mapped);
    await evaluate('history.forward()');await until(`document.querySelector('.past-note')===null`);assert.equal(await param('at'),null);
    await call('Page.navigate',{url:mapURL});await mapReady();await nav('Areas',touch);await until(`document.querySelector('.selected-time')?.dataset.at===${JSON.stringify(mapped)}`);

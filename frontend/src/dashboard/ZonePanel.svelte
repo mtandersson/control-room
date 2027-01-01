@@ -17,7 +17,7 @@
   import { commonMwScale, connectionBar, connectionMagnitude, type ConnectionScale } from './connection-capacity';
   import type { PriceScale } from './price-scale';
   import type { Theme } from './theme';
-  import { formatValue, formatInstant } from './model';
+  import { HISTORY_REVISION_NOTE, formatValue, formatInstant } from './model';
   import { provider, rounded } from './live-text';
   import type { LiveData } from './live-data.svelte';
   import { priceCue, flowCues } from './reading-cues';
@@ -98,6 +98,7 @@
   <ZonePowerSlot {data}>
     {#snippet footer(powerCredits,powerRetained,liveNed)}
       <div class="panel-foot">{#if data.when !== null}<HistoricalFrequencyChip frame={data.past} at={data.when} area={gridArea(data.zoneId)} compact footer/>{:else}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={gridArea(data.zoneId)} footer/>{/if}<button type="button" class="plain-link" onclick={onArea}>All about {shortZone(data.zoneId)} →</button></div>
+      {#if historical}<small>{HISTORY_REVISION_NOTE}</small>{/if}
       {#if powerCredits.length || liveNed || connectionScale==='observed' && peakSources.length}
         <div class="source-footer" aria-label="Zone data sources">
           {#if powerCredits.length || liveNed}<div class={[powerRetained&&'retained']} inert={powerRetained} aria-hidden={powerRetained?'true':undefined}>

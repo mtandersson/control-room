@@ -7,7 +7,7 @@
   import type { Theme } from './theme';
   import { LINK_HISTORY_HOURS, findLink, flowHistory, linkId, linkMeasures } from './link-model';
   import { capacityName, ENTSOE } from './europe-model';
-  import { formatInstant, formatValue, iso } from './model';
+  import { HISTORY_REVISION_NOTE, formatInstant, formatValue, iso } from './model';
   import { note, provider } from './live-text';
   import { shortZone } from './price-scale';
   import { preliminaryFlow } from './reading-cues';
@@ -80,6 +80,7 @@
       <div><dt>{b} → {a}</dt><dd>{mw(measures.directional?.b_to_a)}</dd></div></dl>
     <p class="notice">Flow-based maximum is what one connection could carry on its own, not a fixed physical limit. These values cannot all be reached at once and must not be added. NTC and offered day-ahead capacity describe trade; physical flow can exceed them.</p>
   </section>
+  {#if when !== null}<small>{HISTORY_REVISION_NOTE}</small>{/if}
 </MapDetailPanel>
 <style>
   .subtitle { font-size:12px; color:var(--muted); margin:0 0 12px; }
