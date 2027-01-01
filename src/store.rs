@@ -212,6 +212,35 @@ impl Fetched {
     }
 }
 
+struct BackfillMarker {
+    job: String,
+    attempted_s: i64,
+    succeeded_s: Option<i64>,
+    failed: bool,
+    covered_from_s: Option<i64>,
+    covered_to_s: Option<i64>,
+}
+
+fn backfill_markers(rows: Vec<BackfillMarker>) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
+    let mut states = BTreeMap::new();
+    for row in rows {
+        states.insert(
+            row.job,
+            Fetched {
+                attempted: time(row.attempted_s)?,
+                succeeded: row.succeeded_s.map(time).transpose()?,
+                failed: row.failed,
+                covered: row
+                    .covered_from_s
+                    .zip(row.covered_to_s)
+                    .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
+                    .transpose()?,
+            },
+        );
+    }
+    Ok(states)
+}
+
 /// One answer from a source, stored as a whole or not at all.
 pub struct Answer<'a> {
     /// Names the source and what it was asked for.
@@ -721,28 +750,7 @@ impl Store {
     /// Persisted historical chunk attempts are the resume cursor. Read them
     /// together instead of visiting thousands of finished jobs on restart.
     pub(crate) async fn backfill_states(&self) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
-        let rows = sqlx::query!(
-            r#"SELECT job,attempted_s,succeeded_s,failed AS "failed: bool",covered_from_s,covered_to_s
-             FROM fetches WHERE job GLOB 'backfill/*'"#,
-        )
-        .fetch_all(&self.readers)
-        .await?;
-        let mut states = BTreeMap::new();
-        for row in rows {
-            states.insert(
-                row.job,
-                Fetched {
-                    attempted: time(row.attempted_s)?,
-                    succeeded: row.succeeded_s.map(time).transpose()?,
-                    failed: row.failed,
-                    covered: row
-                        .covered_from_s
-                        .zip(row.covered_to_s)
-                        .map(|(a, b)| Ok::<_, sqlx::Error>((time(a)?, time(b)?)))
-                        .transpose()?,
-                },
-            );
-        }
+        let mut states = self.persisted_backfill_states().await?;
         let unsaved = self.unsaved.lock().expect("never held across a panic");
         for (job, attempted) in unsaved
             .iter()
@@ -760,6 +768,40 @@ impl Store {
             );
         }
         Ok(states)
+    }
+
+    /// Durable markers only. Operational reporting must not present an
+    /// unsaved, in-memory write failure as persisted collection progress.
+    pub(crate) async fn persisted_backfill_states(
+        &self,
+    ) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
+        let rows = sqlx::query_as!(
+            BackfillMarker,
+            r#"SELECT job,attempted_s,succeeded_s,failed AS "failed: bool",covered_from_s,covered_to_s
+             FROM fetches WHERE job GLOB 'backfill/*'"#,
+        )
+        .fetch_all(&self.readers)
+        .await?;
+        backfill_markers(rows)
+    }
+
+    /// The audit reads only exact canonical job keys in the current plan,
+    /// not arbitrarily old attempt history. SQLite's primary key indexes
+    /// the JSON set in one query, without a parameter for each chunk.
+    pub(crate) async fn persisted_backfill_states_for(
+        &self,
+        jobs: &[String],
+    ) -> Result<BTreeMap<String, Fetched>, sqlx::Error> {
+        let ids = serde_json::json!(jobs).to_string();
+        let rows = sqlx::query_as!(
+            BackfillMarker,
+            r#"SELECT job,attempted_s,succeeded_s,failed AS "failed: bool",covered_from_s,covered_to_s
+             FROM fetches WHERE job IN (SELECT value FROM json_each(?1))"#,
+            ids
+        )
+        .fetch_all(&self.readers)
+        .await?;
+        backfill_markers(rows)
     }
 
     /// Every series of the measure in the area, with the values that touch the
@@ -1912,6 +1954,45 @@ mod tests {
             }
         }
         assert_eq!(all(&Store::open(&copy).await.unwrap()).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn persisted_backfill_progress_excludes_unsaved_failure_overlay() {
+        let (_dir, store) = fresh().await;
+        let job = "backfill/test-progress";
+        store.save(Answer::new(job, Vec::new()), at(0)).await;
+        sqlx::query("PRAGMA query_only=ON")
+            .execute(&store.writer)
+            .await
+            .unwrap();
+        store.save_failure(job, at(1)).await;
+        let durable = store.persisted_backfill_states().await.unwrap();
+        let filtered = store
+            .persisted_backfill_states_for(&[job.into()])
+            .await
+            .unwrap();
+        assert_eq!(filtered, durable);
+        assert!(
+            store
+                .persisted_backfill_states_for(&["backfill/other".into()])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT job FROM fetches WHERE job IN (SELECT value FROM json_each(?1))"
+        ).bind(r#"["backfill/test-progress"]"#).fetch_all(store.reader_pool()).await.unwrap();
+        assert!(
+            plan.iter()
+                .any(|row| row.3.contains("SEARCH fetches USING PRIMARY KEY")
+                    || row.3.contains("SEARCH fetches USING COVERING INDEX")),
+            "{plan:?}"
+        );
+        let scheduler = store.backfill_states().await.unwrap();
+        assert_eq!(durable[job].attempted, at(0));
+        assert!(!durable[job].failed);
+        assert_eq!(scheduler[job].attempted, at(1));
+        assert!(scheduler[job].failed);
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
   import { getDataCoverage } from '../api/generated/sdk.gen';
   import type { DataCoverage, CoverageZone, CoverageMeasure } from '../api/generated/types.gen';
   import CoverageCell from './CoverageCell.svelte';
+  import BackfillProgress from './BackfillProgress.svelte';
   import CoverageProfile from './CoverageProfile.svelte';
   import NedCredit from './NedCredit.svelte';
   import { best, stamp, WINDOW } from './coverage-model';
@@ -47,8 +48,9 @@
       <article><span>Physical links</span><strong>{report.borders.filter(b=>best(b.flow,b.a)?.seconds===WINDOW).length}<small> / {report.borders.length} links</small></strong><p>100% non-legacy stored intervals from one source for each signed link.</p></article>
     </div>
     <div class="collector"><strong>Collection:</strong><span>{report.collection.offline?'Offline — no upstream reads':report.collection.recent_power?'Recent power enabled':'Recent power disabled'}</span><span>{report.collection.history?'Historical backfill enabled':'Historical backfill inactive'} ({report.collection.history_days} days; flow {report.collection.flow_days} days)</span><span>{report.collection.durable?'Durable storage':'In-memory storage'}</span></div>
+    {#if report.backfill}<BackfillProgress report={report.backfill}/>{/if}
     <p class="caveat"><strong>How to read this:</strong> Percentages are time with a stored interval clipped to the selected window, not values reported or physical-grid completeness. Each series has a seven-day denominator. Generation uses the least-covered known type of one best source, not a simultaneous intersection or a complete fuel roster. Stored estimates count separately; zeros count as data. Legacy Grid imports with unknown native duration are reported separately and excluded from coverage, never certified merely because they are stored. A configured reader is not proof of publication. “Stale” here means the latest completed stored interval is over 24 hours old, not a provider SLA.</p>
-    {#if report.zones.some(z=>z.profiles.some(p=>p.sources.some(s=>s.source==='rebase-ned' && s.series.length)))}<NedCredit/>{/if}
+    {#if report.zones.some(z=>z.profiles.some(p=>p.sources.some(s=>s.source==='rebase-ned' && s.series.length))) || report.backfill?.sources.some(s=>s.source==='rebase-ned')}<NedCredit/>{/if}
     <div class="legend"><span><i class="recorded"></i> Stored, not marked estimated</span><span><i class="estimate"></i> Marked estimated</span><span><i class="unverified"></i> Unverified legacy Grid</span><span><i class="gap"></i> No stored interval</span><small>Seven bars = seven consecutive 24-hour blocks, oldest first. Each shows aggregate proportions, not the within-day position of gaps.</small></div>
     <div class="filters"><label>Find zone <input type="search" bind:value={search} placeholder="Sweden, SE4…"/></label><label><input type="checkbox" bind:checked={incomplete}/> Only zones with coverage gaps</label><small>{rows.length} of {report.zones.length} zones</small></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scroll area must be reachable by keyboard) -->

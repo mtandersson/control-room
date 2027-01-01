@@ -19,7 +19,8 @@ const DAY=86400,to=Date.UTC(2026,11,31,15)/1000,from=to-7*DAY;
 const row=(variant,seconds,estimated=0,last=to,legacy=0)=>({variant,unit:'MW',days:Array.from({length:7},(_,i)=>({covered_seconds:seconds,estimated_seconds:estimated,legacy_unverified_seconds:legacy,first:seconds?from+i*DAY:null,last:seconds?from+i*DAY+seconds:null})),latest_end:last,latest_written:last,min_interval_seconds:900,max_interval_seconds:900,latest_interval_seconds:900});
 const source=(area,series,configured=true)=>({area,source:'invented',series,configured,note:'Invented coverage',credit:{attribution:'Invented source credit',source:'https://example.invalid/',terms:'https://example.invalid/terms'}});
 const profile=(measure,sources=[])=>({measure,sources});
-const fixture={from,to,generated_at:to,collection:{offline:true,durable:false,recent_power:false,history:false,history_days:400,flow_days:30},zones:[
+const progressCounts={total:10,completed:3,pending:4,retry_due:1,retry_waiting:2,empty:1,partial:1,failed:1,repair_attempts:1,last_attempt:to-3600,next_retry:to+DAY};
+const fixture={from,to,generated_at:to,collection:{offline:true,durable:true,recent_power:false,history:false,history_days:400,flow_days:30},backfill:{availability:'offline',generated_at:to,recent_from:from,to,counts:progressCounts,sources:[{source:'invented',kind:'price',window:'recent',from,to,counts:progressCounts}]},zones:[
   {zone:'SE4',profiles:[profile('day_ahead_price',[source('SE4',[row('',DAY)])]),profile('load',[source('SE4',[row('',DAY/2,3600,to-2*DAY,DAY/2)])]),profile('generation',[source('SE4',[row('solar',DAY),row('wind_onshore',0,0,null)])])]},
   {zone:'SE3',profiles:[profile('day_ahead_price',[source('SE3',[],false)]),profile('load'),profile('generation',[source('SE3',[])])]},
 ],borders:[{a:'SE3',b:'SE4',flow:profile('physical_flow',[source('SE3',[row('',DAY)])]),forward_capacity:profile('transfer_capacity'),reverse_capacity:profile('transfer_capacity',[source('SE4',[row('ntc',DAY/2)])])}]};
@@ -58,6 +59,8 @@ try {
   assert.equal(await evaluate('location.search'),'?view=coverage');
   assert.ok(await evaluate('document.querySelector(".coverage-view").textContent.includes("No stored series")'));
   assert.ok(await evaluate('document.querySelector(".coverage-view").textContent.includes("Offline")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress").textContent.includes("Offline — no upstream reads")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress").textContent.includes("No current durable eligible plan to count")'));
   assert.ok(requests>=1,'real endpoint requested');
   assert.deepEqual(liveRequests,['/api/v1/live/coverage'],'direct audit page does not start other live reads');
   fake=true;await click('document.querySelector(".coverage-head button")');
@@ -70,6 +73,15 @@ try {
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Missing · 0% stored")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("Not configured")'));
   assert.ok(await evaluate('document.querySelector(".matrix").textContent.includes("stale")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress").innerText.includes("3 / 10 chunks")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress").innerText.includes("1 empty, 1 partial and 1 failed")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress").innerText.includes("Job state is not measured coverage")'));
+  await click('document.querySelector(".backfill-progress summary")');
+  assert.ok(await evaluate('document.querySelector(".backfill-progress details[open] tbody").innerText.includes("invented")'));
+  assert.ok(await evaluate('document.querySelector(".backfill-progress details[open] tbody").innerText.includes("Recent priority")'));
+  await evaluate('document.querySelector(".progress-scroll").focus()');
+  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'),'Historical backfill progress by source and window');
+
   assert.deepEqual(liveRequests,['/api/v1/live/coverage','/api/v1/live/coverage'],'refresh contacts only the stored audit');
   await evaluate('(()=>{let i=document.querySelector(".filters input[type=search]");i.value="SE4";i.dispatchEvent(new Event("input",{bubbles:true}))})()');
   await until('document.querySelectorAll(".matrix > tbody > tr").length===1');
@@ -86,9 +98,31 @@ try {
   assert.ok(await evaluate('document.querySelector(".day-details[open]").innerText.includes("marked estimated")'),'daily data can be opened by keyboard or touch without hover');
 
   assert.ok(await evaluate('document.querySelector(".detail-body").textContent.includes("SE4 → SE3 capacity")'));
+  const storedProgress=fixture.backfill;
+  for (const [availability,label] of [['disabled','Disabled — history days set to zero'],['unavailable','Unavailable — no durable eligible plan']]) {
+    fixture.backfill={...storedProgress,availability,counts:null,sources:[]};
+    await click('document.querySelector(".coverage-head button")');
+    await until(`document.querySelector(".backfill-progress")?.innerText.includes(${JSON.stringify(label)})`);
+    assert.ok(await evaluate('document.querySelector(".backfill-progress").innerText.includes("No current durable eligible plan to count")'));
+  }
+  // An older API response has no progress field; measured coverage still works.
+  delete fixture.backfill;
+  await click('document.querySelector(".coverage-head button")');
+  await until('document.querySelector(".backfill-progress")===null && document.querySelector(".matrix")!==null');
+  fixture.backfill=storedProgress;
+  await click('document.querySelector(".coverage-head button")');
+  await until('document.querySelector(".backfill-progress .job-states")!==null');
+  await click('document.querySelector(".backfill-progress summary")');
+  assert.ok(liveRequests.every(path=>path==='/api/v1/live/coverage'),'every progress refresh remains stored-only');
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:760,deviceScaleFactor:1,mobile:true});
+  await until('innerWidth===320 && document.querySelector(".nav-toggle")!==null');
+  assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'320px has no page-wide overflow');
+  assert.ok(await evaluate('document.querySelector(".progress-scroll").scrollWidth>document.querySelector(".progress-scroll").clientWidth'));
   await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await until('innerWidth===390 && document.querySelector(".nav-toggle")!==null');
   assert.ok(await evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth'),'phone has no page-wide horizontal scroll');
+  assert.ok(await evaluate('document.querySelector(".progress-scroll").scrollWidth>document.querySelector(".progress-scroll").clientWidth'),'wide progress table is locally scrollable on phone');
+
   await click('document.querySelector(".nav-toggle")');
   await until('document.querySelector(".nav-toggle").getAttribute("aria-expanded")==="true"');
   await click('[...document.querySelectorAll(".view-options button")].find(b=>b.textContent==="Map")');
@@ -110,5 +144,5 @@ try {
   assert.equal(await evaluate(`new URLSearchParams(location.search).get('at')`),null);
   await evaluate('history.back()');await until('document.querySelector(".coverage-view .matrix")!==null');
   assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
-  console.log('NOTE Real empty coverage API, populated fixture, drill-down, refresh/filter/navigation and mobile layout passed.');
+  console.log('NOTE Real empty coverage API and persisted backfill states, populated fixture, drill-down, refresh/filter/navigation and mobile layout passed.');
 } finally { ws.close(); }

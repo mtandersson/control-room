@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod gaps;
+pub(super) mod progress;
 use gaps::{local_gap, scalar_complete};
 
 pub(super) const HISTORY_DAYS: &str = "CONTROL_ROOM_HISTORY_DAYS";
@@ -29,6 +30,8 @@ const CANDIDATE_CHECKS: usize = 256;
 const RECENT_DAYS: i64 = 7;
 const REPAIR_PREFIX: &str = "backfill/repair/";
 const REPAIR_RETRY: Duration = Duration::days(7);
+const EMPTY_RETRY: Duration = Duration::days(30);
+const FAILED_RETRY: Duration = Duration::days(7);
 // Some sources publish a whole previous local day late. Audit only older
 // completed UTC days; normal rolling/bulk collection still handles the recent
 // window. This is a conservative repair eligibility rule, not a promise of
@@ -62,6 +65,9 @@ impl Config {
             days: bounded(HISTORY_DAYS, days, 400, 730)?,
             flow_days: bounded(FLOW_DAYS, flows, 400, 400)?,
         })
+    }
+    pub(super) fn from_limits(days: i64, flow_days: i64) -> Self {
+        Self { days, flow_days }
     }
     pub fn days(self) -> i64 {
         self.days
@@ -139,16 +145,20 @@ impl Work {
     }
 
     fn allowed(&self, collector: &Collector) -> bool {
+        self.allowed_for(&collector.specs)
+    }
+
+    fn allowed_for(&self, specs: &[Spec]) -> bool {
         match self.read {
             ReadAt::Power { origin, .. } => {
                 super::power::allowed(origin.source, origin.rights).is_some()
             }
             ReadAt::Grid { index, direct } => {
-                let spec = &collector.specs[index];
+                let spec = &specs[index];
                 allowed(spec.source(direct), spec.group.rights()).is_some()
             }
             ReadAt::BritishFlow { index } => {
-                let spec = &collector.specs[index];
+                let spec = &specs[index];
                 allowed(spec.source(false), spec.group.rights()).is_some()
             }
         }
@@ -197,6 +207,10 @@ fn map_mode(spec: &Spec, keys: Keys, index: usize) -> Option<ReadAt> {
 }
 
 fn plan(collector: &Collector, config: Config, today: NaiveDate) -> Vec<Work> {
+    plan_specs(&collector.specs, collector.keys, config, today)
+}
+
+fn plan_specs(specs: &[Spec], keys: Keys, config: Config, today: NaiveDate) -> Vec<Work> {
     let mut jobs = Vec::new();
     if !config.enabled() {
         return jobs;
@@ -223,8 +237,8 @@ fn plan(collector: &Collector, config: Config, today: NaiveDate) -> Vec<Work> {
             }
         }
     }
-    for (index, spec) in collector.specs.iter().enumerate() {
-        let Some(read) = map_mode(spec, collector.keys, index) else {
+    for (index, spec) in specs.iter().enumerate() {
+        let Some(read) = map_mode(spec, keys, index) else {
             continue;
         };
         let (days, block) = match spec.group {
@@ -317,8 +331,8 @@ pub(super) async fn save(store: &Store, job: &str, range: Range, answer: Option<
 fn due(state: Option<Fetched>, now: DateTime<Utc>) -> bool {
     match state {
         Some(s) if !s.failed && s.covered.is_some() => false,
-        Some(s) if s.failed => Fetched::due(Some(s), now, Duration::days(7), Duration::days(7)),
-        other => Fetched::due(other, now, Duration::days(30), Duration::days(7)),
+        Some(s) if s.failed => Fetched::due(Some(s), now, FAILED_RETRY, FAILED_RETRY),
+        other => Fetched::due(other, now, EMPTY_RETRY, FAILED_RETRY),
     }
 }
 

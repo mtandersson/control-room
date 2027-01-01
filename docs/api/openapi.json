@@ -1247,6 +1247,205 @@
           "database_unavailable"
         ]
       },
+      "BackfillAvailability": {
+        "type": "string",
+        "description": "Configured availability of persisted progress, independent of worker health.",
+        "enum": [
+          "enabled",
+          "disabled",
+          "offline",
+          "unavailable"
+        ]
+      },
+      "BackfillCounts": {
+        "type": "object",
+        "description": "Progress of canonical fetch jobs, not of individual observations.",
+        "required": [
+          "total",
+          "completed",
+          "pending",
+          "retry_due",
+          "retry_waiting",
+          "empty",
+          "partial",
+          "failed",
+          "repair_attempts",
+          "last_attempt",
+          "next_retry"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "description": "Successful durable completion markers. Local observation coverage is separate.",
+            "minimum": 0
+          },
+          "empty": {
+            "type": "integer",
+            "description": "Incomplete chunks with a successful empty latest bulk answer. Subset of retries.",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "description": "Incomplete chunks whose latest bulk attempt failed without a new successful answer. Subset of retries.",
+            "minimum": 0
+          },
+          "last_attempt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest persisted bulk or repair attempt, Unix seconds, or null."
+          },
+          "next_retry": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Earliest eligible retry after cooldown, Unix seconds, or null; not a scheduled execution time."
+          },
+          "partial": {
+            "type": "integer",
+            "description": "Incomplete chunks with a partially successful latest bulk answer. Subset of retries.",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "description": "No persisted bulk attempt marker; may already be locally complete.",
+            "minimum": 0
+          },
+          "repair_attempts": {
+            "type": "integer",
+            "description": "Canonical chunks with a persisted separate repair attempt. Not part of the denominator.",
+            "minimum": 0
+          },
+          "retry_due": {
+            "type": "integer",
+            "description": "Incomplete attempted chunks whose normal and repair cooldowns have expired.",
+            "minimum": 0
+          },
+          "retry_waiting": {
+            "type": "integer",
+            "description": "Incomplete attempted chunks held by an existing cooldown.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "description": "Eligible planned chunks. The four exclusive states below sum to this.",
+            "minimum": 0
+          }
+        }
+      },
+      "BackfillKind": {
+        "type": "string",
+        "description": "Actual range-addressable reader kind, not a count of individual measured series.",
+        "enum": [
+          "price",
+          "consumption",
+          "generation",
+          "flow"
+        ]
+      },
+      "BackfillProgress": {
+        "type": "object",
+        "description": "Owner-only read-only view of the current configured plan and durable markers.\nAn empty source result is not interval coverage. Disabled and unavailable\nworkers have no active denominator.",
+        "required": [
+          "availability",
+          "generated_at",
+          "recent_from",
+          "to",
+          "counts",
+          "sources"
+        ],
+        "properties": {
+          "availability": {
+            "$ref": "#/components/schemas/BackfillAvailability",
+            "description": "Configured availability; offline can still report retained durable markers."
+          },
+          "counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackfillCounts",
+                "description": "Present only if durable storage and an eligible configured plan exist,\nincluding when offline. An absent denominator is not zero jobs."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Audit timestamp after reading persisted markers, Unix seconds. The plan day remains fixed at the start."
+          },
+          "recent_from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recent cutoff (UTC midnight seven days ago), Unix seconds."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BackfillSourceProgress"
+            },
+            "description": "Groups of eligible canonical jobs, without raw request identifiers."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End of the last completed UTC delivery day at the start of the audit, Unix seconds."
+          }
+        }
+      },
+      "BackfillSourceProgress": {
+        "type": "object",
+        "description": "Non-overlapping group of eligible canonical jobs from one reader and lane.",
+        "required": [
+          "source",
+          "kind",
+          "window",
+          "from",
+          "to",
+          "counts"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/BackfillCounts",
+            "description": "Persisted job counts for this source, reader kind and priority lane."
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Earliest planned canonical delivery start, Unix seconds."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/BackfillKind",
+            "description": "One actual reader's job kind; consumption may include storage."
+          },
+          "source": {
+            "type": "string",
+            "description": "Rights-cleared source ID from the same reader plan as the worker."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Latest planned canonical delivery exclusive end, Unix seconds."
+          },
+          "window": {
+            "$ref": "#/components/schemas/BackfillWindow",
+            "description": "Recent seven completed UTC days or deeper work."
+          }
+        }
+      },
+      "BackfillWindow": {
+        "type": "string",
+        "description": "Priority lane of the canonical chunk, relative to the plan day.",
+        "enum": [
+          "recent",
+          "deep"
+        ]
+      },
       "BasemapAvailability": {
         "type": "object",
         "description": "Which background maps the page can offer. Without any it draws the zones\nonly.",
@@ -1649,6 +1848,17 @@
           "borders"
         ],
         "properties": {
+          "backfill": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackfillProgress",
+                "description": "Durable job progress is separate from measured intervals. Older servers may omit it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "borders": {
             "type": "array",
             "items": {

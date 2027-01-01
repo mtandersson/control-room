@@ -38,6 +38,130 @@ export type ApiError = {
 export type ApiErrorCode = 'access_denied' | 'invalid_request' | 'unknown_zone' | 'unknown_level' | 'not_found' | 'method_not_allowed' | 'internal' | 'database_unavailable';
 
 /**
+ * Configured availability of persisted progress, independent of worker health.
+ */
+export type BackfillAvailability = 'enabled' | 'disabled' | 'offline' | 'unavailable';
+
+/**
+ * Progress of canonical fetch jobs, not of individual observations.
+ */
+export type BackfillCounts = {
+    /**
+     * Successful durable completion markers. Local observation coverage is separate.
+     */
+    completed: number;
+    /**
+     * Incomplete chunks with a successful empty latest bulk answer. Subset of retries.
+     */
+    empty: number;
+    /**
+     * Incomplete chunks whose latest bulk attempt failed without a new successful answer. Subset of retries.
+     */
+    failed: number;
+    /**
+     * Latest persisted bulk or repair attempt, Unix seconds, or null.
+     */
+    last_attempt: number | null;
+    /**
+     * Earliest eligible retry after cooldown, Unix seconds, or null; not a scheduled execution time.
+     */
+    next_retry: number | null;
+    /**
+     * Incomplete chunks with a partially successful latest bulk answer. Subset of retries.
+     */
+    partial: number;
+    /**
+     * No persisted bulk attempt marker; may already be locally complete.
+     */
+    pending: number;
+    /**
+     * Canonical chunks with a persisted separate repair attempt. Not part of the denominator.
+     */
+    repair_attempts: number;
+    /**
+     * Incomplete attempted chunks whose normal and repair cooldowns have expired.
+     */
+    retry_due: number;
+    /**
+     * Incomplete attempted chunks held by an existing cooldown.
+     */
+    retry_waiting: number;
+    /**
+     * Eligible planned chunks. The four exclusive states below sum to this.
+     */
+    total: number;
+};
+
+/**
+ * Actual range-addressable reader kind, not a count of individual measured series.
+ */
+export type BackfillKind = 'price' | 'consumption' | 'generation' | 'flow';
+
+/**
+ * Owner-only read-only view of the current configured plan and durable markers.
+ * An empty source result is not interval coverage. Disabled and unavailable
+ * workers have no active denominator.
+ */
+export type BackfillProgress = {
+    /**
+     * Configured availability; offline can still report retained durable markers.
+     */
+    availability: BackfillAvailability;
+    counts: BackfillCounts | null;
+    /**
+     * Audit timestamp after reading persisted markers, Unix seconds. The plan day remains fixed at the start.
+     */
+    generated_at: number;
+    /**
+     * Recent cutoff (UTC midnight seven days ago), Unix seconds.
+     */
+    recent_from: number;
+    /**
+     * Groups of eligible canonical jobs, without raw request identifiers.
+     */
+    sources: Array<BackfillSourceProgress>;
+    /**
+     * End of the last completed UTC delivery day at the start of the audit, Unix seconds.
+     */
+    to: number;
+};
+
+/**
+ * Non-overlapping group of eligible canonical jobs from one reader and lane.
+ */
+export type BackfillSourceProgress = {
+    /**
+     * Persisted job counts for this source, reader kind and priority lane.
+     */
+    counts: BackfillCounts;
+    /**
+     * Earliest planned canonical delivery start, Unix seconds.
+     */
+    from: number;
+    /**
+     * One actual reader's job kind; consumption may include storage.
+     */
+    kind: BackfillKind;
+    /**
+     * Rights-cleared source ID from the same reader plan as the worker.
+     */
+    source: string;
+    /**
+     * Latest planned canonical delivery exclusive end, Unix seconds.
+     */
+    to: number;
+    /**
+     * Recent seven completed UTC days or deeper work.
+     */
+    window: BackfillWindow;
+};
+
+/**
+ * Priority lane of the canonical chunk, relative to the plan day.
+ */
+export type BackfillWindow = 'recent' | 'deep';
+
+/**
  * Which background maps the page can offer. Without any it draws the zones
  * only.
  */
@@ -318,6 +442,7 @@ export type Cursor = {
  * completed UTC hour. This audit never starts an upstream request.
  */
 export type DataCoverage = {
+    backfill?: BackfillProgress | null;
     /**
      * All catalog connections, even if no stored flow is available.
      */
