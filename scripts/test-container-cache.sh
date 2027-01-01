@@ -9,6 +9,10 @@ trap 'rm -rf -- "$tmp"' EXIT
 sha=1111111111111111111111111111111111111111
 other=2222222222222222222222222222222222222222
 cache=ghcr.io/mtandersson/control-room-buildcache:main
+repo=$(cd "$scripts/.." && pwd)
+# Minimal tracked-public archive fixture; actual CI uses git archive of the
+# exact commit. No untracked checkout path is supplied to the mock builder.
+tar -C "$repo" -cf "$tmp/public.tar" Dockerfile .dockerignore .cargo/config.toml Cargo.lock frontend/package-lock.json frontend/package.json scripts/check-public-cache-context.py scripts/third-party-notices.sh
 
 # Exactly one expected lane succeeds. Test the actual gate used by CI for
 # main, pull requests, forks, tags, and every failure/cancel/skip position.
@@ -51,10 +55,10 @@ case "$*" in
   'buildx create --driver docker-container --name control-room-buildcache') [[ ${MOCK_SETUP_FAIL:-0} == 0 ]];;
   'buildx inspect control-room-buildcache --bootstrap') ;;
   "buildx imagetools inspect --raw $CACHE") [[ ${MOCK_MISS:-0} == 0 ]];;
-  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --cache-from type=registry,ref=$CACHE --load -t control-room:ci ."|\
-  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --load -t control-room:ci ."|\
+  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --cache-from type=registry,ref=$CACHE --load -t control-room:ci $RUNNER_TEMP/control-room-public-cache-context"|\
+  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --load -t control-room:ci $RUNNER_TEMP/control-room-public-cache-context"|\
   "build --label org.opencontainers.image.revision=$SHA -t control-room:ci .") [[ ${MOCK_BUILD_FAIL:-0} == 0 ]];;
-  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --output type=cacheonly --cache-to type=registry,ref=$CACHE,mode=max,oci-mediatypes=true,image-manifest=true .") [[ ${MOCK_EXPORT_FAIL:-0} == 0 ]];;
+  "buildx build --builder control-room-buildcache --progress=plain --label org.opencontainers.image.revision=$SHA --output type=cacheonly --cache-to type=registry,ref=$CACHE,mode=max,oci-mediatypes=true,image-manifest=true $RUNNER_TEMP/control-room-public-cache-context") [[ ${MOCK_EXPORT_FAIL:-0} == 0 ]];;
   'buildx rm control-room-buildcache'|'logout ghcr.io') ;;
   *) echo "Unexpected Docker command" >&2; exit 99;;
 esac
@@ -64,6 +68,7 @@ cat > "$tmp/git" <<'MOCK'
 set -euo pipefail
 case "$*" in
   'rev-parse HEAD') printf '%s\n' "${MOCK_HEAD:-$SHA}";;
+  "archive --format=tar $SHA") cat "${MOCK_ARCHIVE:-$PUBLIC_ARCHIVE}";;
   'ls-remote --exit-code https://github.com/mtandersson/control-room.git refs/heads/main')
     [[ ${MOCK_REMOTE_FAIL:-0} == 0 ]] || exit 1
     printf '%s\trefs/heads/main\n' "${MOCK_REMOTE:-$SHA}";;
@@ -89,20 +94,17 @@ case "$url" in
   'https://ghcr.io/token?service=ghcr.io&scope=repository:mtandersson/control-room-buildcache:pull')
     [[ "$auth" == false && "$output" == /dev/null ]]
     [[ ${MOCK_VISIBILITY_TRANSPORT_FAIL:-0} == 0 ]] || exit 1
-    printf '%s' "${MOCK_PUBLIC_STATUS:-403}"
+    printf '%s' "${MOCK_PUBLIC_STATUS:-200}"
     ;;
-  https://api.github.com/users/mtandersson/packages/container/control-room|https://api.github.com/users/mtandersson/packages/container/control-room-buildcache)
+  https://api.github.com/users/mtandersson/packages/container/control-room-buildcache)
     [[ "$auth" == true && "$output" != /dev/null ]]
     IFS= read -r header
     [[ "$header" == 'Authorization: Bearer mock-token' ]]
     [[ ${MOCK_METADATA_TRANSPORT_FAIL:-0} == 0 ]] || exit 1
-    if [[ "$url" == */control-room ]]; then
-      printf '%s' "${MOCK_RELEASE_STATUS:-200}"
-      printf '%s' '{"name":"control-room","owner":{"login":"mtandersson"},"visibility":"public"}' > "$output"
-    else
-      printf '%s' "${MOCK_PACKAGE_STATUS:-404}"
-      printf '{"name":"%s","owner":{"login":"%s"},"visibility":"%s"}' "${MOCK_PACKAGE_NAME:-control-room-buildcache}" "${MOCK_PACKAGE_OWNER:-mtandersson}" "${MOCK_PACKAGE_VISIBILITY:-private}" > "$output"
-    fi
+    printf '%s' "${MOCK_PACKAGE_STATUS:-200}"
+    printf '{"name":"%s","owner":{"login":"%s"},"repository":{"full_name":"%s"},"visibility":"%s"}' \
+      "${MOCK_PACKAGE_NAME:-control-room-buildcache}" "${MOCK_PACKAGE_OWNER:-mtandersson}" \
+      "${MOCK_PACKAGE_REPO:-mtandersson/control-room}" "${MOCK_PACKAGE_VISIBILITY:-public}" > "$output"
     ;;
   *) exit 99;;
 esac
@@ -127,7 +129,7 @@ chmod +x "$tmp/docker" "$tmp/git" "$tmp/curl" "$tmp/jq" "$tmp/dirname"
 run() {
   local result=0
   : > "$tmp/trace"; : > "$tmp/output"; : > "$tmp/env"; : > "$tmp/log"
-  env -i PATH="$tmp:$PATH" TRACE="$tmp/trace" SHA="$sha" CACHE="$cache" REAL_JQ="$real_jq" REAL_DIRNAME="$real_dirname" \
+  env -i PATH="$tmp:$PATH" TRACE="$tmp/trace" SHA="$sha" CACHE="$cache" REAL_JQ="$real_jq" REAL_DIRNAME="$real_dirname" PUBLIC_ARCHIVE="$tmp/public.tar" \
     RUNNER_TEMP="$tmp" GITHUB_SHA="$sha" GITHUB_REPOSITORY=mtandersson/control-room \
     GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_ACTOR=test-actor \
     GITHUB_OUTPUT="$tmp/output" GITHUB_ENV="$tmp/env" "$@" > "$tmp/log" 2>&1 || result=$?
@@ -146,24 +148,21 @@ run bash "$cache_script" setup
 [[ -d "$tmp/control-room-docker-cache" ]]
 grep -qx 'ready=true' "$tmp/output"
 # Setup error is optional and chooses ordinary build.
-rm -rf "$tmp/control-room-docker-cache"
+rm -rf "$tmp/control-room-docker-cache" "$tmp/control-room-public-cache-context"
 run MOCK_SETUP_FAIL=1 bash "$cache_script" setup
 grep -qx 'ready=false' "$tmp/output"
 run GHCR_TOKEN=mock-token bash "$cache_script" login
 grep -qx 'ready=true' "$tmp/output"
 run MOCK_LOGIN_FAIL=1 GHCR_TOKEN=mock-token bash "$cache_script" login
 grep -qx 'ready=false' "$tmp/output"
-# Visibility proof: private existing or absent+nonpublic allowed; public,
-# unknown response, unavailable API/registry, and wrong metadata fail closed.
-run MOCK_PACKAGE_STATUS=200 GHCR_TOKEN=mock-token bash "$cache_script" login
-grep -qx 'ready=true' "$tmp/output"
-for failure in MOCK_PUBLIC_STATUS=200 MOCK_PUBLIC_STATUS=401 MOCK_PUBLIC_STATUS=429 MOCK_PUBLIC_STATUS=500 MOCK_VISIBILITY_TRANSPORT_FAIL=1 MOCK_PACKAGE_STATUS=403 MOCK_PACKAGE_STATUS=500 MOCK_METADATA_TRANSPORT_FAIL=1 MOCK_RELEASE_STATUS=404; do
+# Visibility proof requires an existing positively verified public package.
+for failure in MOCK_PUBLIC_STATUS=403 MOCK_PUBLIC_STATUS=401 MOCK_PUBLIC_STATUS=429 MOCK_PUBLIC_STATUS=500 MOCK_VISIBILITY_TRANSPORT_FAIL=1 MOCK_PACKAGE_STATUS=404 MOCK_PACKAGE_STATUS=403 MOCK_PACKAGE_STATUS=500 MOCK_METADATA_TRANSPORT_FAIL=1; do
   run "$failure" GHCR_TOKEN=mock-token bash "$cache_script" login
   grep -qx 'ready=false' "$tmp/output"
   [[ ! -s "$tmp/trace" ]]
 done
-for failure in MOCK_PACKAGE_VISIBILITY=public MOCK_PACKAGE_NAME=wrong MOCK_PACKAGE_OWNER=wrong; do
-  run MOCK_PACKAGE_STATUS=200 "$failure" GHCR_TOKEN=mock-token bash "$cache_script" login
+for failure in MOCK_PACKAGE_VISIBILITY=private MOCK_PACKAGE_NAME=wrong MOCK_PACKAGE_OWNER=wrong MOCK_PACKAGE_REPO=wrong; do
+  run "$failure" GHCR_TOKEN=mock-token bash "$cache_script" login
   grep -qx 'ready=false' "$tmp/output"
   [[ ! -s "$tmp/trace" ]]
 done
@@ -171,7 +170,7 @@ run bash "$cache_script" build true true
 grep -q -- "--cache-from type=registry,ref=$cache --load" "$tmp/trace"
 run MOCK_MISS=1 bash "$cache_script" build true true
 if grep -q -- '--cache-from' "$tmp/trace"; then exit 1; fi
-run MOCK_PUBLIC_STATUS=200 bash "$cache_script" build true true
+run MOCK_PUBLIC_STATUS=403 bash "$cache_script" build true true
 if grep -q 'imagetools' "$tmp/trace"; then exit 1; fi
 run bash "$cache_script" build true false
 if grep -q 'imagetools' "$tmp/trace"; then exit 1; fi
@@ -189,18 +188,53 @@ run MOCK_REMOTE="$other" bash "$cache_script" export
 [[ ! -s "$tmp/trace" ]]
 run MOCK_REMOTE_FAIL=1 bash "$cache_script" export
 [[ ! -s "$tmp/trace" ]]
-run MOCK_PUBLIC_STATUS=200 bash "$cache_script" export
+run MOCK_PUBLIC_STATUS=403 bash "$cache_script" export
 [[ ! -s "$tmp/trace" ]]
 run MOCK_VISIBILITY_TRANSPORT_FAIL=1 bash "$cache_script" export
 [[ ! -s "$tmp/trace" ]]
-# Direct invocation on PR, fork or tag must fail before any Docker operation.
-for event_ref in 'pull_request refs/pull/1/merge' 'push refs/tags/v1.2.3' 'push refs/heads/feature'; do
+# Public readers accept only a credential-free import, never login or export.
+for event_ref in 'pull_request refs/pull/1/merge' 'push refs/tags/v1.2.3'; do
   read -r event ref <<< "$event_ref"
+  run GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" bash "$cache_script" build true true
+  grep -q -- "--cache-from type=registry,ref=$cache --load" "$tmp/trace"
+  if grep -Eq 'login|--cache-to|push' "$tmp/trace"; then exit 1; fi
+  if run GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GHCR_TOKEN=mock-token bash "$cache_script" build true true; then exit 1; fi
+  [[ ! -s "$tmp/trace" ]]
+  if run GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" bash "$cache_script" export; then exit 1; fi
+  [[ ! -s "$tmp/trace" ]]
   if run GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GHCR_TOKEN=mock-token bash "$cache_script" login; then exit 1; fi
   [[ ! -s "$tmp/trace" ]]
 done
-if run GITHUB_REPOSITORY=someone/control-room GHCR_TOKEN=mock-token bash "$cache_script" login; then exit 1; fi
+if run GITHUB_REPOSITORY=someone/control-room bash "$cache_script" build true true; then exit 1; fi
+[[ ! -s "$tmp/trace" ]]
+if run GITHUB_REF=refs/heads/feature bash "$cache_script" export; then exit 1; fi
 [[ ! -s "$tmp/trace" ]]
 run bash "$cache_script" cleanup
-[[ ! -e "$tmp/control-room-docker-cache" ]]
-echo 'Container lane gate, trust boundary, cache hit/miss, failure, stale export and cleanup tests passed.'
+[[ ! -e "$tmp/control-room-docker-cache" && ! -e "$tmp/control-room-public-cache-context" ]]
+# An archive with changed policy, symlink, or non-public dependency must fall
+# back without starting any public-cache builder.
+for bad in dockerfile npm cargo cargo_config npm_script notices symlink; do
+  dir="$tmp/bad-$bad"; mkdir "$dir"; tar -xf "$tmp/public.tar" -C "$dir"
+  case "$bad" in
+    dockerfile) printf '\nRUN echo unreviewed\n' >> "$dir/Dockerfile";;
+    npm) sed -i 's@https://registry.npmjs.org/@https://private.example/@' "$dir/frontend/package-lock.json";;
+    cargo_config) printf '\n[source.crates-io]\nreplace-with = "private"\n[source.private]\nregistry = "https://private.example/index"\n' >> "$dir/.cargo/config.toml";;
+    npm_script) python3 - "$dir/frontend/package.json" <<'PY_INNER'
+import json,sys
+p=sys.argv[1]; data=json.load(open(p)); data['scripts']['preinstall']='echo unreviewed'; open(p,'w').write(json.dumps(data))
+PY_INNER
+      ;;
+    notices) printf '\necho unreviewed\n' >> "$dir/scripts/third-party-notices.sh";;
+    cargo) sed -i 's@registry+https://github.com/rust-lang/crates.io-index@registry+https://private.example/index@' "$dir/Cargo.lock";;
+    symlink) ln -s /etc/passwd "$dir/unsafe";;
+  esac
+  tar -cf "$tmp/bad.tar" -C "$dir" .
+  run MOCK_ARCHIVE="$tmp/bad.tar" bash "$cache_script" setup
+  grep -qx 'ready=false' "$tmp/output"
+  [[ ! -s "$tmp/trace" ]]
+  rm -rf "$tmp/control-room-public-cache-context"
+done
+run MOCK_PUBLIC_STATUS=403 bash "$cache_script" setup
+grep -qx 'ready=false' "$tmp/output"
+[[ ! -s "$tmp/trace" ]]
+echo 'Container lane gate, public archive policy, anonymous readers, trusted writer, cache failure and cleanup tests passed.'

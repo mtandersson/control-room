@@ -5,6 +5,9 @@ on:
       write-cache:
         type: boolean
         required: true
+      read-cache:
+        type: boolean
+        required: true
 
 jobs:
   build:
@@ -17,23 +20,30 @@ jobs:
       - name: Require correct container lane and revision
         env:
           WRITE_CACHE: ${{ inputs.write-cache }}
+          READ_CACHE: ${{ inputs.read-cache }}
         run: |
           source scripts/ci-trust.sh
           if trusted_main; then [[ "$WRITE_CACHE" == true ]]; else [[ "$WRITE_CACHE" == false ]]; fi
+          if public_cache_ci; then [[ "$READ_CACHE" == true ]]; else [[ "$READ_CACHE" == false ]]; fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: bash scripts/docker-context-smoke.sh
       - name: Set up registry-cache builder
         id: cache-builder
-        if: inputs.write-cache
+        if: inputs.read-cache
         run: bash scripts/docker-cache.sh setup
-      - name: Authenticate private registry cache
+      - name: Authenticate verified public cache writer
         id: cache-login
         if: inputs.write-cache && steps.cache-builder.outputs.ready == 'true'
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: bash scripts/docker-cache.sh login
+      - name: Build container (anonymous public-cache reader)
+        if: inputs.read-cache && !inputs.write-cache
+        env:
+          CACHE_BUILDER: ${{ steps.cache-builder.outputs.ready }}
+        run: bash scripts/docker-cache.sh build "$CACHE_BUILDER" true
       - name: Build container (ordinary read-only lane)
-        if: '!inputs.write-cache'
+        if: '!inputs.read-cache'
         run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t control-room:ci .
       - name: Build container (trusted main cache lane)
         if: inputs.write-cache
@@ -58,9 +68,9 @@ jobs:
           path: image.tar.gz
           retention-days: 1
           if-no-files-found: error
-      - name: Export private registry cache from the smoke-tested build
+      - name: Export public registry cache from the smoke-tested build
         if: inputs.write-cache && steps.cache-builder.outputs.ready == 'true' && steps.cache-login.outputs.ready == 'true'
         run: bash scripts/docker-cache.sh export
       - name: Clean up registry credentials and builder
-        if: always() && inputs.write-cache
+        if: always() && inputs.read-cache
         run: bash scripts/docker-cache.sh cleanup

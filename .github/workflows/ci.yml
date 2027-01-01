@@ -106,12 +106,13 @@ jobs:
     uses: ./.github/workflows/container.yml
     with:
       write-cache: false
+      read-cache: ${{ github.repository == 'mtandersson/control-room' && (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
 
   container-main:
     if: >-
       github.repository == 'mtandersson/control-room' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Only trusted main writers share the dedicated private cache ref.
+    # Only trusted main writers share the dedicated public cache ref.
     concurrency:
       group: control-room-ghcr-buildcache-main
       queue: max
@@ -121,6 +122,7 @@ jobs:
     uses: ./.github/workflows/container.yml
     with:
       write-cache: true
+      read-cache: true
 
   # Branch protection tracks this job. Add required jobs to needs.
   required:
