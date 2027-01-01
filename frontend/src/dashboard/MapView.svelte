@@ -35,7 +35,7 @@
         {#if data.when !== null}
           <div class="past-note" role="status">
             <span>Not now: <strong>{formatInstant(new Date(data.when).toISOString())}</strong></span>
-            <button type="button" onclick={() => data.chosen = null}>Back to now</button>
+            <button type="button" onclick={() => data.followNow()}>Back to now</button>
           </div>
         {/if}
         <ChoiceGroup variant="flow" label="Which flows to draw" choices={[{value:false,label:'Largest flows'},{value:true,label:'All flows'}]} value={allFlows} onchoose={choice => allFlows=choice}/>
@@ -74,7 +74,7 @@
       absolute={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
       onChange={hours => data.goBack(hours)}/>
     <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => data.goBack(data.hoursBack - 1)}>›</button>
-    <button type="button" disabled={data.chosen === null} onclick={() => data.chosen = null}>Now</button>
+    <button type="button" disabled={data.chosen === null} onclick={() => data.followNow()}>Now</button>
   </div>
 </section>
 

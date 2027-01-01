@@ -34,7 +34,7 @@
   <tbody>{#each rows as b (b.a + b.b)}
     {const value = $derived(flowValue(b))}
     <tr><th scope="row">{shortZone(b.a)} – {shortZone(b.b)}</th>
-      <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw === 0 ? `${shortZone(b.a)} ↔ ${shortZone(b.b)}` : b.flow.mw > 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)} · {provider(b.flow.source ?? ENTSOE)}{preliminaryFlow(b.flow.source) ? ' · Preliminary' : ''} {b.flow_status === 'stale' ? note('stale') : ''}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
+      <td>{#if b.flow}{mw(Math.abs(b.flow.mw))}<small>{b.flow.mw === 0 ? `${shortZone(b.a)} ↔ ${shortZone(b.b)}` : b.flow.mw > 0 ? `${shortZone(b.a)} → ${shortZone(b.b)}` : `${shortZone(b.b)} → ${shortZone(b.a)}`} · {formatInstant(b.flow.at)} · {provider(b.flow.source ?? ENTSOE)}{preliminaryFlow(b.flow.source) ? ' · Preliminary' : ''} {b.flow_status === 'stale' ? historical?'Last source refresh failed.':note('stale') : ''}</small>{:else}—<small>{b.flow_status === 'pending' ? 'Not read yet' : 'Not reported'}</small>{/if}</td>
       <td>{b.price_spread == null ? '—' : signed.format(b.price_spread)}</td>
       <td>{value == null ? '—' : signed.format(value)}</td>
       <td>{mw(maximumAlongFlow(b))}{#if shareOfMaximum(b) != null}<small>flow is {shareOfMaximum(b)} % of this</small>{:else if maximumAlongFlow(b) != null && isTradeLimit(b)}<small>limits trade, not the flow</small>{/if}</td>

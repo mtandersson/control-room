@@ -12,9 +12,9 @@
   import { provider } from './live-text';
   import type { Theme } from './theme';
 
-  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError }: {
+  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError, historical }: {
     zone:string; now:number; selectedAt:number|null; colorFor:(value:number)=>string; theme:Theme;
-    onSelect:(instant:number, actual:PriceChartPoint|null)=>void; onNow:()=>void; liveReadings:Reading[]; liveReady:boolean; liveError:string;
+    onSelect:(instant:number, actual:PriceChartPoint|null)=>void; onNow:()=>void; liveReadings:Reading[]; liveReady:boolean; liveError:string; historical:boolean;
   } = $props();
   let days = $state<AreaDays>(1);
   let anchor = $state<number|null>(untrack(() => selectedAt));
@@ -33,7 +33,7 @@
   // Use the already-collected live price series for today/tomorrow, never
   // issue the stored endpoint on every normal dashboard repaint. Historical
   // and wider/zoomed windows read the bounded stored series instead.
-  let liveWindow = $derived(days === 1 && !zoomed && requested.from >= dayStart(now) && requested.to <= dayStart(now,2) && (liveReady || !liveError));
+  let liveWindow = $derived(days === 1 && !zoomed && requested.from >= dayStart(now) && requested.to <= dayStart(now,2) && (liveReady || !liveError && !historical));
   let liveFrame = $derived.by((): PriceChartData|null => {
     if (!liveWindow || !liveReady) return null;
     const points = livePricePoints(liveReadings,requested);
@@ -169,7 +169,7 @@
     <div class="chart-actions">{#if zoomed}<button type="button" onclick={()=>zoomed=null}>Reset zoom</button>{/if}<button type="button" onclick={nowAction}>Now</button></div>
   </div>
   <div class="range-summary" aria-label={rangeLabel(requested)}>{#if zoomed}<span>{rangeLabel(requested)}</span>{:else if days!==1}<span>{formatDay(iso(requested.from))} – {formatDay(iso(requested.to-1))}</span>{/if}<strong>{label}{zoomed?' · zoomed':''}</strong></div>
-  <p class="notice chart-hint">Drag to zoom · click a bar to select time.{#if displayed?.resolution!=='interval'} Mean bars choose the first recorded sample, not the mean price.{/if}</p>
+  <p class="notice chart-hint">Drag to zoom · click a bar to select time.{#if displayed?.resolution!=='interval'}{' '}Mean bars choose the first recorded sample, not the mean price.{/if}</p>
   <div class={["chart-slot",retained&&"retained"]} aria-busy={loading}>
     <div class="chart-interaction" bind:this={plot} role="presentation" onpointerdown={begin} onpointermove={move} onpointerup={finish} onpointercancel={cancel} onlostpointercapture={lostCapture} inert={retained}>
       {#if displayed}

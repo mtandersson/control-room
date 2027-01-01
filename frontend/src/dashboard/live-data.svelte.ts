@@ -106,11 +106,15 @@ export class LiveData {
       if (this.future !== null && this.future <= this.now) this.selectInstant(this.future);
     });
     const frames = pastFrames<EuropeSnapshot>(
-      ({ at, zone }, signal) => dashboardData(signal, signal => getEurope({ query: { zone, at: new Date(at).toISOString() }, signal })),
+      // Area clicks are explicit reads of stored history; Map keeps its
+      // existing near-term gap repair behaviour. Decide when a request
+      // starts, not from a reactive view dependency, so changing views
+      // with the same exact selection does not request the frame twice.
+      ({ at, zone }, signal) => dashboardData(signal, signal => getEurope({ query: { zone, at: new Date(at).toISOString(), stored_only: this.#onArea() ? true : undefined }, signal })),
       (frame, failure) => { this.past = frame; this.pastError = frame ? '' : reasonOf(failure); },
       () => this.#hourNow,
-      { near: wanted => wanted.at >= this.#hourNow - KEPT_HOURS * HOUR,
-        wait: (wanted, wait) => wanted.at < this.#hourNow - KEPT_HOURS * HOUR ? Math.max(wait, 5 * 60_000) : wait });
+      { near: wanted => !this.#onArea() && wanted.at >= this.#hourNow - KEPT_HOURS * HOUR,
+        wait: (wanted, wait) => wanted.at < this.#hourNow - KEPT_HOURS * HOUR ? Math.max(wait, 5 * 60_000) : this.#onArea() ? Math.max(wait,60_000) : wait });
     $effect(() => {
       const at = this.when, zone = this.seriesZone;
       this.pastError = '';
@@ -130,7 +134,7 @@ export class LiveData {
   historyRange(days: number) {
     if (HISTORY_RANGES.some(range => range === days)) this.historyDays = days as HistoryDays;
   }
-  goBack(hours: number) { this.chosen = hours > 0 ? this.#hourNow - Math.min(this.historyHours, hours) * HOUR : null; }
+  goBack(hours: number) { if(hours>0) this.chosen=this.#hourNow-Math.min(this.historyHours,hours)*HOUR; else this.followNow(); }
   selectInstant(at: number) {
     if (!Number.isFinite(at)) return;
     if (at > this.now) { this.areaFuture = at; this.chosen = null; return; }
@@ -143,7 +147,10 @@ export class LiveData {
     }
     this.chosen = at;
   }
-  followNow() { this.areaFuture = null; this.chosen = null; }
+  followNow() {
+    this.areaFuture = null; this.chosen = null;
+    if(this.europe?.series_zone !== this.seriesZone) this.readEurope();
+  }
 
   /** Reads the map again at once, as for a newly chosen zone. */
   readEurope() { this.#europe?.again(); }
