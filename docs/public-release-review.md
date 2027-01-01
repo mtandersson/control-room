@@ -8,11 +8,13 @@ private and its grants stay restricted to the local owner.
 
 ## Result
 
-**Private use:** no terms were found that clearly rule out the use the live view
-makes of any source, by one person for their own information. OPEM, JAO, EPİAŞ and MAVIR
-are less certain than the rest, see [the end](#when-the-reviews-expire). The app is not going to be
-published (decided 30 December 2026); the rest of this page matters only if that
-changes.
+**Private use:** this is the 30 December review, not a current clearance for
+every source or access method. See the [1 January source-specific eligibility
+decisions](provider-rights.md#source-specific-eligibility-reviewed-1-january-2027):
+three pending direct/conversion routes are disabled; existing mediated private
+API use is retained only within its documented scope. The app is not going to be
+published with real values (decided 30 December 2026); public display has not
+been authorized.
 
 **Public display:** measured flows can be shown publicly almost everywhere, with credit. Day-ahead
 prices cannot, for any zone, on the evidence found. ENTSO-E's consumption and
@@ -156,9 +158,9 @@ move `REVIEWED_AT` and `REVIEW_EXPIRES_AT` in that file.
 Four sources rest on narrower ground than the others in private use:
 
 - **OPEM** allows non-commercial use, and downloads for a company's internal use.
-  It forbids modifying the data without written consent. The live view shows the
-  original price beside the converted one, but whether converting counts as
-  modifying is not clear.
+  It forbids modifying the data without written consent. Whether converting
+  counts as modifying is not clear; the EUR conversion and resulting price
+  are withheld under the newer source-specific review.
 - **JAO** allows internal use but prohibits bots. For the Nordic data, Nordic RCC
   answered yes to a research team that asked about downloading it through the API
   at a modest rate. The Core data is read from Rebase, not from JAO.
@@ -169,10 +171,11 @@ Four sources rest on narrower ground than the others in private use:
   may not be reproduced or published without permission. Data and private use are
   not mentioned.
 
-Keep one date for all grants in the private view. The code does not handle
-different dates per source well: the SE1–SE4 and production caches stop when any
-grant expires, and a whole view is emptied when its main flow grant does
-(Svenska kraftnät for SE1–SE4, ENTSO-E via Rebase for Europe).
+The current reviewed registry still uses a common review expiry. Eligibility
+is checked per provider, series and scope; an expired or denied grant must not
+empty independently authorized stored history or fallback routes. See the
+[source-specific eligibility policy](provider-rights.md) for what may be kept
+and used, including the outstanding retention conditions.
 
 [list]: https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869379729
 [terms]: https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869376401
@@ -217,16 +220,18 @@ adapter is currently enabled or that every private operation is cleared.
 | EPİAŞ direct price and Rebase generation/load | API docs and possession of a credential establish technical access, not all legal permissions. Review applicable account/data terms and Rebase's publisher-specific evidence before eligible opt-in; do not infer direct entitlement from aggregator access. |
 | MAVIR frequency via Rebase | Prior review noted data/private re-use is unclear. Spot check could not re-read the terms; keep that uncertainty explicit and choose lawful permission or unsupported measurement. |
 
-A safe implementation must be **source-specific**: denying one of these
-uncertain operations cannot silently disable or discard other providers' valid
-history. The current `can_cache_live()` decision aggregates all grants; native
-issue #388 tracks the required per-source deny/eligibility split through fetch,
-retained reads, coverage, derivatives and export/metadata, coordinated with
-#376. Until that is settled, these specific uses are unresolved, not certified
-for a 1.0 release. Keep all data owner-only, do not introduce new collectors,
-and operate only within confirmed permissions. The review does not change
-existing grants/expiry or broaden access. No provider data requests were made
-for this spot check.
+The source-specific enforcement tracked in #388 is implemented: direct Nordic
+JAO maximum exchange, direct EPİAŞ day-ahead price and converted OPEM day-ahead
+price are pending and excluded from collection and application output. Other
+reviewed grants remain independent, including the Rebase-mediated JAO route.
+Existing mediated EPİAŞ production/load and MAVIR frequency are retained
+conditionally for owner-only use. See the exact [eligibility decisions and
+outstanding operator acceptance](provider-rights.md#operator-acceptance-before-10-388--380)
+for what is known and what still requires account/upstream verification (#405).
+This implementation is not a legal clearance for continued retention or
+external redistribution. #387 separately tracks corresponding-source
+availability for distributed software artifacts. No provider data requests
+were made for this spot check.
 
 ### Distributable image evidence (not a legal opinion)
 

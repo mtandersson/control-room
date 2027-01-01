@@ -210,6 +210,49 @@ issues; running these smokes does not close those issues.
   database's bare main file, delete its WAL, or point an earlier binary at a
   migrated production database. #374 storage readiness and #375 recovery
   acceptance are release blockers, not substitutes for this image drill.
+
+  For the current schema 4 → 5 transition (#406), pull the exact previous
+  `v0.9.0` and candidate **platform manifest digests** independently, verify
+  their published CI/revision, and make both Git revisions available locally.
+  The reusable rehearsal checks these full revisions against the pulled image
+  labels and the respective schema files. First run the resource-ownership and
+  no-pull safety self-tests (no Docker resources used):
+
+  ```sh
+  python3 scripts/test-release-upgrade-rehearsal.py
+  python3 scripts/release-upgrade-rehearsal.py \
+    --previous-image "$PREVIOUS_IMAGE_BY_DIGEST" \
+    --previous-revision "$PREVIOUS_FULL_GIT_SHA" \
+    --candidate-image "$CANDIDATE_IMAGE_BY_DIGEST" \
+    --candidate-revision "$CANDIDATE_FULL_GIT_SHA"
+  ```
+
+  Supply full `ghcr.io/mtandersson/control-room@sha256:…` references, not
+  mutable tags. The script creates its own labelled, named resources and only invented
+  values; no implicit image pulling or network access. Cleanup verifies its
+  unique ownership label before deleting any resource. It verifies previous-image historical API/export, offline refusal of
+  the older schema, explicit migration and backup, two byte-stable read-only
+  restarts, qualified vs legacy/denied raw values and source credit, and
+  rollback into a separate volume while preserving the upgraded one until
+  verification. Its temporary private evidence directory records image IDs,
+  digests, Git revisions, process exits, API results and snapshot checksums.
+  SQLite's consistent snapshots may have different bytes despite identical
+  raw logical rows; compare both where appropriate. On failure it preserves
+  only its named synthetic volumes and prints their names for investigation;
+  verify their recorded ownership label and remove only those test volumes after
+  diagnosing them. No production recovery is
+  performed. A schema change requires reviewing the fixture and assertions.
+
+  The older v2 recovery/failure path remains required separately, using
+  `bash scripts/database-container-smoke.sh "$CANDIDATE_IMAGE_BY_DIGEST"
+  "$V08_IMAGE_BY_DIGEST"` with the pinned v0.8.0 image. It includes a deliberately
+  full temporary filesystem and rejects an incomplete backup. Local Docker
+  storage-driver auto-remove failures must be recorded as infrastructure
+  failures (verify actual process exits); they do not waive the ordinary
+  hosted container/TLS gates. Re-run both paths for the final exact candidate,
+  not merely a representative earlier `latest` image. Record the previous
+  compatible digest and the verified recovery point; do not retain a private
+  production database in public evidence.
 - Record source/date/terms caveats including #377 and #225. In particular
   review [source rights](provider-rights.md), [public-release review](public-release-review.md)
   and the in-app Sources catalogue. The owner is responsible for credentials,
