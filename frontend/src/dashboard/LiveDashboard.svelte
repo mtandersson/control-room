@@ -85,12 +85,12 @@
   function show(next: View) {
     closeMenu();
     if (next !== 'area') data.areaFuture = null;
-    address(next, false); view = next; panel = false; clearLink(next !== 'coverage'); window.scrollTo(0, 0);
+    address(next, false); view = next; panel = false; clearLink(next !== 'coverage' && !(next === 'area' && data.when !== null)); window.scrollTo(0, 0);
   }
   function selectZone(id: string) {
     chosenLink = null; data.linkZone = null;
     data.zone = liveZone(id);
-    data.readEurope();
+    if (!(view === 'area' && (data.when !== null || data.future !== null))) data.readEurope();
     if (view === 'map') { panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
   }
   // The wall view fills the screen when the browser allows it. Opened by its
@@ -153,7 +153,7 @@
       view = viewFrom(); if (view !== 'area') data.areaFuture = null; clearLink(false);
       const asked = new URLSearchParams(location.search).get('zone');
       if (asked) data.zone = asked;
-      if (view !== 'coverage' && (before !== data.seriesZone || asked)) data.readEurope();
+      if (view !== 'coverage' && !(view === 'area' && (data.when !== null || data.future !== null)) && (before !== data.seriesZone || asked)) data.readEurope();
       panel = view === 'map' && !!asked;
     };
     const initial = new URLSearchParams(location.search).get('zone');

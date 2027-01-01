@@ -19,6 +19,9 @@
   import { note, provider, readings, rounded } from './live-text';
   import { readingAt, HOUR } from './area-chart';
   import type { PriceChartPoint } from '../api/generated/types.gen';
+  import { getPriceChart } from '../api/generated/sdk.gen';
+  import { dashboardData, reasonOf } from '../api/client';
+  import { QUARTER } from './model';
   import type { LiveData } from './live-data.svelte';
   let { data, scale, theme, onSelect }: { data: LiveData; scale: PriceScale; theme: Theme; onSelect: (id: string) => void } = $props();
   let historical = $derived(data.when !== null);
@@ -27,8 +30,28 @@
   let completedHour = $derived(data.when===null ? null : Math.floor(data.when/HOUR)*HOUR);
   let place = $derived(historical ? data.historicalFrame?.zones.find(z=>z.id===data.zoneId) ?? null : data.place);
   let chosenFuture=$state.raw<{zone:string; point:PriceChartPoint}|null>(null);
-  let futurePrice = $derived(future ? readingAt(data.series,data.future!) ?? (chosenFuture?.zone===data.zoneId && chosenFuture.point.sample_at && Date.parse(chosenFuture.point.sample_at)===data.future ? chosenFuture.point : null) : null);
+  let knownFuture = $derived(future ? readingAt(data.series,data.future!) ?? (chosenFuture?.zone===data.zoneId && chosenFuture.point.sample_at && Date.parse(chosenFuture.point.sample_at)===data.future ? chosenFuture.point : null) : null);
+  let futureAnswer=$state.raw<{zone:string; at:number; point:PriceChartPoint|null; error:string}|null>(null);
+  let futureCurrent=$derived(futureAnswer?.zone===data.zoneId && futureAnswer.at===data.future ? futureAnswer : null);
+  let futurePrice = $derived(knownFuture ?? futureCurrent?.point ?? null);
+  // A coarse bucket may have its first actual sample in the future when the
+  // earlier part is absent. Never substitute its mean for that published price.
+  // Use one bounded, stored-only native query if the live/selected bar lacks it.
+  $effect(()=>{
+    const instant=data.future, zone=data.zoneId, known=knownFuture;
+    if(instant===null || known) return;
+    const request=new AbortController();
+    const from=iso(instant), to=iso(instant+QUARTER);
+    void dashboardData(request.signal,signal=>getPriceChart({query:{zone,from,to},signal})).then(answer=>{
+      if(request.signal.aborted) return;
+      if(answer.zone!==zone || Date.parse(answer.from)!==instant || Date.parse(answer.to)!==instant+QUARTER || answer.resolution!=='interval') throw Error('Published price does not match the selected time.');
+      const point=readingAt(answer.points,instant);
+      futureAnswer={zone,at:instant,point:point?.value!=null?point:null,error:''};
+    }).catch(error=>{if(!request.signal.aborted)futureAnswer={zone,at:instant,point:null,error:reasonOf(error)};});
+    return ()=>request.abort();
+  });
   function selectTime(instant:number, actual:PriceChartPoint|null) {
+    if(data.future!==instant) futureAnswer=null;
     chosenFuture=instant>data.now && actual ? {zone:data.zoneId,point:actual} : null;
     data.selectInstant(instant);
   }
@@ -52,12 +75,12 @@
       <p class="notice price-note">{future ? `Published price for future delivery${futurePrice?.source ? ' · '+provider(futurePrice.source) : ''}` : place?.note ?? provider(place?.source ?? ENTSOE)} · {formatInstant(price.start)} {historical || future || place?.status === 'none' || !place ? '' : note(place.status)}</p>
     {:else}
       <div class="chart-head"><div><strong>—</strong> €/MWh</div></div>
-      <p class="notice price-note">{future ? 'No published price for this delivery time.' : historical ? data.loading ? 'Reading selected price…' : data.pastError || 'No price for this selected time.' : place?.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
+      <p class="notice price-note">{future ? futureCurrent?.error || (!futureCurrent ? 'Reading the published price…' : 'No published price for this delivery time.') : historical ? data.loading ? 'Reading selected price…' : data.pastError || 'No price for this selected time.' : place?.status === 'pending' ? 'Price not read yet.' : 'No current price for this zone.'}</p>
     {/if}
   {/if}
   <ColourLegend variant="area" bins={scale.bins}/>
   <AreaPriceNavigator zone={data.zoneId} now={data.now} {selectedAt} colorFor={scale.color} {theme}
-    onSelect={selectTime} onNow={()=>{chosenFuture=null;data.followNow();}} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError}/>
+    onSelect={selectTime} onNow={()=>{chosenFuture=null;futureAnswer=null;data.followNow();}} liveReadings={data.series} liveReady={data.europe?.series_zone===data.zoneId} liveError={data.europeError} historical={historical||future}/>
   {#if future}
     <p class="notice future-note">Only published prices are available for this future delivery. Physical readings and capacity use are unavailable for this future time.</p>
   {:else if historical}
