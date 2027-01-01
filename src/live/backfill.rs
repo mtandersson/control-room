@@ -25,6 +25,8 @@ pub(super) const FLOW_DAYS: &str = "CONTROL_ROOM_HISTORY_FLOW_DAYS";
 // Gap repair shares the existing history reservation, never a new network
 // worker. It may inspect at most this many local chunks per opportunity.
 const LOCAL_CHECKS: usize = 8;
+const CANDIDATE_CHECKS: usize = 256;
+const RECENT_DAYS: i64 = 7;
 const REPAIR_PREFIX: &str = "backfill/repair/";
 const REPAIR_RETRY: Duration = Duration::days(7);
 // Some sources publish a whole previous local day late. Audit only older
@@ -329,29 +331,78 @@ fn old_enough(range: Range, now: DateTime<Utc>) -> bool {
     range.to <= cutoff
 }
 
+/// Absolute chunks that overlap the trailing seven completed UTC days.
+/// Keep their original identities and native delivery bounds (a weekly/monthly
+/// chunk can begin earlier than the window). No separate duplicate recent job.
+fn is_recent(end: NaiveDate, today: NaiveDate) -> bool {
+    end > today - Duration::days(RECENT_DAYS) && end <= today
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Recent,
+    Deep,
+    Audit,
+}
+
+// Half of historical opportunities prioritise recent chunks, one sixth
+// reserves deep collection and the existing one third remains for repair.
+// This is within the existing worker history reservation, not a new allowance.
+const TURNS: [Lane; 6] = [
+    Lane::Recent,
+    Lane::Deep,
+    Lane::Audit,
+    Lane::Recent,
+    Lane::Recent,
+    Lane::Audit,
+];
+
+fn attempt_lane(key: &str, state: Fetched) -> Option<(NaiveDate, &str, Lane)> {
+    let (repair, original) = key
+        .strip_prefix(REPAIR_PREFIX)
+        .map_or((false, key), |key| (true, key));
+    let end = original.rsplit_once('/')?.1.parse::<NaiveDate>().ok()?;
+    if repair {
+        return Some((end, original, Lane::Audit));
+    }
+    let today = state.attempted.date_naive();
+    if end > today {
+        return None;
+    }
+    // Classify at the durable attempt's date, NOT today's partition. A recent
+    // marker aging out must not steal the deep lane's resume position. The
+    // completion timestamp may cross UTC midnight: for resume only, treat
+    // the ambiguous exact cutoff day as recent. An actual deep attempt on
+    // that boundary can then be scanned again after restart, but its original
+    // durable cooldown still prevents a duplicate network request.
+    Some((
+        end,
+        original,
+        if end >= today - Duration::days(RECENT_DAYS) {
+            Lane::Recent
+        } else {
+            Lane::Deep
+        },
+    ))
+}
+
 fn resume_cursor(
     jobs: &[Work],
     next: Option<&Work>,
     states: &BTreeMap<String, Fetched>,
-    repair: bool,
+    lane: Lane,
 ) -> usize {
     if jobs.is_empty() {
         return 0;
     }
     if let Some(next) = next {
-        // Keep the absolute position if today's partial block changes.
         return jobs.partition_point(|job| order(job, next).is_lt()) % jobs.len();
     }
     states
         .iter()
         .filter_map(|(key, state)| {
-            let original = match (repair, key.strip_prefix(REPAIR_PREFIX)) {
-                (true, Some(original)) => original,
-                (false, None) => key,
-                _ => return None,
-            };
-            let end = original.rsplit_once('/')?.1.parse::<NaiveDate>().ok()?;
-            Some((state.attempted, end, original))
+            let (end, original, attempted_lane) = attempt_lane(key, *state)?;
+            (attempted_lane == lane).then_some((state.attempted, end, original))
         })
         .max()
         .map_or(0, |(_, end, key)| {
@@ -363,6 +414,48 @@ fn resume_cursor(
         })
 }
 
+/// A transport whose result can no longer be accepted still used this
+/// opportunity. Do not start a second chunk after a foreground race or
+/// expired grant, and do not write an observation or cool-down marker.
+pub(super) fn discard_after_read(deferred: &AtomicBool, foreground: usize, allowed: bool) -> bool {
+    if deferred.load(Ordering::Relaxed) || foreground != 0 || !allowed {
+        deferred.store(true, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+/// Shared local inspection budget for an entire historical opportunity. A lane
+/// which did not use a network turn can fall back without exceeding the bounds.
+struct Budget {
+    candidates: usize,
+    local: usize,
+}
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            candidates: CANDIDATE_CHECKS,
+            local: LOCAL_CHECKS,
+        }
+    }
+}
+impl Budget {
+    fn available(&self) -> bool {
+        self.candidates > 0 && self.local > 0
+    }
+    fn candidate(&mut self) -> bool {
+        if !self.available() {
+            return false;
+        }
+        self.candidates -= 1;
+        true
+    }
+    fn local(&mut self) {
+        self.local -= 1;
+    }
+}
+
 pub(super) struct Backfill {
     config: Config,
     fetch: Fetch,
@@ -370,9 +463,11 @@ pub(super) struct Backfill {
     day: Option<NaiveDate>,
     jobs: Vec<Work>,
     states: BTreeMap<String, Fetched>,
+    recent_len: usize,
+    recent_cursor: usize,
     cursor: usize,
     audit_cursor: usize,
-    audit_turn: u8,
+    turn: usize,
 }
 
 impl Backfill {
@@ -384,16 +479,53 @@ impl Backfill {
             day: None,
             jobs: Vec::new(),
             states: BTreeMap::new(),
+            recent_len: 0,
+            recent_cursor: 0,
             cursor: 0,
             audit_cursor: 0,
-            audit_turn: 0,
+            turn: 0,
         }
     }
 
     fn replace_plan(&mut self, jobs: Vec<Work>, day: NaiveDate) {
-        self.cursor = resume_cursor(&jobs, self.jobs.get(self.cursor), &self.states, false);
-        self.audit_cursor =
-            resume_cursor(&jobs, self.jobs.get(self.audit_cursor), &self.states, true);
+        let recent_len = jobs.partition_point(|job| is_recent(job.range.to.date_naive(), day));
+        let next_recent = self
+            .jobs
+            .get(self.recent_cursor)
+            .filter(|_| self.recent_cursor < self.recent_len);
+        let next_deep = self
+            .jobs
+            .get(self.cursor)
+            .filter(|_| self.cursor >= self.recent_len);
+        self.recent_cursor =
+            resume_cursor(&jobs[..recent_len], next_recent, &self.states, Lane::Recent);
+        self.cursor =
+            recent_len + resume_cursor(&jobs[recent_len..], next_deep, &self.states, Lane::Deep);
+        self.audit_cursor = resume_cursor(
+            &jobs,
+            self.jobs.get(self.audit_cursor),
+            &self.states,
+            Lane::Audit,
+        );
+        if self.day.is_none() {
+            // Repeated restarts after a recent attempt should not always skip
+            // the reserved deep turn. A marker is an attempt, not completeness.
+            let last = self
+                .states
+                .iter()
+                .filter_map(|(key, state)| {
+                    let (_, original, lane) = attempt_lane(key, *state)?;
+                    Some((state.attempted, original, lane))
+                })
+                .max_by_key(|(at, key, _)| (*at, *key))
+                .map(|(_, _, lane)| lane);
+            self.turn = match last {
+                Some(Lane::Recent) => 1, // deep next
+                Some(Lane::Deep) => 2,   // audit next
+                _ => 0,
+            };
+        }
+        self.recent_len = recent_len;
         self.jobs = jobs;
         self.day = Some(day);
     }
@@ -425,9 +557,12 @@ impl Backfill {
         reader: &Power,
         deferred: &AtomicBool,
         now: DateTime<Utc>,
+        budget: &mut Budget,
     ) -> Result<bool, sqlx::Error> {
-        let mut checked = 0;
-        for _ in 0..self.jobs.len().min(256) {
+        for _ in 0..self.jobs.len() {
+            if !budget.candidate() {
+                break;
+            }
             let task = &self.jobs[self.audit_cursor];
             self.audit_cursor = (self.audit_cursor + 1) % self.jobs.len();
             // Focus the extra local audit on completed chunks that the
@@ -450,7 +585,7 @@ impl Backfill {
                 deferred.store(true, Ordering::Relaxed);
                 return Ok(false);
             }
-            checked += 1;
+            budget.local();
             if let Some(gap) = local_gap(&self.store, collector, task, state).await? {
                 let repair = task.repair(gap);
                 if self.read_task(collector, reader, &repair, deferred).await? {
@@ -462,9 +597,6 @@ impl Backfill {
                 if deferred.load(Ordering::Relaxed) {
                     return Ok(false);
                 }
-            }
-            if checked >= LOCAL_CHECKS {
-                break;
             }
         }
         Ok(false)
@@ -504,11 +636,20 @@ impl Backfill {
         reader: &Power,
         deferred: &AtomicBool,
     ) -> Result<bool, sqlx::Error> {
+        self.step_at(collector, reader, deferred, Utc::now()).await
+    }
+
+    async fn step_at(
+        &mut self,
+        collector: &Collector,
+        reader: &Power,
+        deferred: &AtomicBool,
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
         deferred.store(false, Ordering::Relaxed);
         if self.store.is_read_only() || !can_cache_live() || !self.config.enabled() {
             return Ok(false);
         }
-        let now = Utc::now();
         if self.day != Some(now.date_naive()) {
             self.states = self.store.backfill_states().await?;
             self.replace_plan(
@@ -516,21 +657,70 @@ impl Backfill {
                 now.date_naive(),
             );
         }
-        // A third of historical turns may repair known gaps; if no hole
-        // warrants a network request, use the turn for the ordinary sweep.
-        self.audit_turn = (self.audit_turn + 1) % 3;
-        if self.audit_turn == 0 {
-            if self.audit(collector, reader, deferred, now).await? {
-                return Ok(true);
-            }
-            if deferred.load(Ordering::Relaxed) {
-                return Ok(false);
+        let primary = TURNS[self.turn];
+        self.turn = (self.turn + 1) % TURNS.len();
+        let lanes: &[Lane] = match primary {
+            Lane::Recent => &[Lane::Recent, Lane::Deep],
+            Lane::Deep => &[Lane::Deep, Lane::Recent],
+            Lane::Audit => &[Lane::Audit, Lane::Recent, Lane::Deep],
+        };
+        let mut remaining = Budget::default();
+        for (index, &lane) in lanes.iter().enumerate() {
+            // Hold back part of the same total budget for a possible fallback.
+            // A large idle audit must not spend all of a historical turn just
+            // scanning old markers before trying the recent lane.
+            let left = lanes.len() - index;
+            let cap = Budget {
+                candidates: remaining.candidates / left,
+                local: remaining.local / left,
+            };
+            let mut budget = Budget {
+                candidates: cap.candidates,
+                local: cap.local,
+            };
+            let did_read = if lane == Lane::Audit {
+                self.audit(collector, reader, deferred, now, &mut budget)
+                    .await?
+            } else {
+                self.sweep(collector, reader, deferred, now, lane, &mut budget)
+                    .await?
+            };
+            remaining.candidates -= cap.candidates - budget.candidates;
+            remaining.local -= cap.local - budget.local;
+            if did_read || deferred.load(Ordering::Relaxed) {
+                return Ok(did_read);
             }
         }
-        let mut checked = 0;
-        for _ in 0..self.jobs.len().min(256) {
-            let task = &self.jobs[self.cursor];
-            self.cursor = (self.cursor + 1) % self.jobs.len();
+        Ok(false)
+    }
+
+    /// Advance only this lane. Original bulk/repair markers and rules are
+    /// shared, so crossing the recent cutoff cannot create a duplicate job.
+    async fn sweep(
+        &mut self,
+        collector: &Collector,
+        reader: &Power,
+        deferred: &AtomicBool,
+        now: DateTime<Utc>,
+        lane: Lane,
+        budget: &mut Budget,
+    ) -> Result<bool, sqlx::Error> {
+        let (start, end) = match lane {
+            Lane::Recent => (0, self.recent_len),
+            Lane::Deep => (self.recent_len, self.jobs.len()),
+            Lane::Audit => unreachable!("audit has its own cursor"),
+        };
+        for _ in start..end {
+            if !budget.candidate() {
+                break;
+            }
+            let cursor = if lane == Lane::Recent {
+                &mut self.recent_cursor
+            } else {
+                &mut self.cursor
+            };
+            let task = &self.jobs[*cursor];
+            *cursor = start + (*cursor + 1 - start) % (end - start);
             let state = self.states.get(&task.job).copied();
             if !due(state, now) || !self.repair_due(task, now) || !task.allowed(collector) {
                 continue;
@@ -540,20 +730,17 @@ impl Backfill {
                 return Ok(false);
             }
             if let Some(key) = task.scalar_key(collector) {
-                checked += 1;
+                budget.local();
                 // The live/selected collectors may already have populated
                 // the entire exact series. No bulk read or fake fetch mark.
                 if scalar_complete(&self.store, &key, task.range).await? {
-                    if checked >= LOCAL_CHECKS {
-                        break;
-                    }
                     continue;
                 }
             }
             let mut repair = None;
             if let Some(state) = state.filter(|&s| self.prefer_repair(task, s, now)) {
                 if task.scalar_key(collector).is_none() {
-                    checked += 1;
+                    budget.local();
                 }
                 repair = local_gap(&self.store, collector, task, state)
                     .await?
@@ -568,9 +755,6 @@ impl Backfill {
             }
             if deferred.load(Ordering::Relaxed) {
                 return Ok(false);
-            }
-            if checked >= LOCAL_CHECKS {
-                break;
             }
         }
         Ok(false)
@@ -628,10 +812,11 @@ impl Backfill {
             _ = foreground.wait_for(|count| *count != 0) => { deferred.store(true,Ordering::Relaxed); return false; },
             result = read => result,
         };
-        if deferred.load(Ordering::Relaxed)
-            || *foreground.borrow() != 0
-            || allowed(spec.source(direct), spec.group.rights()).is_none()
-        {
+        if discard_after_read(
+            deferred,
+            *foreground.borrow(),
+            allowed(spec.source(direct), spec.group.rights()).is_some(),
+        ) {
             return false;
         }
         save(
@@ -645,6 +830,8 @@ impl Backfill {
     }
 }
 
+#[cfg(test)]
+mod recent_tests;
 #[cfg(test)]
 mod repair_tests;
 
@@ -951,9 +1138,9 @@ mod tests {
         let old_jobs = || {
             vec![
                 make("new", 0),
-                make("old-a", -24),
-                make("old-b", -48),
-                make("old-c", -72),
+                make("old-a", -240),
+                make("old-b", -264),
+                make("old-c", -288),
             ]
         };
         history.replace_plan(old_jobs(), at(0).date_naive());
@@ -968,7 +1155,7 @@ mod tests {
             v
         };
         history.replace_plan(newer(), at(24).date_naive());
-        assert_eq!(history.jobs[history.cursor].job, make("old-b", -48).job);
+        assert_eq!(history.jobs[history.cursor].job, make("old-b", -264).job);
         // A restart is not allowed to start over with the five new jobs either.
         store.save_failure(&last_attempted, at(0)).await;
         let mut restarted = Backfill::new(
@@ -981,7 +1168,10 @@ mod tests {
         );
         restarted.states = store.backfill_states().await.unwrap();
         restarted.replace_plan(newer(), at(24).date_naive());
-        assert_eq!(restarted.jobs[restarted.cursor].job, make("old-b", -48).job);
+        assert_eq!(
+            restarted.jobs[restarted.cursor].job,
+            make("old-b", -264).job
+        );
     }
 
     #[tokio::test]
@@ -1020,11 +1210,11 @@ mod tests {
         jobs.sort_by(order);
         assert!(jobs.iter().all(|job| job.job != partial.job));
         history.replace_plan(jobs, at(24).date_naive());
-        assert_eq!(history.jobs[history.cursor].range.to, at(-48));
+        assert_eq!(history.jobs[history.recent_cursor].range.to, at(-48));
         assert!(due(
             history
                 .states
-                .get(&history.jobs[history.cursor].job)
+                .get(&history.jobs[history.recent_cursor].job)
                 .copied(),
             at(24)
         ));

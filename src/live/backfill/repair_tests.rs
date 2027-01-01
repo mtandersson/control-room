@@ -626,7 +626,7 @@ async fn audit_budget_and_publication_grace_are_bounded_and_resume_cursors_separ
     let defer = AtomicBool::new(false);
     assert!(
         !history
-            .audit(&map, &owner, &defer, Utc::now())
+            .audit(&map, &owner, &defer, Utc::now(), &mut Budget::default())
             .await
             .unwrap()
     );
@@ -656,7 +656,7 @@ async fn audit_budget_and_publication_grace_are_bounded_and_resume_cursors_separ
     history.audit_cursor = 0;
     assert!(
         !history
-            .audit(&map, &owner, &defer, Utc::now())
+            .audit(&map, &owner, &defer, Utc::now(), &mut Budget::default())
             .await
             .unwrap(),
         "even a proven local hole in a recent delivery window is left to ordinary collection"
@@ -689,6 +689,6 @@ async fn audit_budget_and_publication_grace_are_bounded_and_resume_cursors_separ
         .into_iter()
         .filter(|(k, _)| k == &sorted[0].job || k == &sorted[2].repair(range).job)
         .collect();
-    assert_eq!(resume_cursor(&sorted, None, &all, false), 1);
-    assert_eq!(resume_cursor(&sorted, None, &all, true), 3);
+    assert_eq!(resume_cursor(&sorted, None, &all, Lane::Recent), 1);
+    assert_eq!(resume_cursor(&sorted, None, &all, Lane::Audit), 3);
 }

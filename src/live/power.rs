@@ -487,6 +487,11 @@ impl Power {
         self.foreground.subscribe()
     }
 
+    #[cfg(test)]
+    pub(super) fn test_foreground_sender(&self) -> watch::Sender<usize> {
+        self.foreground.clone()
+    }
+
     /// A historical chunk has its own persisted job. A background failure must
     /// not invalidate or advance the normal live refresh's timestamp.
     pub(super) async fn historical_origin(
@@ -533,10 +538,11 @@ impl Power {
             },
             result = answer => result,
         };
-        if deferred.load(Ordering::Relaxed)
-            || *foreground.borrow() != 0
-            || allowed(origin.source, origin.rights).is_none()
-        {
+        if super::backfill::discard_after_read(
+            deferred,
+            *foreground.borrow(),
+            allowed(origin.source, origin.rights).is_some(),
+        ) {
             return Ok(false);
         }
         super::backfill::save(

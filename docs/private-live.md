@@ -447,9 +447,27 @@ hour of publication time (maximum 25 hours, never past now), so delivery
 intervals published just after midnight are not lost. Later delivery
 intervals are excluded from that chunk.
 
-Absolute UTC chunks are persisted in existing fetch metadata and resumed
-after a restart. Daily plan refresh keeps the absolute round-robin position,
-and restarts resume after the latest persisted attempt. Full-chunk markers
+Absolute UTC chunks and attempts keep the existing fetch identities. Chunks
+ending within the last seven completed UTC delivery days have a separate
+recent priority cursor; chunks ending at or before that cutoff retain an
+independent deep-history cursor. A weekly or monthly aligned chunk touching
+this window keeps its original bounds. No new overlapping recent job or
+provider is introduced. Of each six historical opportunities, three favour
+recent eligible incomplete chunks, one reserves deeper work, and two are
+reserved for the existing repair audit. An idle lane may yield to another
+within a shared maximum of 256 candidate inspections and eight local chunk
+checks per opportunity. A single network chunk is still the maximum and
+foreground work can defer it. This prioritises recent history; it is not a
+seven-day completeness or maximum-latency guarantee.
+
+Daily plan refresh preserves each absolute cursor, and restarts infer their
+positions independently from existing durable attempt markers. A marker
+aging from recent into deep does not reset deep history. The ambiguous cutoff
+at midnight is conservatively considered recent for cursor restoration only;
+actual scheduling retains the exact half-open UTC window and the original
+per-chunk cooldowns. Previously complete chunks with lost/unverified data
+remain subject to the existing repair eligibility and cooldown, not an
+unbounded immediate reread. Full-chunk markers
 are verified against stored duration after gap-only writes, within the same
 transaction. A complete returned interval range is not evidence that
 every source can report every type; views compute actual stored coverage.
@@ -460,8 +478,8 @@ retry can narrow a read to an evidenced gap; it alternates with the full
 chunk retry when the gap remains, so unseen types and edges still get a turn.
 
 At most one of three historical opportunities audits previously completed
-chunks for lost intervals (up to eight local chunks per audit, sharing the
-same worker and rate budget). Only windows ending at least two completed
+chunks for lost intervals (within the shared local inspection budget for the
+opportunity, the same worker and rate budget). Only windows ending at least two completed
 UTC days ago are eligible for this repair, leaving recent publications to
 the existing collectors. For a known scalar or a fixed set of components
 previously verified complete (the five Danish generation classes, GB or
@@ -475,8 +493,8 @@ invented. A repair's delivery window is the enclosing missing window
 original source-specific chunk. Elexon's existing settlement-day or
 publication-time request bounds still apply; surrounding delivery rows
 are discarded. Repair attempts have separate persisted per-chunk
-markers and a seven-day cooldown even on an empty or failed response; both
-the ordinary and audit cursors resume after their respective latest attempt.
+markers and a seven-day cooldown even on an empty or failed response;
+the recent, deep and audit cursors resume from their respective durable attempts.
 No extra repair quota or frequency archive requests are introduced.
 
 Historical results fill gaps only: previously stored observations, including
