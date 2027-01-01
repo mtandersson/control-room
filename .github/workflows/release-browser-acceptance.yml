@@ -29,6 +29,7 @@ jobs:
           cargo build --locked
           bash scripts/smoke.sh target/debug/control-room
           node scripts/sdk-release-smoke.mjs target/debug/control-room
+          node scripts/historical-release-replay.mjs target/debug/control-room
           bash scripts/browser-artifact.sh pack target/debug/control-room "$GITHUB_SHA" "$RUNNER_TEMP/release-native"
       - uses: actions/upload-artifact@v7
         with:

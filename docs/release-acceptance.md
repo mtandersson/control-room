@@ -76,6 +76,61 @@ signed/directional physical flows, independently eligible source rights, and
 historical source/quality labels. Historical time is intentional selection,
 not stale live data. A successful empty collection is not measured coverage.
 
+### Stored historical panels replay (#403)
+
+The required checks and the manually dispatched release workflow now run the
+same deterministic, invented-data HTTP replay through the generated SDK and
+actual dashboard history/frequency model. It uses the SDK smoke's shared
+migration/read-only loopback fixture lifecycle. No configured provider, live
+installation, real observations or network reads are needed. The replay's
+anchor is the last completed UTC hour when the fixture is created, so the
+seven-day range's oldest selection is `anchor - 168h`; the fixture also covers
+its preceding 24 hours. Fixed additional dates exercise a clock change and
+seasonal comparison independently of the test clock.
+
+```sh
+npm ci --prefix frontend && npm run build --prefix frontend
+cargo build --locked
+node scripts/historical-release-replay.mjs target/debug/control-room
+cargo test --locked seven_day_matrix_per_eligible_measure_zone_direction_and_source -- --nocapture
+cargo test --locked live::backfill::recent_tests -- --nocapture
+cargo test --locked live::backfill::progress -- --nocapture
+cargo test --locked actual_worker_collects_all_four_frequencies_without_visitors -- --nocapture
+cargo test --locked --test openapi_contract historical_ -- --nocapture
+node --test frontend/tests/history-model.test.mjs frontend/tests/frequency-model.test.mjs frontend/tests/time-route.test.mjs
+```
+
+The exhaustive matrix remains the assertion of eligible per-zone, per-source,
+per-series duration accounting and unavailable/configuration categories; it
+does not populate invented full-hour readings for unsupported sources. The
+new representative panel replay checks every hour of eight non-overlapping
+24-hour SE4 windows and exact map selections at the day boundaries and the
+quality/revision cases. A fixed German control-area fixture verifies partial
+scope. The existing native and Chromium browser journeys verify presentation,
+while the fake-source scheduler tests verify unattended recent/deep progress,
+cooldown, restart and foreground/cancellation without a real upstream read.
+These are complementary tests, not overlapping new collectors.
+
+Expected outcomes, checked against actual values on each successful run:
+
+| Synthetic case | Expected |
+| --- | --- |
+| Oldest completed-hour selection, then seven daily boundaries | 8 × 24 = 192 exact contiguous hours, including preceding 24h; no cross-hour substitution |
+| Complete comparable balance | 111 of 192; 28 of those flagged estimated; zero and signed directional import/export remain real, incomplete comparisons are null |
+| Same-source seasonal normal | 45 comparable days, 3 seasons; 5th/median/95th fixture percentiles 0/20/1000 MW; estimated selected wind has no normal |
+| Stockholm fall-back 2025-10-26 | Distinct 02:00 +02:00 and 02:00 +01:00 hours, distinct production and prices; no ambiguous civil-hour normal |
+| Frequency point selections | 4 valid / 4 missing at eight selected instants in each of NSA, CESA, GBSA and ISA; actual timestamps and exact registered credits; stale/future/wrong-source rejected. **Not** an interval cadence or continuous coverage claim |
+| Rights and data quality | Direct withheld prices/capacity not returned or counted; true zero vs missing/legacy/partial, unsupported and unconfigured stay distinct; a fresh write of old delivery is not fresh coverage |
+| Durable backfill progress (#402) | Offline planned canonical jobs all pending (no synthetic bulk attempt marker); retained measured interval coverage is still present and independently checked |
+| Read-only replay | All synthetic series, observations, frequency rows and fetch markers exactly unchanged across the replay |
+
+The command prints the actual anchor/oldest instant, observed comparison counts
+and each area's actual sample/gap counts. A mismatch fails rather than filling
+from another hour, current frame, unrelated source or synchronous grid. Keep
+#281's real installation history/availability separate: neither this replay
+nor unattended fake-reader success proves a publisher has any particular
+retained interval, cadence, or seven-day completeness.
+
 The Coverage UI exposes seven consecutive 24-hour **UTC** blocks ending at the
 last completed hour. Each known series has its own duration denominator. Do
 not add unrelated publishers, variants, directional capacities or partial
