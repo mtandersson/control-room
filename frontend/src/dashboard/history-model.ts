@@ -5,6 +5,7 @@ import type { Balance } from './balance';
 import type { BalancePart } from './balance-panel';
 import { summarizeBalanceHours } from './balance.ts';
 import { balancePanel } from './balance-panel.ts';
+import { typeName } from './live-power.ts';
 
 const HOUR = 3_600_000;
 export const HISTORY_HOURS = 24;
@@ -118,4 +119,37 @@ export function historicalReadings(history: ZoneHistory, metric: HistoryMetric):
     return {start:hour.start,end:hour.end,value,unit:'MW',source:sources.map(c=>c.attribution).join(', '),sources,
       quality:value===null?'missing':estimated?'estimated':'reported'};
   });
+}
+
+/** One completed-hour mix, rather than a synthetic live Production response.
+ * A missing known type remains a row, and a baseline applies only to the
+ * complete, non-estimated same-source reading it was calculated for. */
+export function historicalMix(frame: ZoneHistory) {
+  const hour = frame.hours.at(-1)!;
+  const normal = new Map(frame.usual.types.map(t => [t.type,t]));
+  const total = reported(hour.generation);
+  const sameCredit = (a: Credit|null, b: Credit|null) => !!a && !!b &&
+    a.attribution === b.attribution && a.source === b.source && a.terms === b.terms;
+  const rows = hour.generation.map(r => {
+    const baseline = normal.get(r.type);
+    const range = baseline?.range;
+    const valid = range && finite(range.low) && finite(range.normal) && finite(range.high)
+      && range.low <= range.normal && range.normal <= range.high;
+    const usual = !frame.usual.unavailable && complete(r) && !r.estimated && valid
+      && sameCredit(r.source,baseline?.source ?? null) ? range : null;
+    const mw = finite(r.mw) ? r.mw : null;
+    const notable = mw !== null && usual && Math.abs(mw-usual.normal) >= Math.abs(total ?? 0)*.01;
+    const level: 'above'|'below'|null = notable && mw! > usual!.high ? 'above' : notable && mw! < usual!.low ? 'below' : null;
+    return {
+      type:r.type, name:typeName(r.type), mw, at:hour.start, apart:false, usual, level,
+      missing:r.missing, estimated:r.estimated, source:mw===null ? null : r.source,
+      normalSource:usual ? baseline!.source : null,
+      normalContext:usual ? `${baseline!.days} days from ${baseline!.seasons.filter(s=>s.used).length} seasons` : null,
+      normalUnavailable:usual ? null : frame.usual.unavailable ?? baseline?.unavailable ?? 'No comparable baseline for this reading.',
+    };
+  }).sort((a,b) => a.mw === null ? Number(b.mw !== null) : b.mw === null ? -1 : b.mw-a.mw);
+  return { rows, silent:[], total, at:hour.start,
+    incomplete: !hour.generation.length || hour.generation.some(r=>!complete(r)),
+    sources:uniqueCredits(rows.flatMap(r=>[r.source,r.normalSource].filter((c): c is Credit=>c!==null))),
+  };
 }
