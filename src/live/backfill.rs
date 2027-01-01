@@ -58,7 +58,7 @@ impl Config {
         }
         Ok(Self {
             days: bounded(HISTORY_DAYS, days, 400, 730)?,
-            flow_days: bounded(FLOW_DAYS, flows, 30, 90)?,
+            flow_days: bounded(FLOW_DAYS, flows, 400, 400)?,
         })
     }
     pub fn days(self) -> i64 {
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn config_and_absolute_chunks_are_bounded_and_stable_across_restart() {
         let c = Config::from_values(None, None).unwrap();
-        assert_eq!((c.days, c.flow_days), (400, 30));
+        assert_eq!((c.days, c.flow_days), (400, 400));
         assert!(
             !Config::from_values(Some("0".into()), None)
                 .unwrap()
@@ -688,7 +688,11 @@ mod tests {
         for v in ["-1", "731", "bad"] {
             assert!(Config::from_values(Some(v.into()), None).is_err());
         }
-        assert!(Config::from_values(None, Some("91".into())).is_err());
+        for days in [0, 30, 90, 400] {
+            let config = Config::from_values(None, Some(days.to_string().into())).unwrap();
+            assert_eq!(config.flow_days(), days);
+        }
+        assert!(Config::from_values(None, Some("401".into())).is_err());
         let today = at(0).date_naive();
         let a = ranges(today, 400, 7);
         let b = ranges(today + Duration::days(1), 400, 7);
