@@ -38,10 +38,12 @@ const proxy = createServer(async (req, res) => {
   res.on('close', () => reqUpstream.destroy());
   req.pipe(reqUpstream);
 });
-proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
-const origin = `http://127.0.0.1:${proxy.address().port}`;
 const target = (await (await fetch(new URL('/json', debug))).json()).find(p => p.type === 'page');
 assert.ok(target);
+// The fixture proxy is the first HTTP origin the browser should ever open.
+assert.equal(target.url, 'about:blank', 'SSE must start on a blank document before proxy navigation');
+proxy.listen(0, '127.0.0.1'); await once(proxy, 'listening');
+const origin = `http://127.0.0.1:${proxy.address().port}`;
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok, fail) => { ws.addEventListener('open', ok, {once:true}); ws.addEventListener('error', fail, {once:true}); });
 let id = 0; const replies = new Map(), exceptions = [], foreign = [];
@@ -60,7 +62,7 @@ ws.addEventListener('message', event => {
   if (m.method === 'Fetch.requestPaused') {
     const {requestId,request} = m.params;
     const url = new URL(request.url);
-    if (url.origin !== origin) { foreign.push(url.origin); void call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{}); }
+    if (url.origin !== origin) { foreign.push({url:url.href,resourceType:m.params.resourceType}); void call('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}).catch(()=>{}); }
     else void call('Fetch.continueRequest',{requestId}).catch(()=>{});
   }
 });
