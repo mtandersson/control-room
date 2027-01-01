@@ -96,8 +96,19 @@ try {
   await until('performance.getEntriesByType("resource").some(e=>e.name.includes("/api/v1/live/europe"))');
   await click(`document.querySelector('[aria-label="One hour earlier"]')`);
   await until('document.querySelector(".topbar .historical-frequency")!==null');
-  await evaluate('history.back()');await until('document.querySelector(".coverage-view .matrix")!==null');
+  const selectedAt=await evaluate(`new URLSearchParams(location.search).get('at')`);assert.ok(selectedAt);
+  // Historical Map selections are now navigation entries. Visiting the audit
+  // from that state suppresses frequency without changing the saved instant.
+  await click('document.querySelector(".nav-toggle")');
+  await until('document.querySelector(".nav-toggle").getAttribute("aria-expanded")==="true"');
+  await click('[...document.querySelectorAll(".view-options button")].find(b=>b.textContent==="Coverage")');
+  await until('document.querySelector(".coverage-view .matrix")!==null');
   assert.equal(await evaluate('document.querySelector(".topbar .historical-frequency, .topbar .hz")===null'),true,'audit suppresses frequency even when map time is historical');
+  await evaluate('history.back()');await until('document.querySelector(".topbar .historical-frequency")!==null');
+  assert.equal(await evaluate(`new URLSearchParams(location.search).get('at')`),selectedAt);
+  await evaluate('history.back()');await until('document.querySelector(".map-stage")!==null && document.querySelector(".past-note")===null');
+  assert.equal(await evaluate(`new URLSearchParams(location.search).get('at')`),null);
+  await evaluate('history.back()');await until('document.querySelector(".coverage-view .matrix")!==null');
   assert.deepEqual(errors,[]);assert.deepEqual(foreign,[]);
   console.log('NOTE Real empty coverage API, populated fixture, drill-down, refresh/filter/navigation and mobile layout passed.');
 } finally { ws.close(); }

@@ -10,11 +10,11 @@ import { QUARTER } from './model';
 import { push } from './push';
 import { FALLBACK_MS, repeat } from './repeat';
 import { geometryZone } from './live-model';
+import { HISTORY_RANGES, oldestTime, rangeFor, type HistoryDays } from './time-route';
+export { HISTORY_RANGES } from './time-route';
 
 const HOUR = 3_600_000;
 export const KEPT_HOURS = 7 * 24;
-export const HISTORY_RANGES = [7, 30, 90] as const;
-type HistoryDays = typeof HISTORY_RANGES[number];
 type Timer = ReturnType<typeof setTimeout>;
 const priced = (frame: EuropeSnapshot|null, zone: string) => (frame && frame.series_zone === zone ? frame.series : [])
   .map(p => ({ ...p, unit: 'EUR/MWh', source: p.source ?? frame?.series_source ?? ENTSOE, quality: 'reported' }));
@@ -100,8 +100,9 @@ export class LiveData {
     this.#timeView = timeView;
     this.#onArea = onArea;
     this.#watching = watching;
-    // The oldest hour moves with the clock.
-    $effect(() => { const oldest = this.#hourNow - this.historyHours * HOUR; if (this.chosen !== null && this.chosen < oldest) this.chosen = oldest; });
+    // A selected instant remains exact as the rolling map window advances;
+    // widen the slider rather than silently substitute a different hour.
+    $effect(() => { const range=rangeFor(this.chosen,this.now,this.historyDays); if(range!==this.historyDays)this.historyDays=range; });
     $effect(() => {
       if (this.future !== null && this.future <= this.now) this.selectInstant(this.future);
     });
@@ -131,8 +132,14 @@ export class LiveData {
     });
   }
 
+  canShowRange(days: number) { return this.chosen===null || this.chosen>=this.#hourNow-days*24*HOUR; }
   historyRange(days: number) {
-    if (HISTORY_RANGES.some(range => range === days)) this.historyDays = days as HistoryDays;
+    if (HISTORY_RANGES.some(range => range === days) && this.canShowRange(days)) this.historyDays = days as HistoryDays;
+  }
+  restoreTime(at:number|null,days:HistoryDays) {
+    this.chosen=at!==null&&at<=this.now?at:null;
+    this.areaFuture=at!==null&&at>this.now?at:null;
+    this.historyDays=rangeFor(this.chosen,this.now,days);
   }
   goBack(hours: number) { if(hours>0) this.chosen=this.#hourNow-Math.min(this.historyHours,hours)*HOUR; else this.followNow(); }
   selectInstant(at: number) {
@@ -140,10 +147,10 @@ export class LiveData {
     if (at > this.now) { this.areaFuture = at; this.chosen = null; return; }
     this.areaFuture = null;
     // Preserve the actual delivery timestamp, not a bucket mean or a rounded hour.
-    const oldest = this.#hourNow - HISTORY_RANGES.at(-1)! * 24 * HOUR;
+    const oldest = oldestTime(this.now);
     if (at < oldest) return;
     if (at < this.#hourNow - this.historyHours * HOUR) {
-      this.historyDays = HISTORY_RANGES.find(days => at >= this.#hourNow - days * 24 * HOUR) ?? 90;
+      this.historyDays = rangeFor(at,this.now);
     }
     this.chosen = at;
   }

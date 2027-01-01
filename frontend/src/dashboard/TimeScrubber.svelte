@@ -1,8 +1,8 @@
 <script lang="ts">
   import { relativeTime } from './relative-time';
 
-  let { hoursBack, keptHours, absolute, onChange }: {
-    hoursBack: number; keptHours: number; absolute: string; onChange: (hours: number) => void;
+  let { hoursBack, keptHours, absolute, onChange, onCommit }: {
+    hoursBack: number; keptHours: number; absolute: string; onChange: (hours: number) => void; onCommit:()=>void;
   } = $props();
   const THUMB = 18;
   // The thumb centre traverses the input width minus one thumb diameter.
@@ -10,7 +10,7 @@
   let hours = $derived(Math.min(keptHours, Math.max(0, hoursBack)));
   let fraction = $derived(1 - hours / keptHours);
   let thumbCentre = $derived(`calc(${fraction * 100}% + ${THUMB * (.5 - fraction)}px)`);
-  let label = $derived(relativeTime(hours));
+  let label = $derived(hours===0&&absolute!=='Now'?{compact:'Selected',spoken:'Selected time'}:relativeTime(hours));
   let pointer = $state<number | null>(null);
   let hovering = $state(false);
   let keyboard = $state(false);
@@ -23,7 +23,8 @@
 <svelte:window onpointerup={finish} onpointercancel={finish} onblur={() => { pointer = null; hovering = false; keyboard = false; }}/>
 <div class={["time-scrubber", pointer !== null && "dragging", hovering && "hovering", keyboard && "keyboard"]} style:--thumb-size={`${THUMB}px`} style:--progress={`${fraction * 100}%`}>
   <input type="range" min={-keptHours} max="0" step="1" value={-hours} aria-label="Hours back in time"
-    aria-valuetext={hours === 0 ? label.spoken : `${label.spoken}, ${absolute}`}
+    aria-valuetext={absolute === 'Now' ? label.spoken : `${label.spoken}, ${absolute}`}
+    onchange={onCommit}
     oninput={event => onChange(-Number(event.currentTarget.value))}
     onpointerenter={event => hovering = event.pointerType === 'mouse' || event.pointerType === 'pen'}
     onpointerleave={() => hovering = false}

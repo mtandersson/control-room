@@ -13,10 +13,10 @@
   import { findLink, linkFrame } from './link-model';
   import { HISTORY_RANGES, KEPT_HOURS } from './live-data.svelte';
   import type { LiveData } from './live-data.svelte';
-  let { data, scale, theme, display, width, height, panel, connectionScale = $bindable(), chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow }: {
+  let { data, scale, theme, display, width, height, panel, connectionScale = $bindable(), chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow, onMapStep, onMapRange, onMapCommit, onNow }: {
     data: LiveData; scale: PriceScale; theme: Theme; display: number; width: number; height: number; panel: boolean;
     connectionScale: ConnectionScale; chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
-    onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void;
+    onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void; onMapStep:(hours:number)=>void; onMapRange:(days:number)=>void; onMapCommit:()=>void; onNow:()=>void;
   } = $props();
   let frame = $derived(linkFrame(data.europe, data.past, data.when));
   // The catalogue includes missing flows as well. Keep the chosen connection's
@@ -35,8 +35,8 @@
       {#snippet overlay()}
         {#if data.when !== null}
           <div class="past-note" role="status">
-            <span>Not now: <strong>{formatInstant(new Date(data.when).toISOString())}</strong></span>
-            <button type="button" onclick={() => data.followNow()}>Back to now</button>
+            <span title="Stored history uses the latest retained revisions, not a reconstruction of what was known then.">Not now: <strong>{formatInstant(new Date(data.when).toISOString())}</strong><span class="sr-only">. Stored history uses the latest retained revisions.</span></span>
+            <button type="button" onclick={onNow}>Back to now</button>
           </div>
         {/if}
         <ChoiceGroup variant="flow" label="Which flows to draw" choices={[{value:false,label:'Largest flows'},{value:true,label:'All flows'}]} value={allFlows} onchoose={choice => allFlows=choice}/>
@@ -52,6 +52,7 @@
           </div>
           <div class="keys"><span><b style:background={theme.arrow}></b>Flow, MW</span><span><b style:background={theme.warn}></b>70–89 %</span><span><b style:background={theme.full}></b>≥90 %</span>
             <button type="button" class="plain-link" onclick={() => onShow('sources')}>Sources</button></div>
+          {#if data.when !== null}<p class="revision-note">Stored history · latest retained revisions.</p>{/if}
           {#if data.europe && data.europe.progress.read < data.europe.progress.total}<p class="progress" role="status">Read {data.europe.progress.read} of {data.europe.progress.total} series.{data.europe.progress.keyed ? '' : ' Set REBASE_GRID to speed this up.'}</p>{/if}
           {#if data.europe?.progress.failed}<p>{data.europe.progress.failed} series will be retried.</p>{/if}
           {#if data.europeError}<p class="error">Prices and flows: {data.europeError}</p>{/if}
@@ -69,18 +70,18 @@
   <div class="time-bar" role="group" aria-label="Time shown on the map">
     <div class="time-summary">
       <label class="history-range"><span class="sr-only">Map time range</span>
-        <select aria-label="Map time range" value={data.historyDays} onchange={event => data.historyRange(Number(event.currentTarget.value))}>
-          {#each HISTORY_RANGES as days}<option value={days}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
+        <select aria-label="Map time range" value={data.historyDays} onchange={event => onMapRange(Number(event.currentTarget.value))}>
+          {#each HISTORY_RANGES as days}<option value={days} disabled={!data.canShowRange(days)}>{days} days{days > 7 ? ' · stored' : ''}</option>{/each}
         </select>
       </label>
       <output aria-live="polite">{data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}{#if data.hoursBack > KEPT_HOURS}<small> · stored data only (no net markers)</small>{/if}{#if data.loading}<small> · loading…</small>{:else if data.pastError}<small class="error"> · {data.pastError}</small>{/if}</output>
     </div>
-    <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= data.historyHours} onclick={() => data.goBack(data.hoursBack + 1)}>‹</button>
+    <button type="button" aria-label="One hour earlier" disabled={data.hoursBack >= data.historyHours} onclick={() => onMapStep(data.hoursBack + 1)}>‹</button>
     <TimeScrubber hoursBack={data.hoursBack} keptHours={data.historyHours}
       absolute={data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString())}
-      onChange={hours => data.goBack(hours)}/>
-    <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => data.goBack(data.hoursBack - 1)}>›</button>
-    <button type="button" disabled={data.chosen === null} onclick={() => data.followNow()}>Now</button>
+      onChange={hours => data.goBack(hours)} onCommit={onMapCommit}/>
+    <button type="button" aria-label="One hour later" disabled={data.chosen === null} onclick={() => onMapStep(data.hoursBack - 1)}>›</button>
+    <button type="button" disabled={data.chosen === null} onclick={onNow}>Now</button>
   </div>
 </section>
 
@@ -141,7 +142,7 @@
     .legend strong { overflow-wrap: anywhere; }
     .legend .more { display: block; position: static; min-width: 44px; min-height: 44px; }
     .legend :global(.map-scale), .legend .scale-row, .legend .keys, .legend p { grid-column: 1 / -1; }
-    .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress { display: none; }
+    .legend:not(.open) .scale-row, .legend:not(.open) .keys, .legend:not(.open) .progress, .legend:not(.open) .revision-note { display: none; }
     /* On the shortest phones, scroll the legend instead of covering the
        history control. Leave room for its 50px height, 4px gap and the
        44px attribution below the legend. */

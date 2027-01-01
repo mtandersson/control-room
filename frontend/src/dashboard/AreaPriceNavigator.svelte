@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
+  import type { AreaChartState } from './time-route';
   import type { EChartsType } from 'echarts/core';
   import { dashboardData, reasonOf } from '../api/client';
   import { getPriceChart } from '../api/generated/sdk.gen';
@@ -11,13 +12,14 @@
   import { provider } from './live-text';
   import type { Theme } from './theme';
 
-  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError, historical, afterChart }: {
-    zone:string; now:number; selectedAt:number|null; colorFor:(value:number)=>string; theme:Theme;
+  let { zone, now, selectedAt, colorFor, theme, onSelect, onNow, liveReadings, liveReady, liveError, historical, afterChart, chartState, onChartChange }: {
+    chartState:AreaChartState; onChartChange:(state:AreaChartState)=>void; zone:string; now:number; selectedAt:number|null; colorFor:(value:number)=>string; theme:Theme;
     onSelect:(instant:number, actual:PriceChartPoint|null)=>void; onNow:()=>void; liveReadings:Reading[]; liveReady:boolean; liveError:string; historical:boolean; afterChart:Snippet<[Credit[]]>;
   } = $props();
-  let days = $state<AreaDays>(1);
-  let anchor = $state<number|null>(untrack(() => selectedAt));
-  let zoomed = $state<ChartWindow|null>(null);
+  let days = $derived(chartState.days);
+  let anchor = $derived(chartState.anchor);
+  let zoomed = $derived(chartState.zoomed);
+  const setZoom = (zoomed:ChartWindow|null) => onChartChange({...chartState,zoomed});
   let base = $derived.by(()=>{
     const window=calendarWindow(anchor??now,days);
     const oldest=Math.floor(now/3_600_000)*3_600_000-90*24*3_600_000;
@@ -86,12 +88,11 @@
     return point && displayed ? describePoint(point,displayed.resolution) : `${period(r)}\n${formatValue(r.value)} €/MWh`;
   };
   function chooseRange(next:AreaDays) {
-    days=next; zoomed=null;
     const recent=calendarWindow(now,next);
-    anchor=selectedAt!==null && (selectedAt<recent.from || selectedAt>=recent.to) ? selectedAt : null;
+    onChartChange({days:next,zoomed:null,anchor:selectedAt!==null && (selectedAt<recent.from || selectedAt>=recent.to) ? selectedAt : null});
   }
   function moveDay(step:number) {
-    anchor=dayStart(anchor??now,step); zoomed=null;
+    onChartChange({...chartState,anchor:dayStart(anchor??now,step),zoomed:null});
   }
   function selectPoint(p:PriceChartPoint|undefined) {
     if (p && activePoints.includes(p) && p.sample_at !== null) onSelect(Date.parse(p.sample_at),current?.resolution==='interval'?p:null);
@@ -106,15 +107,15 @@
     const span = requested.to-requested.from;
     if (p && displayed?.resolution!=='interval') {
       const window=brushedWindow(requested,Date.parse(p.start),Date.parse(p.end));
-      if(window) { zoomed=window; return; }
+      if(window) { setZoom(window); return; }
     }
     const center = marker>requested.from && marker<requested.to ? marker : requested.from+span/2;
     const half = span/4;
     const start=Math.max(requested.from,Math.min(center-half,requested.to-2*half));
     const window=brushedWindow(requested,start,start+2*half);
-    if(window) zoomed=window;
+    if(window) setZoom(window);
   }
-  function nowAction(){ onNow(); days=1; anchor=null; zoomed=null; }
+  function nowAction(){ onNow(); }
   function retry(){ cache.delete(key); result=null; refresh++; }
 
   let plot = $state<HTMLDivElement>();
@@ -148,7 +149,7 @@
     if(!chart || !current) return;
     const pos=local(event); if(!pos) return;
     const time=(x:number)=>Number(chart!.convertFromPixel({xAxisIndex:0},x));
-    if(g.drag){ const window=brushedWindow(requested,time(g.start),time(pos.x)); if(window) zoomed=window; }
+    if(g.drag){ const window=brushedWindow(requested,time(g.start),time(pos.x)); if(window) setZoom(window); }
     else if(Math.abs(pos.x-g.start)<8 && Math.abs(pos.y-g.startY)<8) selectPoint(readingAt(activePoints,time(pos.x)));
   }
   function cancel(event:PointerEvent){ if(gesture?.id===event.pointerId) gesture=null; }
@@ -165,7 +166,7 @@
       <span>{formatDay(iso(base.from))}</span>
       <button type="button" aria-label="Next day" disabled={base.from>=dayStart(now,1)} onclick={()=>moveDay(1)}>›</button>
     </div>{/if}
-    <div class="chart-actions">{#if zoomed}<button type="button" onclick={()=>zoomed=null}>Reset zoom</button>{/if}<button type="button" onclick={nowAction}>Now</button></div>
+    <div class="chart-actions">{#if zoomed}<button type="button" onclick={()=>setZoom(null)}>Reset zoom</button>{/if}<button type="button" onclick={nowAction}>Now</button></div>
   </div>
   <div class="range-summary" aria-label={rangeLabel(requested)}>{#if zoomed}<span>{rangeLabel(requested)}</span>{:else if days!==1}<span>{formatDay(iso(requested.from))} – {formatDay(iso(requested.to-1))}</span>{/if}<strong>{label}{zoomed?' · zoomed':''}</strong></div>
   <p class="notice chart-hint">Drag to zoom · click a bar to select time.{#if displayed?.resolution!=='interval'}{' '}Mean bars choose the first recorded sample, not the mean price.{/if}</p>

@@ -86,6 +86,7 @@ try {
   await delay(100); assert.deepEqual(historical,[],'hover alone does not read history');
   const darkBackground = await evaluate(`getComputedStyle(${tooltip}).backgroundColor`);
 
+  const preDragEntries=await evaluate('history.length');
   await mouse('mousePressed',await point(0),1);
   await mouse('mouseMoved',await point(27),1);
   await assertLabel(27,'−1d3h'); await until(visible); await aligned(27);
@@ -103,6 +104,8 @@ try {
   await until(`!document.querySelector('.time-scrubber').classList.contains('dragging')`);
   await until(`!(${visible})`);
   assert.ok(historical.length>0,'the existing history loader still runs');
+  await until(`new URLSearchParams(location.search).has('at')`);
+  assert.equal(await evaluate('history.length'),preDragEntries+1,'native drag creates one navigation entry');
 
   // Native keyboard focus and the two exact endpoints, independent of pointer state.
   await evaluate('document.querySelector("[aria-label=\\"One hour earlier\\"]").focus()');
@@ -141,9 +144,13 @@ try {
   for(let i=0;i<3;i++){await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click()");await delay(400);}
   await delay(900);
   assert.equal(timelineProduction.length,beforeZoom,'keyed deep map zoom must not request recent production');
-  await selectRange(7); await assertLabel(168,'−7d');
+  // A narrower range cannot silently change the selected instant.
+  assert.equal(await evaluate(`Array.from(${range}.options).find(o=>o.value==='7').disabled`),true);
+  await selectRange(7); await assertLabel(2160,'−90d');
+  assert.equal(await evaluate(`new URLSearchParams(location.search).get('at')`),oldest);
   await evaluate('[...document.querySelectorAll(".time-bar button")].find(b=>b.textContent==="Now").click()');
   await assertLabel(0,'Now');
+  await selectRange(7); await assertLabel(0,'Now');
   await evaluate("[...document.querySelectorAll('.map-buttons button')].find(b=>b.textContent==='Nordics').click()");
   for(let i=0;i<2;i++){await evaluate("document.querySelector('.maplibregl-ctrl-zoom-in').click()");await delay(400);}
   for(let i=0;i<50&&timelineProduction.length===beforeZoom;i++) await delay(100);
