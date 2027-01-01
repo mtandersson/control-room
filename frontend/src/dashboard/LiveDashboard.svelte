@@ -36,7 +36,9 @@
   let view = $state<View>('map');
   // Phones in landscape can be wider than the portrait breakpoint. Do not
   // replace desktop tabs just because a desktop window happens to be short.
-  const mobileQuery = window.matchMedia('(max-width: 680px), (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse)');
+  const mobileQuery = window.matchMedia(
+    '(max-width: 680px), (max-width: 980px) and (max-height: 430px) and (orientation: landscape) and (pointer: coarse)',
+  );
   let mobileNav = $state(mobileQuery.matches);
   let menuOpen = $state(false);
   let navElement = $state<HTMLElement>();
@@ -44,29 +46,46 @@
   let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
   // View navigation remounts DataView; keep only its query controls in this document session.
   let explorerFilters = $state<ExplorerFilters>(defaultExplorerFilters());
-  let chosenLink = $state<string|null>(null);
+  let chosenLink = $state<string | null>(null);
   let panel = $state(false);
-  let pickerFocusZone:string|null=null;
-  $effect(()=>{if(!panel)pickerFocusZone=null;});
+  let pickerFocusZone: string | null = null;
+  $effect(() => {
+    if (!panel) pickerFocusZone = null;
+  });
   let overviewArea = $state<GridArea>('NSA');
   let allFlows = $state(recall('flows.all', false, flag));
-  let connectionScale = $state<ConnectionScale>(recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')));
+  let connectionScale = $state<ConnectionScale>(
+    recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')),
+  );
   let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
   // On a phone the legend shows only the price scale until it is opened.
   let legendOpen = $state(recall('legend.open', false, flag));
-  let system = $state.raw(systemTheme()), mode = $state<ThemeMode>(initialThemeMode());
+  let system = $state.raw(systemTheme()),
+    mode = $state<ThemeMode>(initialThemeMode());
   let theme = $derived(themeFor(mode, system));
   let width = $state(1440);
   let height = $state(900);
   let display = $derived(displayScale(width, height, view === 'wall'));
-  const data = new LiveData(() => timeView(view), () => panel || view === 'area', () => view === 'area');
-  let zoneFrequency = $derived(view==='area'||view==='history'||view==='map'&&panel);
-  let headerArea = $derived(zoneFrequency?gridArea(data.zoneId):overviewArea);
-  let chooseOverviewArea = $derived(zoneFrequency?undefined:(area:GridArea)=>overviewArea=area);
+  const data = new LiveData(
+    () => timeView(view),
+    () => panel || view === 'area',
+    () => view === 'area',
+  );
+  let zoneFrequency = $derived(view === 'area' || view === 'history' || (view === 'map' && panel));
+  let headerArea = $derived(zoneFrequency ? gridArea(data.zoneId) : overviewArea);
+  let chooseOverviewArea = $derived(zoneFrequency ? undefined : (area: GridArea) => (overviewArea = area));
   const liveReads = $derived(usesLiveReaders(view));
   const refreshEurope = $derived(canRefreshEurope(view, data.when ?? data.future));
-  $effect(() => { if (liveReads) return untrack(() => data.start()); });
-  let scale = $derived(priceScale(data.shown.zones.flatMap(z => z.price?.value != null ? [z.price.value] : []), theme, scaleMode));
+  $effect(() => {
+    if (liveReads) return untrack(() => data.start());
+  });
+  let scale = $derived(
+    priceScale(
+      data.shown.zones.flatMap((z) => (z.price?.value != null ? [z.price.value] : [])),
+      theme,
+      scaleMode,
+    ),
+  );
   let chartState = $state<AreaChartState>(defaultChart());
   let routeError = $state('');
   let invalidTime = $state(false);
@@ -88,13 +107,19 @@
 
   // Only a new document needs the saved preference. Back/Forward without
   // a zone preserves the current selection and closes the map drawer.
-  restoreRoute(recall('zone', data.zone, value => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value)));
-  function clearRouteError(){routeError='';invalidTime=false;}
-  function alignChart(at:number|null){
-    if(at===null)return;
-    const window=chartState.zoomed??calendarWindow(chartState.anchor??data.now,chartState.days);
-    if(at<window.from||at>=window.to)chartState={...chartState,anchor:dayStart(at),zoomed:null};
-    else if(chartState.anchor===null)chartState={...chartState,anchor:dayStart(data.now)};
+  restoreRoute(
+    recall('zone', data.zone, (value) => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value)),
+  );
+  function clearRouteError() {
+    routeError = '';
+    invalidTime = false;
+  }
+  function alignChart(at: number | null) {
+    if (at === null) return;
+    const window = chartState.zoomed ?? calendarWindow(chartState.anchor ?? data.now, chartState.days);
+    if (at < window.from || at >= window.to)
+      chartState = { ...chartState, anchor: dayStart(at), zoomed: null };
+    else if (chartState.anchor === null) chartState = { ...chartState, anchor: dayStart(data.now) };
   }
   // One each, so that an old tab does not put back its other choices.
   $effect(() => remember('zone', data.zone));
@@ -105,7 +130,9 @@
     if (chosen !== null) remember('theme', { version: 1, mode: chosen, changedAt: Date.now() });
   }
   $effect(() => {
-    document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', theme.dark ? '#0e1624' : '#f4f7fa');
+    document
+      .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+      ?.setAttribute('content', theme.dark ? '#0e1624' : '#f4f7fa');
   });
   $effect(() => remember('price.scale', scaleMode));
   $effect(() => remember('flows.scale', connectionScale));
@@ -114,22 +141,42 @@
   function address(next: View, open: boolean) {
     clearRouteError();
     const url = new URL(location.href);
-    if (next === 'map') url.searchParams.delete('view'); else url.searchParams.set('view', next);
-    if (next === 'area' || next === 'history' || open) url.searchParams.set('zone', data.zone); else url.searchParams.delete('zone');
-    const at=next==='area'?(data.areaFuture??data.chosen):next==='map'?data.chosen:null;
-    writeTimeRoute(url,next,at,data.historyDays,chartState,data.now);
-    if(url.href!==location.href)history.pushState(null, '', url);
+    if (next === 'map') url.searchParams.delete('view');
+    else url.searchParams.set('view', next);
+    if (next === 'area' || next === 'history' || open) url.searchParams.set('zone', data.zone);
+    else url.searchParams.delete('zone');
+    const at = next === 'area' ? (data.areaFuture ?? data.chosen) : next === 'map' ? data.chosen : null;
+    writeTimeRoute(url, next, at, data.historyDays, chartState, data.now);
+    if (url.href !== location.href) history.pushState(null, '', url);
   }
-  function commitMapTime(){address('map',panel);}
-  function mapStep(hours:number){data.goBack(hours);commitMapTime();}
-  function mapRange(days:number){data.historyRange(days);commitMapTime();}
-  function followNow(){data.followNow();chartState=defaultChart();address(view,panel);}
-  function selectTime(at:number){
+  function commitMapTime() {
+    address('map', panel);
+  }
+  function mapStep(hours: number) {
+    data.goBack(hours);
+    commitMapTime();
+  }
+  function mapRange(days: number) {
+    data.historyRange(days);
+    commitMapTime();
+  }
+  function followNow() {
+    data.followNow();
+    chartState = defaultChart();
+    address(view, panel);
+  }
+  function selectTime(at: number) {
     data.selectInstant(at);
-    if(chartState.anchor===null)chartState={...chartState,anchor:dayStart(data.now)};
-    address('area',false);
+    if (chartState.anchor === null) chartState = { ...chartState, anchor: dayStart(data.now) };
+    address('area', false);
   }
-  function selectChart(state:AreaChartState){chartState=(data.chosen!==null||data.areaFuture!==null)&&state.anchor===null?{...state,anchor:dayStart(data.now)}:state;address('area',false);}
+  function selectChart(state: AreaChartState) {
+    chartState =
+      (data.chosen !== null || data.areaFuture !== null) && state.anchor === null
+        ? { ...state, anchor: dayStart(data.now) }
+        : state;
+    address('area', false);
+  }
   async function focusMenuToggle() {
     await tick();
     if (mobileNav) menuToggle?.focus({ preventScroll: true });
@@ -153,19 +200,33 @@
     clearLink(refreshEurope);
     window.scrollTo(0, 0);
   }
-  setContext(sourcesNavigation, () => { show('sources'); void tick().then(() => document.getElementById('sources-heading')?.focus()); });
-  function selectZone(id: string, fromPicker=false) {
-    pickerFocusZone=view==='map'&&fromPicker?id:null;
-    chosenLink = null; data.linkZone = null;
+  setContext(sourcesNavigation, () => {
+    show('sources');
+    void tick().then(() => document.getElementById('sources-heading')?.focus());
+  });
+  function selectZone(id: string, fromPicker = false) {
+    pickerFocusZone = view === 'map' && fromPicker ? id : null;
+    chosenLink = null;
+    data.linkZone = null;
     data.zone = liveZone(id);
     if (refreshEurope) data.readEurope();
-    if (view === 'map') { panel = true; address('map', true); void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus()); } else address(view, false);
+    if (view === 'map') {
+      panel = true;
+      address('map', true);
+      void tick().then(() => document.querySelector<HTMLElement>('.zone-panel h2')?.focus());
+    } else address(view, false);
   }
   // The wall view fills the screen when the browser allows it. Opened by its
   // address it stays in the window, as a kiosk browser is full screen already.
   function openWall() {
-    show('wall'); void tick().then(() => document.querySelector<HTMLElement>('.wall-panel .exit')?.focus());
-    document.documentElement.requestFullscreen?.().then(() => { if (view !== 'wall') void document.exitFullscreen(); }).catch(() => {});
+    show('wall');
+    void tick().then(() => document.querySelector<HTMLElement>('.wall-panel .exit')?.focus());
+    document.documentElement
+      .requestFullscreen?.()
+      .then(() => {
+        if (view !== 'wall') void document.exitFullscreen();
+      })
+      .catch(() => {});
   }
   function closeWall() {
     show('map');
@@ -174,46 +235,79 @@
   }
   $effect(() => {
     if (view !== 'wall') return;
-    let lock: WakeLockSentinel|undefined, over = false;
+    let lock: WakeLockSentinel | undefined,
+      over = false;
     // The browser drops the lock whenever the page is hidden.
     const keepAwake = async () => {
       if (document.visibilityState !== 'visible') return;
-      try { const next = await navigator.wakeLock?.request('screen'); if (over) void next?.release(); else lock = next; } catch { /* the screen may sleep */ }
+      try {
+        const next = await navigator.wakeLock?.request('screen');
+        if (over) void next?.release();
+        else lock = next;
+      } catch {
+        /* the screen may sleep */
+      }
     };
-    const left = () => { if (!document.fullscreenElement) closeWall(); };
+    const left = () => {
+      if (!document.fullscreenElement) closeWall();
+    };
     void keepAwake();
-    document.addEventListener('visibilitychange', keepAwake); document.addEventListener('fullscreenchange', left);
-    return () => { over = true; void lock?.release(); document.removeEventListener('visibilitychange', keepAwake); document.removeEventListener('fullscreenchange', left);
-      if (document.fullscreenElement) void document.exitFullscreen(); };
+    document.addEventListener('visibilitychange', keepAwake);
+    document.addEventListener('fullscreenchange', left);
+    return () => {
+      over = true;
+      void lock?.release();
+      document.removeEventListener('visibilitychange', keepAwake);
+      document.removeEventListener('fullscreenchange', left);
+      if (document.fullscreenElement) void document.exitFullscreen();
+    };
   });
-  function closePanel() { if (panel) { panel = false; address('map', false); } }
+  function closePanel() {
+    if (panel) {
+      panel = false;
+      address('map', false);
+    }
+  }
   // Closing hands the keyboard back to the zone the panel was opened from.
   async function dismissPanel() {
     if (!panel) return;
     const id = data.zoneId;
-    const returnToPicker=pickerFocusZone===id;
-    closePanel(); await tick();
-    (returnToPicker ? document.querySelector<HTMLElement>('.zone-picker-trigger') : document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
+    const returnToPicker = pickerFocusZone === id;
+    closePanel();
+    await tick();
+    (returnToPicker
+      ? document.querySelector<HTMLElement>('.zone-picker-trigger')
+      : (document.querySelector<HTMLElement>(`[data-zone="${id}"]`) ??
+        document.querySelector<HTMLElement>('.map canvas'))
+    )?.focus({ preventScroll: true });
   }
   function clearLink(refresh = true) {
     const before = data.seriesZone;
-    chosenLink = null; data.linkZone = null;
+    chosenLink = null;
+    data.linkZone = null;
     if (refresh && data.seriesZone !== before) data.readEurope();
   }
   async function dismissLink() {
     const id = chosenLink;
     if (id === null) return;
-    clearLink(); await tick();
-    (document.querySelector<HTMLElement>(`[data-border="${CSS.escape(id)}"]`) ?? document.querySelector<HTMLElement>('.map canvas'))?.focus({ preventScroll: true });
+    clearLink();
+    await tick();
+    (
+      document.querySelector<HTMLElement>(`[data-border="${CSS.escape(id)}"]`) ??
+      document.querySelector<HTMLElement>('.map canvas')
+    )?.focus({ preventScroll: true });
   }
   function selectLink(id: string) {
     const link = findLink(data.europe, id) ?? findLink(data.past, id);
     if (!link) return;
     const before = data.seriesZone;
-    closePanel(); chosenLink = id;
+    closePanel();
+    chosenLink = id;
     data.linkZone = seriesZoneForLink(link, data.zoneId);
     if (data.seriesZone !== before) data.readEurope();
-    void tick().then(() => { if (chosenLink === id) document.querySelector<HTMLElement>('.link-panel h2')?.focus(); });
+    void tick().then(() => {
+      if (chosenLink === id) document.querySelector<HTMLElement>('.link-panel h2')?.focus();
+    });
   }
   onMount(() => {
     const restore = () => {
@@ -221,16 +315,25 @@
       const before = data.seriesZone;
       clearLink(false);
       const route = restoreRoute(data.zone);
-      const missingLiveSeries = timeView(view) && route.at === null && data.europe?.series_zone !== data.seriesZone;
+      const missingLiveSeries =
+        timeView(view) && route.at === null && data.europe?.series_zone !== data.seriesZone;
       if (refreshEurope && (before !== data.seriesZone || route.explicitZone || missingLiveSeries)) {
         data.readEurope();
       }
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (menuOpen) { event.preventDefault(); closeMenu(true); return; }
-      if (view === 'wall') { closeWall(); return; }
-      if (chosenLink !== null) void dismissLink(); else void dismissPanel();
+      if (menuOpen) {
+        event.preventDefault();
+        closeMenu(true);
+        return;
+      }
+      if (view === 'wall') {
+        closeWall();
+        return;
+      }
+      if (chosenLink !== null) void dismissLink();
+      else void dismissPanel();
     };
     const outside = (event: Event) => {
       if (menuOpen && event.target instanceof Node && !navElement?.contains(event.target)) closeMenu();
@@ -239,121 +342,427 @@
       const next = mobileQuery.matches;
       if (next === mobileNav) return;
       const wasFocused = !!navElement?.contains(document.activeElement);
-      menuOpen = false; mobileNav = next;
+      menuOpen = false;
+      mobileNav = next;
       if (wasFocused) {
         if (next) void focusMenuToggle();
-        else void tick().then(() => (navElement?.querySelector<HTMLButtonElement>('[aria-current="page"]') ?? navElement?.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true }));
+        else
+          void tick().then(() =>
+            (
+              navElement?.querySelector<HTMLButtonElement>('[aria-current="page"]') ??
+              navElement?.querySelector<HTMLButtonElement>('button')
+            )?.focus({ preventScroll: true }),
+          );
       }
     };
     mobileQuery.addEventListener('change', resizeMenu);
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
-    addEventListener('popstate', restore); addEventListener('keydown', escape);
-    const stopTheme = watchTheme(next => system = next);
+    addEventListener('popstate', restore);
+    addEventListener('keydown', escape);
+    const stopTheme = watchTheme((next) => (system = next));
     return () => {
       mobileQuery.removeEventListener('change', resizeMenu);
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
-      removeEventListener('popstate', restore); removeEventListener('keydown', escape); stopTheme();
+      removeEventListener('popstate', restore);
+      removeEventListener('keydown', escape);
+      stopTheme();
     };
   });
 </script>
 
-<svelte:window bind:innerWidth={width} bind:innerHeight={height}/>
-<main class={['dashboard', 'live', view === 'map' && 'map-view', view === 'wall' && 'wall-view', mobileNav && 'with-mobile-nav']} style:--s={display} data-theme={theme.dark ? 'dark' : 'light'}>
+<svelte:window bind:innerWidth={width} bind:innerHeight={height} />
+<main
+  class={[
+    'dashboard',
+    'live',
+    view === 'map' && 'map-view',
+    view === 'wall' && 'wall-view',
+    mobileNav && 'with-mobile-nav',
+  ]}
+  style:--s={display}
+  data-theme={theme.dark ? 'dark' : 'light'}
+>
   {#if view === 'wall'}
     <h1 class="sr-only">Prices and physical flows</h1>
     <div class="wall-map">
-      <EnergyMap bare {theme} {display} snapshot={data.shown} selected="" onSelect={() => {}} colorFor={scale.color}/>
+      <EnergyMap
+        bare
+        {theme}
+        {display}
+        snapshot={data.shown}
+        selected=""
+        onSelect={() => {}}
+        colorFor={scale.color}
+      />
     </div>
-    <div class="wall-side"><WallPanel snapshot={data.snapshot} map={data.shown} {scale} {theme} frequency={data.frequency} frequencyFailed={data.frequencyFailed} error={data.error} europeError={data.europeError} mapError={data.mapError} europeAt={data.europe?.generated_at ?? null} bind:scaleMode onExit={closeWall}/></div>
+    <div class="wall-side">
+      <WallPanel
+        snapshot={data.snapshot}
+        map={data.shown}
+        {scale}
+        {theme}
+        frequency={data.frequency}
+        frequencyFailed={data.frequencyFailed}
+        error={data.error}
+        europeError={data.europeError}
+        mapError={data.mapError}
+        europeAt={data.europe?.generated_at ?? null}
+        bind:scaleMode
+        onExit={closeWall}
+      />
+    </div>
   {:else}
-  <header class="topbar">
-    <div class="brand"><div class="brand-mark" aria-hidden="true">∿</div><div><h1>CONTROL<span> ROOM</span></h1><p>Private · real data</p></div></div>
-    <nav aria-label="Views" bind:this={navElement} class={mobileNav ? 'mobile-nav' : undefined}>
-      {#if mobileNav}
-        <button type="button" class="nav-toggle" bind:this={menuToggle} aria-label={`Views menu, current view: ${activeViewName}`} aria-expanded={menuOpen} aria-controls="view-options" onclick={() => menuOpen = !menuOpen}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">{#if menuOpen}<path d="m6 6 12 12M18 6 6 18"/>{:else}<path d="M4 6h16M4 12h16M4 18h16"/>{/if}</svg>
-          <strong>{activeViewName}</strong><span>Views</span>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{#if menuOpen}<path d="m6 9 6 6 6-6"/>{:else}<path d="m6 15 6-6 6 6"/>{/if}</svg>
-        </button>
-        <div id="view-options" class="view-options" hidden={!menuOpen}>
-          {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => chooseMobileView(id)}>{name}</button>{/each}
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">∿</div>
+        <div>
+          <h1>CONTROL<span> ROOM</span></h1>
+          <p>Private · real data</p>
         </div>
-      {:else}
-        {#each VIEWS as [id, name] (id)}<button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => show(id)}>{name}</button>{/each}
-      {/if}
-    </nav>
-    <div class="top-meta"><ThemeButton dark={theme.dark} onchoose={chooseTheme}/>{#if view === 'map'}<button type="button" class="open-wall" onclick={openWall}>Wall screen</button>{/if}{#if liveReads}{#if data.future !== null}<FrequencyChip frequency={null} area={headerArea} future/>{:else if data.when === null}<FrequencyChip frequency={data.frequency} failed={data.frequencyFailed} area={headerArea} chooseArea={chooseOverviewArea}/>{:else}<HistoricalFrequencyChip frame={data.past} at={data.when} area={headerArea} compact chooseArea={chooseOverviewArea}/>{/if}{/if}</div>
-  </header>
-  {#if routeError}<div class="route-notice" role="alert">{routeError}{#if invalidTime} Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button></div>{/if}
-  {#if refreshEurope && data.error}<p role="alert" class="error">{data.error}{data.snapshot ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.` : ''}</p>{/if}
-  {#if view === 'map'}
-    <MapView {data} {scale} {theme} {display} {width} {height} {panel} bind:connectionScale bind:chosenLink bind:allFlows bind:legendOpen bind:scaleMode
-      onSelectZone={selectZone} onSelectLink={selectLink} onClosePanel={dismissPanel} onCloseLink={dismissLink} onShow={show} onMapStep={mapStep} onMapRange={mapRange} onMapCommit={commitMapTime} onNow={followNow}/>
-  {:else if view === 'area'}
-    <AreaView {data} {scale} {theme} onSelect={selectZone} {chartState} onChartChange={selectChart} onTimeChange={selectTime} onNow={followNow}/>
-  {:else if view === 'links'}
-    <LinksView {data}/>
-  {:else if view === 'data'}
-    <DataView {theme} bind:filters={explorerFilters}/>
-  {:else if view === 'coverage'}
-    <CoverageView/>
-  {:else if view === 'history'}
-    <HistoryView {data} {theme} onSelect={selectZone}/>
-  {:else}
-    <SourcesView {data} onCoverage={()=>show('coverage')}/>
-  {/if}
+      </div>
+      <nav aria-label="Views" bind:this={navElement} class={mobileNav ? 'mobile-nav' : undefined}>
+        {#if mobileNav}
+          <button
+            type="button"
+            class="nav-toggle"
+            bind:this={menuToggle}
+            aria-label={`Views menu, current view: ${activeViewName}`}
+            aria-expanded={menuOpen}
+            aria-controls="view-options"
+            onclick={() => (menuOpen = !menuOpen)}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              {#if menuOpen}<path d="m6 6 12 12M18 6 6 18" />{:else}<path d="M4 6h16M4 12h16M4 18h16" />{/if}
+            </svg>
+            <strong>{activeViewName}</strong><span>Views</span>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              {#if menuOpen}<path d="m6 9 6 6 6-6" />{:else}<path d="m6 15 6-6 6 6" />{/if}
+            </svg>
+          </button>
+          <div id="view-options" class="view-options" hidden={!menuOpen}>
+            {#each VIEWS as [id, name] (id)}<button
+                type="button"
+                aria-current={view === id ? 'page' : undefined}
+                onclick={() => chooseMobileView(id)}
+              >
+                {name}
+              </button>{/each}
+          </div>
+        {:else}
+          {#each VIEWS as [id, name] (id)}<button
+              type="button"
+              aria-current={view === id ? 'page' : undefined}
+              onclick={() => show(id)}
+            >
+              {name}
+            </button>{/each}
+        {/if}
+      </nav>
+      <div class="top-meta">
+        <ThemeButton dark={theme.dark} onchoose={chooseTheme} />{#if view === 'map'}<button
+            type="button"
+            class="open-wall"
+            onclick={openWall}
+          >
+            Wall screen
+          </button>{/if}{#if liveReads}{#if data.future !== null}<FrequencyChip
+              frequency={null}
+              area={headerArea}
+              future
+            />{:else if data.when === null}<FrequencyChip
+              frequency={data.frequency}
+              failed={data.frequencyFailed}
+              area={headerArea}
+              chooseArea={chooseOverviewArea}
+            />{:else}<HistoricalFrequencyChip
+              frame={data.past}
+              at={data.when}
+              area={headerArea}
+              compact
+              chooseArea={chooseOverviewArea}
+            />{/if}{/if}
+      </div>
+    </header>
+    {#if routeError}<div class="route-notice" role="alert">
+        {routeError}{#if invalidTime}
+          Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button>
+      </div>{/if}
+    {#if refreshEurope && data.error}<p role="alert" class="error">
+        {data.error}{data.snapshot
+          ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.`
+          : ''}
+      </p>{/if}
+    {#if view === 'map'}
+      <MapView
+        {data}
+        {scale}
+        {theme}
+        {display}
+        {width}
+        {height}
+        {panel}
+        bind:connectionScale
+        bind:chosenLink
+        bind:allFlows
+        bind:legendOpen
+        bind:scaleMode
+        onSelectZone={selectZone}
+        onSelectLink={selectLink}
+        onClosePanel={dismissPanel}
+        onCloseLink={dismissLink}
+        onShow={show}
+        onMapStep={mapStep}
+        onMapRange={mapRange}
+        onMapCommit={commitMapTime}
+        onNow={followNow}
+      />
+    {:else if view === 'area'}
+      <AreaView
+        {data}
+        {scale}
+        {theme}
+        onSelect={selectZone}
+        {chartState}
+        onChartChange={selectChart}
+        onTimeChange={selectTime}
+        onNow={followNow}
+      />
+    {:else if view === 'links'}
+      <LinksView {data} />
+    {:else if view === 'data'}
+      <DataView {theme} bind:filters={explorerFilters} />
+    {:else if view === 'coverage'}
+      <CoverageView />
+    {:else if view === 'history'}
+      <HistoryView {data} {theme} onSelect={selectZone} />
+    {:else}
+      <SourcesView {data} onCoverage={() => show('coverage')} />
+    {/if}
   {/if}
 </main>
 
 <style>
-  .route-notice { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:6px 10px; border:1px solid var(--map-warn); border-radius:6px; color:var(--map-ink); font-size:12px; margin:4px 0; }
-  .route-notice button { min-height:36px; }
-  @media(max-width:680px) {.route-notice button {min-height:44px;}}
-  nav { display: flex; flex-wrap: wrap; gap: 4px; }
-  nav button { background: transparent; border-color: transparent; min-height: 36px; }
-  nav button[aria-current=page] { background: #d8e8f5; color: #0b1521; }
-  .live.map-view { max-width: none; padding: 0 12px; height: 100vh; height: 100svh; min-height: 520px; display: flex; flex-direction: column; }
-  .live .topbar { min-height: 60px; }
-  .live.with-mobile-nav:not(.wall-view) { padding-bottom: 68px; }
-  .live.map-view.with-mobile-nav { padding-bottom: 56px; }
-  .mobile-nav { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; flex-wrap: nowrap; padding: 6px; background: var(--card); border-top: 1px solid var(--line); }
-  .mobile-nav .nav-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 5px 12px; font-size: 15px; text-align: left; }
-  .nav-toggle span { margin-left: auto; font-size: 12px; color: var(--muted); }
-  .nav-toggle svg { flex: none; }
-  .view-options { position: absolute; bottom: calc(100% + 6px); inset-inline: 8px; display: grid; gap: 4px; padding: 6px; max-height: calc(100svh - 72px); overflow: auto; overscroll-behavior: contain; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 -8px 28px #0004; }
-  .view-options[hidden] { display: none; }
-  .view-options button { min-height: 44px; padding: 8px 12px; font-size: 14px; text-align: left; }
-  @media (orientation: landscape) { .view-options { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 480px; margin-inline: auto; } }
+  .route-notice {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--map-warn);
+    border-radius: 6px;
+    color: var(--map-ink);
+    font-size: 12px;
+    margin: 4px 0;
+  }
+  .route-notice button {
+    min-height: 36px;
+  }
   @media (max-width: 680px) {
-    .live .topbar { flex-direction: row; align-items: center; min-height: 52px; padding: 4px 0; }
-    .live .brand p, .live .brand-mark { display: none; }
-    .live .brand h1 { font-size: 16px; letter-spacing: .08em; }
-    .live .topbar, .live .top-meta { flex-wrap: nowrap; gap: 8px; }
-    .live .top-meta :global(.hz svg) { display: none; }
+    .route-notice button {
+      min-height: 44px;
+    }
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  nav button {
+    background: transparent;
+    border-color: transparent;
+    min-height: 36px;
+  }
+  nav button[aria-current='page'] {
+    background: #d8e8f5;
+    color: #0b1521;
+  }
+  .live.map-view {
+    max-width: none;
+    padding: 0 12px;
+    height: 100vh;
+    height: 100svh;
+    min-height: 520px;
+    display: flex;
+    flex-direction: column;
+  }
+  .live .topbar {
+    min-height: 60px;
+  }
+  .live.with-mobile-nav:not(.wall-view) {
+    padding-bottom: 68px;
+  }
+  .live.map-view.with-mobile-nav {
+    padding-bottom: 56px;
+  }
+  .mobile-nav {
+    position: fixed;
+    z-index: 30;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    flex-wrap: nowrap;
+    padding: 6px;
+    background: var(--card);
+    border-top: 1px solid var(--line);
+  }
+  .mobile-nav .nav-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 44px;
+    padding: 5px 12px;
+    font-size: 15px;
+    text-align: left;
+  }
+  .nav-toggle span {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .nav-toggle svg {
+    flex: none;
+  }
+  .view-options {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    inset-inline: 8px;
+    display: grid;
+    gap: 4px;
+    padding: 6px;
+    max-height: calc(100svh - 72px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 -8px 28px #0004;
+  }
+  .view-options[hidden] {
+    display: none;
+  }
+  .view-options button {
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 14px;
+    text-align: left;
+  }
+  @media (orientation: landscape) {
+    .view-options {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      max-width: 480px;
+      margin-inline: auto;
+    }
+  }
+  @media (max-width: 680px) {
+    .live .topbar {
+      flex-direction: row;
+      align-items: center;
+      min-height: 52px;
+      padding: 4px 0;
+    }
+    .live .brand p,
+    .live .brand-mark {
+      display: none;
+    }
+    .live .brand h1 {
+      font-size: 16px;
+      letter-spacing: 0.08em;
+    }
+    .live .topbar,
+    .live .top-meta {
+      flex-wrap: nowrap;
+      gap: 8px;
+    }
+    .live .top-meta :global(.hz svg) {
+      display: none;
+    }
   }
   /* On a short phone, the optional detailed-map choice and its mandatory
      privacy notice must not squeeze the actual map beneath its controls. */
   @media (max-width: 680px) and (max-height: 720px) {
-    .live.map-view:has(:global(.online-choice)) { height: auto; min-height: 100svh; }
+    .live.map-view:has(:global(.online-choice)) {
+      height: auto;
+      min-height: 100svh;
+    }
     /* The fixed bottom bar is 57px including its border. Scrollable map
        layouts need a full clearance, even after fractional header rounding. */
-    .live.map-view.with-mobile-nav:has(:global(.online-choice)) { padding-bottom: 58px; }
+    .live.map-view.with-mobile-nav:has(:global(.online-choice)) {
+      padding-bottom: 58px;
+    }
   }
   @media (max-width: 340px) {
-    .live .brand h1 { font-size: 13px; letter-spacing: 0; }
-    .live .topbar, .live .top-meta { gap: 5px; }
+    .live .brand h1 {
+      font-size: 13px;
+      letter-spacing: 0;
+    }
+    .live .topbar,
+    .live .top-meta {
+      gap: 5px;
+    }
   }
   /* On a very large window the bars grow with the map's text. */
-  .map-view .topbar, .wall-side { zoom: var(--s, 1); }
-  .live.wall-view { max-width: none; height: 100vh; height: 100svh; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; }
-  .wall-map { min-width: 0; display: flex; flex-direction: column; }
-  .wall-map :global(.map-wrap) { flex: 1; min-height: 0; height: auto; border-radius: 0; }
-  .wall-side { width: 340px; min-height: 0; }
+  .map-view .topbar,
+  .wall-side {
+    zoom: var(--s, 1);
+  }
+  .live.wall-view {
+    max-width: none;
+    height: 100vh;
+    height: 100svh;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .wall-map {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .wall-map :global(.map-wrap) {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    border-radius: 0;
+  }
+  .wall-side {
+    width: 340px;
+    min-height: 0;
+  }
   @media (max-width: 680px), (max-aspect-ratio: 1/1) {
-    .live.wall-view { height: auto; min-height: 100svh; padding: 0; grid-template-columns: 1fr; grid-template-rows: 55svh auto; }
-    .wall-side { width: auto; }
-    .open-wall { display: none; }
+    .live.wall-view {
+      height: auto;
+      min-height: 100svh;
+      padding: 0;
+      grid-template-columns: 1fr;
+      grid-template-rows: 55svh auto;
+    }
+    .wall-side {
+      width: auto;
+    }
+    .open-wall {
+      display: none;
+    }
   }
 </style>
