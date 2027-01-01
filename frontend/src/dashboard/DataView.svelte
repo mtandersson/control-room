@@ -7,172 +7,186 @@
   import SortHeader from './SortHeader.svelte';
   import { csv, detail, measureLabel, place, readCatalog, readChart, readPage, stamp, status, unique } from './explorer';
   import type { Observation } from './explorer';
-  import type { Cursor, StoredSeries } from '../api/generated/types.gen.ts';
+  import { chooseExplorerSeries, resetExplorerFilters, restoreExplorerFilters, type ExplorerFilters, type ExplorerSortKey } from './explorer-filters';
+  import type { Cursor, StoredSeries, StoredRequest } from '../api/generated/types.gen.ts';
   import type { Theme } from './theme';
-  let {theme}:{theme:Theme}=$props();
+  let {theme,filters=$bindable()}:{theme:Theme;filters:ExplorerFilters}=$props();
   const columns = [['start','Interval · UTC'],['area','Area'],['source','Source'],['variant','Variant'],
     ['value','Value'],['status','Status'],['written','Written · UTC']] as const;
-  const today=()=>stamp(Date.now()/1000).slice(0,10);
   let catalog=$state.raw<StoredSeries[]>([]);
-  let loading=$state(true), failed=$state('');
-  let measure=$state('physical_flow'), unit=$state('MW'), day=$state(today());
-  let areas=$state<string[]>([]), sources=$state<string[]>([]), variants=$state<string[]>([]);
-  let low=$state<number>(), high=$state<number>(), start=$state(''), end=$state(''), search=$state(''), quality=$state('');
-  type SortKey = (typeof columns)[number][0];
-  let sort=$state<SortKey>('start'), desc=$state(true);
+  let loading=$state(true), failed=$state(''), notice=$state('');
   let measures=$derived(unique(catalog.map(s=>s.measure)));
   let byId=$derived(new Map(catalog.map(s=>[s.id,s])));
-  let units=$derived(unique(catalog.filter(s=>s.measure===measure).map(s=>s.unit)));
-  let options=$derived(catalog.filter(s=>s.measure===measure && s.unit===unit));
-  let chosen=$derived(options.filter(s=>areas.includes(place(s)) && sources.includes(s.source) && variants.includes(s.variant)));
-  let from=$derived(Date.parse(day+'T'+(start||'00:00')+'Z')/1000);
-  let to=$derived(end ? Date.parse(day+'T'+end+'Z')/1000 : Date.parse(day)/1000+86400);
+  let units=$derived(unique(catalog.filter(s=>s.measure===filters.measure).map(s=>s.unit)));
+  let options=$derived(catalog.filter(s=>s.measure===filters.measure && s.unit===filters.unit));
+  let chosen=$derived(options.filter(s=>filters.areas.includes(place(s)) && filters.sources.includes(s.source) && filters.variants.includes(s.variant)));
+  let from=$derived(Date.parse(filters.day+'T'+(filters.start||'00:00')+'Z')/1000);
+  let to=$derived(filters.end ? Date.parse(filters.day+'T'+filters.end+'Z')/1000 : Date.parse(filters.day)/1000+86400);
   let refresh=$state(0);
-  let range=$derived(chosen.length && from>=0 && to>from ? {ids:chosen.map(s=>s.id),from,to} : null);
-  let request=$derived(range && { ...range, sort, desc, status:quality||null, min:low, max:high, search:search.trim() });
+  let range=$derived(!loading && chosen.length && from>=0 && to>from ? {ids:chosen.map(s=>s.id),from,to} : null);
+  let request=$derived(range && { ...range, sort:filters.sort, desc:filters.desc, status:filters.quality||null, min:filters.low, max:filters.high, search:filters.search.trim() });
+  // Request identity includes Refresh, query controls and selected series IDs.
+  // Never rely only on abort or an effect's scheduling to hide stale results.
+  let pageKey=$derived(request?JSON.stringify([refresh,request]):'');
+  let chartKey=$derived(range?JSON.stringify([refresh,range]):'');
+  let resultKey=$state(''), summaryKey=$state('');
   let summary=$state.raw<Awaited<ReturnType<typeof readChart>>>(), chartError=$state('');
   let rows=$state.raw<Observation[]>([]), next=$state.raw<Cursor|null>(null);
+  let visibleRows=$derived(pageKey && resultKey===pageKey?rows:[]);
+  let visibleSummary=$derived(chartKey && summaryKey===chartKey?summary:undefined);
   let busy=$state(false), error=$state(''), exportError=$state(''), exporting=$state(false);
   let scroller=$state<HTMLDivElement>(), dialog:HTMLDialogElement;
   let selected=$state.raw<Observation>();
   let controller:AbortController;
   function clear(){
-    quality=''; search=''; start=''; end='';
+    filters.quality=''; filters.search=''; filters.start=''; filters.end='';
   }
   function choose(name:string, currency?:string){
-    measure=name;
-    unit=currency ?? (units.includes('EUR/MWh')?'EUR/MWh':units[0]);
-    const places=unique(options.map(place));
-    const sweden=places.find(a=>a.replaceAll('_','')==='SE3 → SE4');
-    areas=sweden?[sweden]:places.slice(0,1);
-    sources=unique(options.map(s=>s.source));
-    variants=unique(options.map(s=>s.variant));
-    low=high=undefined; clear(); sort='start'; desc=true;
+    notice='';
+    filters=chooseExplorerSeries(filters,catalog,name,currency);
+  }
+  function reset(){
+    notice='';
+    filters=resetExplorerFilters(catalog);
   }
   onMount(()=>{
     const load=new AbortController();
     readCatalog(load.signal).then(result=>{
+      if(load.signal.aborted)return;
+      const restored=restoreExplorerFilters(filters,result);
+      filters=restored.filters;
+      notice=restored.notice;
       catalog=result;
-      if(result.length) choose(measures.includes(measure)?measure:measures[0]);
-    }).catch(failure=>failed=reasonOf(failure)).finally(()=>loading=false);
+    }).catch(failure=>{if(!load.signal.aborted)failed=reasonOf(failure);})
+      .finally(()=>{if(!load.signal.aborted)loading=false;});
     return ()=>load.abort();
   });
   $effect(()=>{
-    // Refresh reissues the same window; the counter is not part of the HTTP body.
-    refresh;
-    const w=range;
-    summary=undefined; chartError='';
+    const w=range, key=chartKey;
+    summary=undefined; summaryKey=key; chartError='';
     if(!w) return;
     const c=new AbortController();
-    readChart(c.signal,w).then(result=>{if(!c.signal.aborted)summary=result;})
-      .catch(failure=>{if(!c.signal.aborted)chartError=reasonOf(failure);});
+    readChart(c.signal,w).then(result=>{if(!c.signal.aborted&&key===chartKey)summary=result;})
+      .catch(failure=>{if(!c.signal.aborted&&key===chartKey)chartError=reasonOf(failure);});
     return ()=>c.abort();
   });
   $effect(()=>{
-    refresh;
-    const q=request;
+    const q=request, key=pageKey;
     controller=new AbortController();
     const c=controller;
-    rows=[]; next=null; error=''; exportError=''; exporting=false; busy=!!q;
+    resultKey=key; rows=[]; next=null; error=''; exportError=''; exporting=false; busy=!!q;
+    selected=undefined;
+    if(dialog?.open)dialog.close();
     if(scroller) scroller.scrollTop=0;
-    const timer=setTimeout(()=>{if(q)void loadPage(null,c.signal);},150);
+    const timer=setTimeout(()=>{if(q)void loadPage(null,q,key,c.signal);},150);
     return ()=>{clearTimeout(timer);c.abort();};
   });
-  async function loadPage(after:Cursor|null,signal:AbortSignal){
-    if(!request)return;
+  function current(signal:AbortSignal,key:string){return !signal.aborted && key!=='' && key===pageKey;}
+  async function loadPage(after:Cursor|null,q:StoredRequest,key:string,signal:AbortSignal){
+    if(!current(signal,key))return;
     busy=true; error='';
     try{
-      const data=await readPage(signal,{...request,after});
-      if(!signal.aborted){ rows=[...rows,...data.rows]; next=data.next; }
-    }catch(failure){if(!signal.aborted) error=reasonOf(failure);}
-    finally{if(!signal.aborted) busy=false;}
+      const data=await readPage(signal,{...q,after});
+      if(current(signal,key)){ rows=[...rows,...data.rows]; next=data.next; }
+    }catch(failure){if(current(signal,key)) error=reasonOf(failure);}
+    finally{if(current(signal,key)) busy=false;}
+  }
+  function extend(){
+    if(request && resultKey===pageKey && !busy)void loadPage(next,request,pageKey,controller.signal);
   }
   function more(){
-    if(scroller && !busy && next && !error && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<350)
-      void loadPage(next,controller.signal);
+    if(scroller && next && !error && scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<350)extend();
   }
-  function order(key:SortKey){
-    desc=key===sort?!desc:false; sort=key;
+  function order(key:ExplorerSortKey){
+    filters.desc=key===filters.sort?!filters.desc:false; filters.sort=key;
   }
   function inspect(row:Observation){
+    if(!byId.has(row[0]))return;
     selected=row; dialog.showModal();
   }
   async function download(){
-    if(!request)return;
+    if(!request||!visibleRows.length||busy||exporting)return;
+    const q=request, key=pageKey, name=filters.measure+'-'+filters.day+'.csv';
     const signal=controller.signal;
+    if(!current(signal,key))return;
     exporting=true; exportError='';
     try{
-      const page=await readPage(signal,{...request,export:true});
-      if(signal.aborted)return;
+      const page=await readPage(signal,{...q,export:true});
+      if(!current(signal,key))return;
       if(page.next){exportError='It has more than 50,000 rows. Narrow the selection.';return;}
-      const result=page.rows;
       const link=document.createElement('a');
-      link.href=URL.createObjectURL(new Blob([csv(result,byId)],{type:'text/csv;charset=utf-8'}));
-      link.download=measure+'-'+day+'.csv'; link.click();
+      link.href=URL.createObjectURL(new Blob([csv(page.rows,byId)],{type:'text/csv;charset=utf-8'}));
+      link.download=name; link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-    }catch(failure){if(!signal.aborted)exportError=reasonOf(failure);}
-    finally{if(!signal.aborted)exporting=false;}
+    }catch(failure){if(current(signal,key))exportError=reasonOf(failure);}
+    finally{if(current(signal,key))exporting=false;}
   }
 </script>
 
 <div class="explorer">
   <div class="section-header"><h2>Data explorer</h2>
-    <div><button onclick={()=>refresh++}>Refresh</button>
-    <button disabled={!rows.length || busy || exporting || !!error} onclick={download}>{exporting?'Exporting…':'Export CSV'}</button></div>
+    <div class="actions"><button onclick={reset}>Reset filters</button><button onclick={()=>refresh++}>Refresh</button>
+    <button disabled={!visibleRows.length || busy || exporting || !!error} onclick={download}>{exporting?'Exporting…':'Export CSV'}</button></div>
   </div>
   {#if exportError}<p role="alert">Could not complete the export. {exportError}</p>{/if}
   {#if loading}<p role="status">Reading available series…</p>
   {:else if failed || !catalog.length}
     <p>{failed?`Could not read the stored series. ${failed}`:'No series stored yet.'} <button onclick={()=>location.reload()}>Reload</button></p>
   {:else}
-    <div class="filters">
-      <label>Measure<select value={measure} onchange={e=>choose(e.currentTarget.value)}>
+    {#if notice}<p class="filter-notice" role="status">{notice}</p>{/if}
+    <p class="active-filters" aria-live="polite">
+      <strong>Active filters:</strong> {measureLabel(filters.measure)} · {filters.unit} · {filters.day || 'Choose a date'} ·
+      {filters.start || '00:00'}–{filters.end || '24:00'} UTC · {chosen.length} series
+      {#if filters.quality}{' · '}{filters.quality}{/if}{#if filters.low!==undefined}{' · min '}{filters.low}{/if}{#if filters.high!==undefined}{' · max '}{filters.high}{/if}
+      {#if filters.search.trim()}{' · Search: '}{filters.search.trim()}{/if}
+    </p>
+    <div class="filters" role="group" aria-label="Series filters">
+      <label>Measure<select value={filters.measure} onchange={e=>choose(e.currentTarget.value)}>
         {#each measures as m}<option value={m}>{measureLabel(m)}</option>{/each}
       </select></label>
-      {#if units.length>1}<label>Unit<select value={unit} onchange={e=>choose(measure,e.currentTarget.value)}>
+      {#if units.length>1}<label>Unit<select value={filters.unit} onchange={e=>choose(filters.measure,e.currentTarget.value)}>
         {#each units as u}<option>{u}</option>{/each}
       </select></label>{/if}
-      <DataSelect label={options[0]?.to_area?'Connections':'Areas'} items={unique(options.map(place))} bind:selected={areas}/>
-      <DataSelect label="Sources" items={unique(options.map(s=>s.source))} bind:selected={sources}/>
-      {#if options.some(s=>s.variant)}<DataSelect label="Variants" items={unique(options.map(s=>s.variant))} bind:selected={variants}/>{/if}
-      <label>Date · UTC<input type="date" min="1970-01-01" bind:value={day}/></label>
-      <button onclick={()=>{day=today();choose(measure);}}>Reset</button>
+      <DataSelect label={options[0]?.to_area?'Connections':'Areas'} items={unique(options.map(place))} bind:selected={filters.areas}/>
+      <DataSelect label="Sources" items={unique(options.map(s=>s.source))} bind:selected={filters.sources}/>
+      {#if options.some(s=>s.variant) || !filters.variants.length}<DataSelect label="Variants" items={unique(options.map(s=>s.variant))} bind:selected={filters.variants}/>{/if}
+      <label>Date · UTC<input type="date" min="1970-01-01" bind:value={filters.day}/></label>
     </div>
     <section class="panel">
-      <div class="section-header"><h2>{measureLabel(measure)} · {unit}</h2>
-        {#if summary}
-          <span>{chosen.length} series · {summary.count.toLocaleString('en-US')} observations ·
-            <strong>{(100*summary.covered/((to-from)*chosen.length)).toFixed(1)}% time coverage excluding unverified intervals</strong>{#if summary.legacy_unverified} · <strong>{(100*summary.legacy_unverified/((to-from)*chosen.length)).toFixed(1)}% unverified legacy</strong>{/if}</span>
+      <div class="section-header"><h2>{measureLabel(filters.measure)} · {filters.unit}</h2>
+        {#if visibleSummary}
+          <span>{chosen.length} series · {visibleSummary.count.toLocaleString('en-US')} observations ·
+            <strong>{(100*visibleSummary.covered/((to-from)*chosen.length)).toFixed(1)}% time coverage excluding unverified intervals</strong>{#if visibleSummary.legacy_unverified} · <strong>{(100*visibleSummary.legacy_unverified/((to-from)*chosen.length)).toFixed(1)}% unverified legacy</strong>{/if}</span>
         {/if}
       </div>
       {#if !chosen.length}<p>No matching series. Check your selections.</p>
       {:else if !range}<p>Choose a valid date and end time after the start.</p>
       {:else if chartError}<p role="alert">Could not load coverage. {chartError}</p>
-      {:else if !summary}<p>Reading intervals…</p>
-      {:else if !summary.count}<p>No stored observations overlap this window.</p>
-      {:else if !summary.points.length}<p>Select up to 8 series and 5,000 observations to compare lines. All matches are available below.</p>
-      {:else}<DataChart points={summary.points} series={chosen} {from} {to} {theme} {inspect}/>{/if}
+      {:else if !visibleSummary}<p>Reading intervals…</p>
+      {:else if !visibleSummary.count}<p>No stored observations overlap this window.</p>
+      {:else if !visibleSummary.points.length}<p>Select up to 8 series and 5,000 observations to compare lines. All matches are available below.</p>
+      {:else}<DataChart points={visibleSummary.points} series={chosen} {from} {to} {theme} {inspect}/>{/if}
     </section>
     <section class="panel">
-      <div class="section-header"><h2>Observations</h2><span aria-live="polite">{rows.length} loaded{busy?' · Loading…':next?' · Scroll for more':''}</span></div>
+      <div class="section-header"><h2>Observations</h2><span aria-live="polite">{visibleRows.length} loaded{busy?' · Loading…':next?' · Scroll for more':''}</span></div>
       <div class="filters">
-        <label>Status<select bind:value={quality}><option value="">All statuses</option><option>Recorded</option><option>Estimated</option><option>Unverified legacy</option><option>Missing</option></select></label>
-        <label>From · UTC<input type="time" bind:value={start}/></label>
-        <label>Until · UTC<input type="time" bind:value={end}/></label>
-        <label>Min value<input type="number" step="any" placeholder="No limit" bind:value={low}/></label>
-        <label>Max value<input type="number" step="any" placeholder="No limit" bind:value={high}/></label>
-        <label>Search<input type="search" maxlength="120" placeholder="Area, source, value" bind:value={search}/></label>
-        <button onclick={()=>{clear();low=high=undefined;}}>Clear filters</button>
+        <label>Status<select bind:value={filters.quality}><option value="">All statuses</option><option>Recorded</option><option>Estimated</option><option>Unverified legacy</option><option>Missing</option></select></label>
+        <label>From · UTC<input type="time" bind:value={filters.start}/></label>
+        <label>Until · UTC<input type="time" bind:value={filters.end}/></label>
+        <label>Min value<input type="number" step="any" placeholder="No limit" bind:value={filters.low}/></label>
+        <label>Max value<input type="number" step="any" placeholder="No limit" bind:value={filters.high}/></label>
+        <label>Search<input type="search" maxlength="120" placeholder="Area, source, value" bind:value={filters.search}/></label>
+        <button onclick={()=>{clear();filters.low=filters.high=undefined;}}>Clear observation filters</button>
       </div>
       <p class="hint">Coverage excludes unverified legacy Grid intervals. Their raw values are retained in the table and export but are not drawn as measured values. Missing marks uncovered time, including future intervals. Positive flows follow the arrow.</p>
       <ScrollRegion className="scroll" bind:element={scroller} onscroll={more} maxHeight="58vh" marginBottom="10px">
         <table>
           <thead><tr>{#each columns as [key,title]}
-            <SortHeader label={title} direction={sort===key?(desc?'descending':'ascending'):'none'} sort={()=>order(key)} variant="explorer"/>
+            <SortHeader label={title} direction={filters.sort===key?(filters.desc?'descending':'ascending'):'none'} sort={()=>order(key)} variant="explorer"/>
           {/each}</tr></thead>
-          <tbody>{#each rows as row}
+          <tbody>{#each visibleRows as row}
             <tr onclick={()=>inspect(row)}>
-              <td><button class="plain-link" onclick={e=>{e.stopPropagation();inspect(row);}}>{stamp(row[1])} – {stamp(row[2]).slice(row[2]>=Date.parse(day)/1000+86400?0:11)}</button></td>
+              <td><button class="plain-link" onclick={e=>{e.stopPropagation();inspect(row);}}>{stamp(row[1])} – {stamp(row[2]).slice(row[2]>=Date.parse(filters.day)/1000+86400?0:11)}</button></td>
               <td>{place(byId.get(row[0])!)}</td><td>{byId.get(row[0])!.source}</td><td>{byId.get(row[0])!.variant||'—'}</td>
               <td>{row[3]??'—'}</td><td class={{missing:row[3]===null, estimated:row[4]===1, unverified:row[6]===1}}>{status(row)}{#if row[6] && row[4]} · Estimated{/if}</td>
               <td>{row[5]===null?'—':stamp(row[5])}</td>
@@ -180,9 +194,9 @@
           {/each}</tbody>
         </table>
       </ScrollRegion>
-      {#if error}<p role="alert">Could not load observations. {error} <button onclick={()=>loadPage(next,controller.signal)}>Retry</button></p>
-      {:else if next}<button disabled={busy} onclick={()=>loadPage(next,controller.signal)}>Load more</button>
-      {:else if !busy && !rows.length}<p>No matching observations.</p>{/if}
+      {#if error}<p role="alert">Could not load observations. {error} <button onclick={extend}>Retry</button></p>
+      {:else if next}<button disabled={busy} onclick={extend}>Load more</button>
+      {:else if !busy && !visibleRows.length}<p>No matching observations.</p>{/if}
     </section>
   {/if}
   <dialog bind:this={dialog} aria-label="Interval details">
@@ -197,6 +211,10 @@
 <style>
   .explorer{padding:24px 0;max-width:1450px;margin:auto;font-size:14px}
   .explorer>div h2{font-size:26px}
+  .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .active-filters,.filter-notice{margin:0 0 12px;overflow-wrap:anywhere;line-height:1.45}
+  .active-filters{color:var(--muted)}
+  .filter-notice{border-left:3px solid var(--map-warn);padding:8px 10px;background:var(--card)}
   .filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:18px}
   label,.filters :global(details){flex:1 1 144px;min-width:0;color:var(--muted)}
   label:first-child{flex-basis:185px}
@@ -217,4 +235,10 @@
   dialog{width:min(500px,94%);background:var(--card);color:inherit;border:1px solid var(--line);border-radius:12px}
   dialog::backdrop{background:#020a13bb}
   pre{overflow:auto;background:var(--track);padding:12px;color:var(--accent)}
+  @media(max-width:680px){
+    .actions{width:100%;gap:6px}
+    .actions button,.filters button{min-height:44px}
+    .filters{gap:8px}
+    select,input{height:44px}
+  }
 </style>
