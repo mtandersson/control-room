@@ -52,7 +52,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Open pages hold a connection each, which the server waits for when it stops.
     let (close, closing) = watch::channel(false);
     let (live, health) = live(bind, closing).await?;
-    let router = http::router_with_health(Basemap::from_environment(), health).merge(live);
+    let router =
+        http::secured(http::router_with_health(Basemap::from_environment(), health).merge(live));
     let listener = tokio::net::TcpListener::bind(bind).await?;
     eprintln!("Control Room: http://{}", listener.local_addr()?);
     axum::serve(listener, router)

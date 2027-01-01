@@ -2,7 +2,9 @@
 //! background map.
 use axum::{
     Json, Router,
+    extract::Request,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -38,6 +40,34 @@ fn base_router(basemap: Basemap) -> Router {
         .merge(crate::basemap::router(basemap))
         .method_not_allowed_fallback(|| async { ApiError::METHOD })
         .fallback(static_asset)
+}
+
+/// Apply after all routes are composed so native entry points, errors, static
+/// files and streaming responses inherit the same browser boundary. The app
+/// deliberately sends no permissive CORS headers. Public, content-addressed
+/// frontend code retains its cache policy; private data and health do not.
+pub fn secured(router: Router) -> Router {
+    router.layer(middleware::from_fn(protect_response))
+}
+
+async fn protect_response(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let private = path.starts_with("/api/v1/live/") || path.starts_with("/health/");
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("content-security-policy", "frame-ancestors 'none'"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    if private {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 /// List the bidding zones

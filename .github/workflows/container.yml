@@ -54,6 +54,8 @@ jobs:
       - name: Verify tested image revision
         run: test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' control-room:ci)" = "$GITHUB_SHA"
       - run: bash scripts/container-smoke.sh control-room:ci
+      - name: Verify the owner-only ingress boundary
+        run: bash scripts/private-proxy-smoke.sh control-room:ci
       - name: Save tested image for publication
         if: &publish >-
           success() &&

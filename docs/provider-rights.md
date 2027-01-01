@@ -7,7 +7,9 @@ before it is fetched, stored or served.
   attribution and terms, and the date the review expires. There are no wildcards;
   what is not listed is denied, and so is an ambiguous entry.
 - All grants are restricted to the local owner. Nobody else can be granted access
-  through a request, and there is no login.
+  through a request, and there is no application login. The [owner-only network
+  boundary](private-access.md) must prevent any other requester from reaching
+  private handlers.
 - After the review date the values are no longer read or shown, including stored
   ones, until the terms have been read again and the date is moved.
 

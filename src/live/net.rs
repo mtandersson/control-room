@@ -162,19 +162,79 @@ pub(super) struct Local;
 impl<S: Sync> FromRequestParts<S> for Local {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        let host = parts.headers.get(header::HOST);
-        let host = host.and_then(|h| h.to_str().ok());
-        host.is_some_and(loopback)
-            .then_some(Self)
-            .ok_or(ApiError::REMOTE)
+        // Host is a DNS-rebinding guard, NOT an authenticated peer identity.
+        // Forwarded and X-Forwarded-* are deliberately never trusted here.
+        let mut hosts = parts.headers.get_all(header::HOST).iter();
+        let host = hosts.next().and_then(|h| h.to_str().ok());
+        if hosts.next().is_some() || !host.is_some_and(loopback) {
+            return Err(ApiError::REMOTE);
+        }
+        if !local_browser_context(&parts.headers, host.expect("validated above")) {
+            return Err(ApiError::CROSS_ORIGIN);
+        }
+        Ok(Self)
     }
 }
+
+/// The exact allowed HTTP authorities, optionally with a decimal port. Do not
+/// accept a prefix, a userinfo suffix, missing bracket, duplicate or invalid port.
 fn loopback(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or_default(),
-        None => host.split(':').next().unwrap_or_default(),
+    let (name, suffix) = if let Some(suffix) = host.strip_prefix("[::1]") {
+        ("[::1]", suffix)
+    } else if let Some((name, port)) = host.split_once(':') {
+        (name, &host[host.len() - port.len() - 1..])
+    } else {
+        (host, "")
     };
-    matches!(name, "localhost" | "127.0.0.1" | "::1")
+    (name.eq_ignore_ascii_case("localhost") || matches!(name, "127.0.0.1" | "[::1]"))
+        && (suffix.is_empty()
+            || suffix.strip_prefix(':').is_some_and(|port| {
+                !port.is_empty()
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+                    && port.parse::<u16>().is_ok()
+            }))
+}
+
+/// Block explicit cross-origin browser contexts before looking at private data.
+/// Fetch Metadata cannot authenticate non-browser clients. An authenticated
+/// external proxy must validate its own public origin before rewriting Host;
+/// absent Fetch Metadata we only accept an Origin matching the local authority.
+fn local_browser_context(headers: &axum::http::HeaderMap, host: &str) -> bool {
+    let mut sites = headers.get_all("sec-fetch-site").iter();
+    let site = sites.next();
+    if sites.next().is_some()
+        || site.is_some_and(|value| !matches!(value.to_str(), Ok("same-origin" | "none")))
+    {
+        return false;
+    }
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let Some(origin) = origin.to_str().ok().and_then(|origin| {
+        origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+    }) else {
+        return false;
+    };
+    // An opaque/null origin, arbitrary URL path, userinfo, multiple values or
+    // control characters cannot name the origin of a private browser request.
+    if origin.is_empty()
+        || origin.contains(['/', '?', '#', '@', ',', ' '])
+        || origin.parse::<axum::http::uri::Authority>().is_err()
+    {
+        return false;
+    }
+    // Modern same-origin browsers also work through a proxy that rewrites
+    // Host to localhost; it owns the externally visible scheme and authority.
+    matches!(
+        site.and_then(|value| value.to_str().ok()),
+        Some("same-origin")
+    ) || (loopback(origin) && origin.eq_ignore_ascii_case(host))
 }
 
 /// An answer that no one is to keep.

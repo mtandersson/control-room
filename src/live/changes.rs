@@ -168,7 +168,11 @@ async fn changes(_: Local, State(service): State<Service>) -> Response {
         Some((Ok::<_, Infallible>(event), listener))
     });
     // nginx would otherwise keep the events until it has a buffer full.
-    ([("x-accel-buffering", "no")], Sse::new(events)).into_response()
+    (
+        [("x-accel-buffering", "no"), ("cache-control", "no-store")],
+        Sse::new(events),
+    )
+        .into_response()
 }
 
 pub(super) fn router(collector: Arc<Collector>, closing: watch::Receiver<bool>) -> Router {
