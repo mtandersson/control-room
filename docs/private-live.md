@@ -184,7 +184,7 @@ A source that fails three times in a row is named in the log with the kind of
 failure, such as `HTTP 503` or `no answer in time`, and again when it answers.
 `GET /health/live` returns HTTP 200 while the process serves requests,
 with `status: "ok"`, `mode: "private-live"` and `failing_sources` (a
-non-negative count of hosts with repeated transport failures). `GET /health/ready`
+non-negative count of hosts with repeated transport failures or explicit direct-source cooldowns). `GET /health/ready`
 keeps those fields and additionally checks the actual database readers, required
 schema and representative table reads with a two-second deadline. It returns 503
 and `status: "unavailable"` when the retained data cannot be read. The check is
@@ -202,6 +202,62 @@ proof of measurement coverage, and the map's last completed attempt is not
 all its unrelated sources. The background's last failure describes its local
 scheduler/operation error, not every provider answer. See Coverage and
 individual series for actual values, source-specific availability and age.
+
+Direct supplemental Energinet physical-flow requests share one gate for
+`api.energidataservice.dk`. A real HTTP 429 pauses only this reader; valid
+`Retry-After` seconds or HTTP dates are lower bounds, combined with a fallback
+of 15, 30, 60 and then 120 minutes for successive rate limits. No valid longer
+hint is capped. A different failure while retrying is not recovery; a successful
+complete HTTP answer clears the explicit pause. Existing stored values remain
+available, and skipping a paused request creates no completed fetch or measured
+coverage. The readiness source count includes this reported/unresolved pause
+until recovery. Rebase/Grid, other operators and historical jobs retain their
+own limits.
+
+Schema 6 stores only the exact host, UTC not-before deadline, bounded retry
+streak and whether an outcome remains uncertain. Before a request, a durable
+reservation has no automatic expiry: interrupted requests or a crash before
+committing the actual response cannot prove a safe upper bound. The actual
+known deadline replaces it on response; a successful answer removes it. A normal
+preflight cancelled before any network attempt restores its previous state.
+In-process
+checks require both wall and monotonic time to reach the deadline. Restart uses
+the persisted absolute UTC deadline (requires a reasonably correct system
+clock). The existing SQLite WAL/`synchronous=NORMAL` durability contract protects
+ordinary process interruptions and restarts, not all OS/power failures: a
+sudden power failure can lose a recent committed write. Older failure markers
+without explicit state, and a startup without
+durable storage, receive a conservative initial 15-minute pause. If a durable
+reservation cannot be written the request is skipped; if writing an observed
+response deadline fails, the current process retains the longer known delay,
+while restart preserves the unresolved, fail-closed reservation. The warning
+`unresolved interrupted direct request` means that only this direct source is
+paused until operator verification. No other source or historical data is
+blocked. If a provider-confirmed safe UTC retry time can be established, stop
+the server, take a verified SQLite snapshot following the recovery procedure,
+and use the SQLite CLI on the stopped database to replace the unresolved
+sentinel with that verified Unix UTC second. Do not clear a known deadline early
+or automatically reset an unresolved row. The sentinel row is identified by
+`host='api.energidataservice.dk' AND uncertain=1 AND not_before_s=8210266876799`
+(the last representable whole UTC second; verify the row first). Preserve the
+streak and uncertainty. For example, in the SQLite CLI, bind
+`:verified_safe_utc_seconds` to the independently verified future UTC second,
+then run this guarded statement on the stopped, backed-up database:
+
+```sql
+UPDATE source_cooldowns SET not_before_s=:verified_safe_utc_seconds
+WHERE host='api.energidataservice.dk' AND uncertain=1
+  AND not_before_s=8210266876799
+  AND typeof(:verified_safe_utc_seconds)='integer'
+  AND :verified_safe_utc_seconds > unixepoch()
+  AND :verified_safe_utc_seconds < 8210266876799;
+SELECT changes();
+```
+
+Exactly one changed row is expected. After restart the gate waits for that
+verified time, then a successful response clears the state normally. If a safe time cannot be
+verified, leave the direct reader paused. No raw headers, URL queries,
+credentials or provider payloads enter this state.
 
 A stopped or stalled worker is a degradation, not an automatic restart signal.
 The map dispatcher is considered stalled after two minutes without a tick or

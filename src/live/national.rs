@@ -123,6 +123,8 @@ pub(super) struct Exchanges {
     pub epias: Option<Post>,
     /// Asks Elma for earlier days than its page has.
     pub elma: Option<elma::Call>,
+    /// The one direct rate-limited supplemental border-flow reader.
+    pub energinet: Option<super::energinet_limit::Reader>,
 }
 
 /// Reads a series that is neither the Grid API's nor ENTSO-E's; the outer

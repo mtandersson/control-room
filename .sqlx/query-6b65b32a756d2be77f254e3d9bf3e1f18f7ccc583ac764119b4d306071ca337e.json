@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO source_cooldowns(host,not_before_s,streak,uncertain)\n                 VALUES('api.energidataservice.dk',?1,?2,?3)\n                 ON CONFLICT(host) DO UPDATE SET not_before_s=excluded.not_before_s,\n                 streak=excluded.streak,uncertain=excluded.uncertain",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6b65b32a756d2be77f254e3d9bf3e1f18f7ccc583ac764119b4d306071ca337e"
+}

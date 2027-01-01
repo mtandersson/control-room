@@ -10,6 +10,7 @@ mod choice;
 mod collect;
 mod coverage;
 mod elma;
+mod energinet_limit;
 mod entsoe;
 mod epias;
 mod europe;
@@ -202,7 +203,15 @@ pub async fn router_with_health(
     let (fetch, post, exchanges) = if offline {
         (net::no_fetch(), net::no_post(), Default::default())
     } else {
-        net::network(grid_key, fingrid_key, entsoe_key, epias)?
+        net::network(
+            store.clone(),
+            durable,
+            grid_key,
+            fingrid_key,
+            entsoe_key,
+            epias,
+        )
+        .await?
     };
     let pace = Arc::new(grid::Pace::new(keyed));
     let collect = fetch.clone();

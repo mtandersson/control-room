@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM source_cooldowns WHERE host='api.energidataservice.dk'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "332fda66181747339f953125414df0be66d2747364101135647bd7dd407616a6"
+}

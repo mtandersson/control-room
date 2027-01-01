@@ -380,13 +380,24 @@ impl Collector {
         Ok(cache)
     }
 
+    fn energinet_reader(&self, spec: &Spec) -> Option<&super::energinet_limit::Reader> {
+        (spec.own == Some(Source::Energinet))
+            .then_some(self.exchanges.energinet.as_ref())
+            .flatten()
+    }
+
+    fn source_blocked(&self, spec: &Spec, now: DateTime<Utc>) -> bool {
+        self.energinet_reader(spec)
+            .is_some_and(|reader| reader.blocked(now))
+    }
+
     /// The next series to read: those of the zones shown in most detail first,
     /// then untried ones in priority order, then the one that has been due
     /// longest. The clock on the wall decides, because it goes on while a
     /// computer sleeps.
     pub fn due(&self, cache: &Cache, now: DateTime<Utc>) -> Option<&Spec> {
         let waiting = self.specs.iter().filter_map(|spec| {
-            if !spec.eligible(self.keys, &self.access) {
+            if !spec.eligible(self.keys, &self.access) || self.source_blocked(spec, now) {
                 return None;
             }
             let entry = cache.entries.get(&spec.id);
@@ -405,7 +416,17 @@ impl Collector {
 
     /// Reads the series `back` from now. The Grid API is the
     /// fallback when ENTSO-E fails, has nothing or has only outdated flows.
+    #[cfg(test)]
     async fn read(&self, spec: &Spec, back: Duration) -> Option<Reply> {
+        self.read_with(spec, back, None).await
+    }
+
+    async fn read_with(
+        &self,
+        spec: &Spec,
+        back: Duration,
+        reserved: Option<&Fetch>,
+    ) -> Option<Reply> {
         if !spec.eligible(self.keys, &self.access) {
             return None;
         }
@@ -417,7 +438,11 @@ impl Collector {
                     spec.permitted(false, &self.access).then_some(())?;
                     sources::elpriset(&self.fetch, &spec.area, &days, now).await
                 }
-                _ => source.read(&self.fetch, &spec.area, back, now).await,
+                _ => {
+                    source
+                        .read(reserved.unwrap_or(&self.fetch), &spec.area, back, now)
+                        .await
+                }
             };
             return series.map(|series| Reply {
                 series,
@@ -543,6 +568,25 @@ impl Collector {
         if !spec.eligible(self.keys, &self.access) {
             return false;
         }
+        // The only direct Energinet transport is a one-use reserved fetch.
+        // If a concurrent caller, a persisted deadline or a failed local
+        // reservation prevents the request, release the shared claim without
+        // fabricating a failed fetch marker or changing coverage.
+        let reserved = if let Some(reader) = self.energinet_reader(spec) {
+            let Some(fetch) = reader.reserve().await else {
+                let mut cache = self.cache.lock().await;
+                for shared in self.sharing(spec) {
+                    let entry = cache.entries.entry(shared.id.clone()).or_default();
+                    entry.reading = false;
+                    entry.requested = None;
+                    entry.awaited = false;
+                }
+                return false;
+            };
+            Some(fetch)
+        } else {
+            None
+        };
         let asked = Utc::now();
         if spec.own == Some(Source::Elpriset) && self.missing_prices(spec, asked).await.is_empty() {
             // Nothing to fill in for now.
@@ -578,7 +622,11 @@ impl Collector {
             (back, requested, tried, back >= missing)
         };
         let mut tried = tried.filter(|_| !whole);
-        let result = self.read(spec, back).await;
+        let result = self.read_with(spec, back, reserved.as_deref()).await;
+        let unattempted = match reserved {
+            Some(reserved) => reserved.cancel_unused().await,
+            None => false,
+        };
         let mut failed = result.as_ref().is_none_or(|reply| reply.partial);
         let mut rights_filtered = false;
         let now = Utc::now();
@@ -629,7 +677,11 @@ impl Collector {
                 }
             }
             None if spec.eligible(self.keys, &self.access) => {
-                self.store.save_failure(&spec.job, now).await
+                if unattempted {
+                    failed = false;
+                } else {
+                    self.store.save_failure(&spec.job, now).await;
+                }
             }
             None => {
                 rights_filtered = true;
@@ -705,7 +757,11 @@ impl Collector {
                 .specs
                 .iter()
                 .filter(|spec| {
-                    spec.eligible(self.keys, &self.access) && (on_map(spec) || spec.first)
+                    spec.eligible(self.keys, &self.access)
+                        && !self
+                            .energinet_reader(spec)
+                            .is_some_and(|reader| reader.remaining(Utc::now()) > Duration::zero())
+                        && (on_map(spec) || spec.first)
                 })
                 .all(|spec| {
                     cache
@@ -840,14 +896,22 @@ impl Collector {
             .filter(|s| s.eligible(self.keys, &self.access) && shown(s));
         let mut reads: Vec<Duration> = specs
             .filter(|s| jobs.insert(&s.job))
-            .map(|s| match cache.entries.get(&s.id) {
-                Some(Entry {
-                    due: Some(due),
-                    reading: false,
-                    ..
-                }) if !passed(s, *due, now) => *due - now,
-                // Being read, or about to be.
-                _ => Duration::zero(),
+            .map(|s| {
+                let cooldown = self
+                    .energinet_reader(s)
+                    .map_or(Duration::zero(), |reader| reader.remaining(now));
+                if cooldown > Duration::zero() {
+                    return cooldown.min(interval);
+                }
+                match cache.entries.get(&s.id) {
+                    Some(Entry {
+                        due: Some(due),
+                        reading: false,
+                        ..
+                    }) if !passed(s, *due, now) => *due - now,
+                    // Being read, or about to be.
+                    _ => Duration::zero(),
+                }
             })
             .collect();
         reads.sort_unstable();
@@ -907,6 +971,7 @@ pub(super) mod tests {
         let exchanges = Exchanges {
             epias,
             elma: Some(super::super::elma::fake_call()),
+            ..Default::default()
         };
         Collector::new(fetch, exchanges, keys, true, pace, store)
     }
