@@ -237,6 +237,17 @@ pub struct Store {
     unsaved: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
     /// The file is only read, see [`Store::only_read`].
     only_read: bool,
+    writes: Arc<Mutex<WriteHealth>>,
+}
+
+/// The latest actual database operation, not a sensor value or a provider's
+/// promise of complete coverage. All timestamps here are since this process started.
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) struct WriteHealth {
+    pub last_committed_at: Option<DateTime<Utc>>,
+    pub last_answer_saved_at: Option<DateTime<Utc>>,
+    pub last_failed_at: Option<DateTime<Utc>>,
+    pub failed: bool,
 }
 
 fn time(seconds: i64) -> Result<DateTime<Utc>, sqlx::Error> {
@@ -287,7 +298,12 @@ impl Store {
             .filename(path)
             .foreign_keys(false);
         let mut connection = SqliteConnection::connect_with(&plain).await?;
-        let prepared = prepare(&mut connection, path, MIGRATIONS).await;
+        let prepared = async {
+            prepare(&mut connection, path, MIGRATIONS).await?;
+            verify_current_schema(&mut connection).await?;
+            Ok::<_, OpenError>(())
+        }
+        .await;
         connection.close().await?;
         prepared?;
         eprintln!("Database schema version {}.", MIGRATIONS.len());
@@ -303,6 +319,7 @@ impl Store {
                 .await?,
             unsaved: Arc::default(),
             only_read: false,
+            writes: Arc::default(),
         })
     }
 
@@ -314,13 +331,57 @@ impl Store {
             .max_lifetime(None)
             .connect_with(SqliteConnectOptions::new().in_memory(true))
             .await?;
-        prepare(&mut *only.acquire().await?, Path::new(""), MIGRATIONS).await?;
+        {
+            let mut connection = only.acquire().await?;
+            prepare(&mut connection, Path::new(""), MIGRATIONS).await?;
+            verify_current_schema(&mut connection).await?;
+        }
         Ok(Self {
             writer: only.clone(),
             readers: only,
             unsaved: Arc::default(),
             only_read: false,
+            writes: Arc::default(),
         })
+    }
+
+    /// A small, bounded check of the actual reader connection. Do not write a
+    /// probe record or scan the retained history, even on a large database.
+    pub(crate) async fn readable(&self, deadline: std::time::Duration) -> bool {
+        tokio::time::timeout(deadline, async {
+            let mut connection = self.readers.acquire().await?;
+            verify_current_schema(&mut connection).await
+        })
+        .await
+        .is_ok_and(|result| result.is_ok())
+    }
+
+    pub(crate) fn write_health(&self) -> WriteHealth {
+        *self.writes.lock().expect("never held across a panic")
+    }
+
+    pub(crate) fn unpersisted_jobs(&self) -> usize {
+        if self.only_read {
+            return 0;
+        }
+        self.unsaved
+            .lock()
+            .expect("never held across a panic")
+            .len()
+    }
+
+    fn record_write(&self, succeeded: bool, answer: bool) {
+        let mut writes = self.writes.lock().expect("never held across a panic");
+        let now = Utc::now();
+        writes.failed = !succeeded;
+        if succeeded {
+            writes.last_committed_at = Some(now);
+            if answer {
+                writes.last_answer_saved_at = Some(now);
+            }
+        } else {
+            writes.last_failed_at = Some(now);
+        }
     }
 
     pub(crate) fn is_read_only(&self) -> bool {
@@ -349,6 +410,23 @@ impl Store {
         if self.only_read {
             return Ok(());
         }
+        let result = self
+            .try_save_frequency(area, source, job, samples, now)
+            .await;
+        if result.is_err() {
+            self.record_write(false, true);
+        }
+        result
+    }
+
+    async fn try_save_frequency(
+        &self,
+        area: &str,
+        source: &str,
+        job: &str,
+        samples: &[Value],
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
         let mut minutes = BTreeMap::new();
         for sample in samples.iter().filter(|v| {
             v.start <= now
@@ -383,7 +461,7 @@ impl Store {
             failed=0,covered_from_s=NULL,covered_to_s=NULL")
             .bind(job).bind(now.timestamp()).execute(&mut *tx).await?;
         tx.commit().await?;
-        self.noted(job, now, Ok(()));
+        self.noted(job, now, Ok(()), true);
         Ok(())
     }
 
@@ -438,7 +516,7 @@ impl Store {
         if self.only_read {
             return self.remember_failed(job, now);
         }
-        self.noted(job, now, self.try_save(&answer, now, fill_only).await);
+        self.noted(job, now, self.try_save(&answer, now, fill_only).await, true);
     }
 
     /// Notes that a source did not answer. What it gave earlier stays.
@@ -454,7 +532,7 @@ impl Store {
         )
         .execute(&self.writer)
         .await;
-        self.noted(job, now, result.map(|_| ()));
+        self.noted(job, now, result.map(|_| ()), false);
     }
 
     fn remember_failed(&self, job: &str, now: DateTime<Utc>) {
@@ -462,7 +540,8 @@ impl Store {
         unsaved.insert(job.to_owned(), now);
     }
 
-    fn noted(&self, job: &str, now: DateTime<Utc>, result: Result<(), sqlx::Error>) {
+    fn noted(&self, job: &str, now: DateTime<Utc>, result: Result<(), sqlx::Error>, answer: bool) {
+        self.record_write(result.is_ok(), answer);
         match result {
             Ok(()) => {
                 let mut unsaved = self.unsaved.lock().expect("never held across a panic");
@@ -724,6 +803,52 @@ impl Store {
         .await
         .unwrap();
     }
+}
+
+/// Validate required tables/columns, migration records and schema objects.
+/// Reading one row per table exercises real storage without scanning history.
+/// This is deliberately not a replacement for a full integrity/backup check.
+async fn verify_current_schema(connection: &mut SqliteConnection) -> Result<(), sqlx::Error> {
+    let id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut *connection)
+        .await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    let invalid = || sqlx::Error::Protocol("database schema is incomplete or inconsistent".into());
+    if id != APPLICATION_ID || version != MIGRATIONS.len() as i64 {
+        return Err(invalid());
+    }
+    // The small migration ledger must have every version exactly once.
+    let versions: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM schema_migrations ORDER BY version LIMIT ?")
+            .bind(version + 1)
+            .fetch_all(&mut *connection)
+            .await?;
+    if !versions.iter().copied().eq(1..=version) {
+        return Err(invalid());
+    }
+    let objects: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE
+        (type='trigger' AND name='observations_do_not_overlap' AND tbl_name='observations') OR
+        (type='index' AND name='observations_reported_extrema' AND tbl_name='observations')",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if objects != 2 {
+        return Err(invalid());
+    }
+    // Explicit column lists must be in sync with the current migration schema.
+    for query in [
+        "SELECT id,measure,area_kind,area,to_area,variant,source,unit FROM series LIMIT 1",
+        "SELECT series_id,start_s,end_s,value,estimated,written_s FROM observations LIMIT 1",
+        "SELECT job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s FROM fetches LIMIT 1",
+        "SELECT area,source,minute_s,measured_ns,hz FROM frequency_samples LIMIT 1",
+        "SELECT version,applied_s,app_version FROM schema_migrations LIMIT 1",
+    ] {
+        sqlx::query(query).fetch_optional(&mut *connection).await?;
+    }
+    Ok(())
 }
 
 async fn prepare(
@@ -1453,6 +1578,53 @@ mod tests {
             }
         }
         assert_eq!(all(&Store::open(&copy).await.unwrap()).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn write_health_reports_failure_and_recovery_without_a_probe_write() {
+        let (_dir, store) = fresh().await;
+        assert!(store.write_health().last_committed_at.is_none());
+        assert!(store.readable(std::time::Duration::from_secs(1)).await);
+        // A simulated unavailable writer does not prevent cache reads.
+        sqlx::query("PRAGMA query_only=ON")
+            .execute(&store.writer)
+            .await
+            .unwrap();
+        store.save_failure("synthetic/write", at(0)).await;
+        let report = store.write_health();
+        assert!(report.failed);
+        assert!(report.last_failed_at.is_some());
+        assert_eq!(store.unpersisted_jobs(), 1);
+        assert!(store.readable(std::time::Duration::from_secs(1)).await);
+        sqlx::query("PRAGMA query_only=OFF")
+            .execute(&store.writer)
+            .await
+            .unwrap();
+        store.save_failure("synthetic/write", at(1)).await;
+        let report = store.write_health();
+        assert!(!report.failed);
+        assert!(report.last_failed_at.is_some());
+        assert!(report.last_committed_at.is_some());
+        assert!(report.last_answer_saved_at.is_none());
+        assert_eq!(store.unpersisted_jobs(), 0);
+        // A source answer, including an empty reply, is a different timestamp
+        // from the successful persistence of a failed source attempt.
+        store
+            .save(Answer::new("synthetic/write", Vec::new()), at(2))
+            .await;
+        assert!(store.write_health().last_answer_saved_at.is_some());
+        // Simulate SQLITE_FULL in an isolated file, not actual host disk exhaustion.
+        let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .fetch_one(&store.writer)
+            .await
+            .unwrap();
+        sqlx::query(AssertSqlSafe(format!("PRAGMA max_page_count={pages}")))
+            .execute(&store.writer)
+            .await
+            .unwrap();
+        store.save_failure(&"x".repeat(1_000_000), at(3)).await;
+        assert!(store.write_health().failed);
+        assert!(store.readable(std::time::Duration::from_secs(1)).await);
     }
 
     #[tokio::test]

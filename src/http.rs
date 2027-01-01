@@ -23,9 +23,17 @@ pub fn router() -> Router {
 }
 
 pub fn router_with_basemap(basemap: Basemap) -> Router {
+    base_router(basemap).route("/health/ready", get(health))
+}
+
+/// The executable serves readiness from its actual live store and workers.
+pub fn router_with_health(basemap: Basemap, health: live::Health) -> Router {
+    base_router(basemap).merge(health.router())
+}
+
+fn base_router(basemap: Basemap) -> Router {
     Router::new()
         .route("/health/live", get(health))
-        .route("/health/ready", get(health))
         .route("/api/v1/zones", get(zones))
         .merge(crate::basemap::router(basemap))
         .method_not_allowed_fallback(|| async { ApiError::METHOD })
@@ -65,14 +73,16 @@ struct HealthResponse {
     status: &'static str,
 }
 
-/// Always a success while the server runs: restarting it does not help against a
-/// source that is down.
-async fn health() -> Json<HealthResponse> {
-    Json(HealthResponse {
-        failing_sources: live::failing_sources(),
-        mode: "private-live",
-        status: "ok",
-    })
+/// Process liveness. A source outage is not a reason to restart.
+async fn health() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(HealthResponse {
+            failing_sources: live::failing_sources(),
+            mode: "private-live",
+            status: "ok",
+        }),
+    )
 }
 
 async fn static_asset(method: Method, uri: Uri, headers: HeaderMap) -> Response {

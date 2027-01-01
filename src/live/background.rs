@@ -41,9 +41,16 @@ pub(super) async fn power(
     closing: watch::Receiver<bool>,
     recent: bool,
     backfill: Option<super::backfill::Backfill>,
+    worker: super::health::Worker,
 ) {
     run_power(
-        collector, reader, deferred, closing, PAUSE, recent, backfill,
+        collector,
+        reader,
+        deferred,
+        (closing, worker),
+        PAUSE,
+        recent,
+        backfill,
     )
     .await;
 }
@@ -52,7 +59,7 @@ async fn run_power(
     collector: Arc<Collector>,
     reader: Power,
     deferred: Arc<AtomicBool>,
-    mut closing: watch::Receiver<bool>,
+    (mut closing, worker): (watch::Receiver<bool>, super::health::Worker),
     pause: Duration,
     recent: bool,
     mut backfill: Option<super::backfill::Backfill>,
@@ -64,6 +71,7 @@ async fn run_power(
         let mut turn = 0u8;
         loop {
             tokio::time::sleep(pause).await;
+            worker.beat();
             if !collector.ready_for_background().await {
                 continue;
             }
@@ -74,10 +82,14 @@ async fn run_power(
                 && (!recent || turn == 0)
             {
                 match history.step(&collector, &reader, &deferred).await {
-                    Ok(true) => continue,
+                    Ok(true) => {
+                        worker.completed(false);
+                        continue;
+                    }
                     Ok(false) if !deferred.load(std::sync::atomic::Ordering::Relaxed) => {}
                     Ok(false) => continue,
                     Err(error) => {
+                        worker.completed(true);
                         eprintln!("Background history: cannot read local state: {error}");
                         continue;
                     }
@@ -100,6 +112,7 @@ async fn run_power(
                         .await
                     {
                         Ok(true) => {
+                            worker.completed(false);
                             used = true;
                             break;
                         }
@@ -109,6 +122,7 @@ async fn run_power(
                             break;
                         }
                         Err(error) => {
+                            worker.completed(true);
                             eprintln!("Background frequency: cannot read local state: {error}");
                             used = true;
                             break;
@@ -128,10 +142,14 @@ async fn run_power(
                     .background_origin(task.entity, task.zone, task.origin, &deferred)
                     .await
                 {
-                    Ok(true) => break,
+                    Ok(true) => {
+                        worker.completed(false);
+                        break;
+                    }
                     Ok(false) if !deferred.load(std::sync::atomic::Ordering::Relaxed) => continue,
                     Ok(false) => break,
                     Err(error) => {
+                        worker.completed(true);
                         eprintln!("Background power: cannot read local state: {error}");
                         break;
                     }
@@ -250,7 +268,10 @@ mod tests {
             Arc::new(map),
             reader,
             Arc::default(),
-            closing,
+            (
+                closing,
+                super::super::health::Worker::new(true, Duration::from_secs(30)),
+            ),
             Duration::from_millis(1),
             true,
             None,
@@ -331,7 +352,10 @@ mod tests {
             Arc::new(map),
             reader,
             deferred,
-            closing,
+            (
+                closing,
+                super::super::health::Worker::new(true, Duration::from_secs(30)),
+            ),
             Duration::from_millis(1),
             true,
             None,
@@ -381,7 +405,10 @@ mod tests {
             Arc::new(map),
             reader,
             Arc::default(),
-            closing,
+            (
+                closing,
+                super::super::health::Worker::new(true, Duration::from_secs(30)),
+            ),
             Duration::from_millis(1),
             true,
             None,
