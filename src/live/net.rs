@@ -1,7 +1,10 @@
 //! The one way out to the sources, and what every view's route has in common.
-use super::grid;
 use super::national::Exchanges;
 use super::reach::{Failure, REACH};
+use super::{
+    energinet_limit::{self, Reader as EnerginetReader, TransportFailure},
+    grid,
+};
 use crate::error::ApiError;
 use crate::rights::{Confidential, Credit, Operation, RightsKey, Viewer, private_live_registry};
 use axum::{
@@ -36,26 +39,41 @@ pub(super) fn no_post() -> Post {
     Arc::new(|_, _| Box::pin(async { None }))
 }
 
-pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
-    async fn read(client: &Client, request: reqwest::Request) -> Result<Vec<u8>, Failure> {
-        let failure = |error| Failure::of(&error);
-        let mut response = client.execute(request).await.map_err(failure)?;
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(Failure::Status(response.status().as_u16()));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(failure)? {
-            if body.len() + chunk.len() > MAX_BODY {
-                return Err(Failure::TooLarge);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+async fn read_response(
+    client: &Client,
+    request: reqwest::Request,
+) -> Result<Vec<u8>, TransportFailure> {
+    let failure = |error| TransportFailure::from(Failure::of(&error));
+    let mut response = client.execute(request).await.map_err(failure)?;
+    if response.status() != reqwest::StatusCode::OK {
+        let status = response.status().as_u16();
+        // Keep only transient scheduling headers and only for the exact
+        // 429 outcome; no header is logged or stored as received.
+        return Err(TransportFailure {
+            failure: Failure::Status(status),
+            retry_after: (status == 429)
+                .then(|| response.headers().get(header::RETRY_AFTER).cloned())
+                .flatten(),
+            server_date: (status == 429)
+                .then(|| response.headers().get(header::DATE).cloned())
+                .flatten(),
+        });
     }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failure)? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(Failure::TooLarge.into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+pub(super) async fn body_of(request: reqwest::RequestBuilder) -> Option<Vec<u8>> {
     let (client, request) = request.build_split();
     let request = request.ok()?;
     let host = request.url().host_str()?.to_owned();
-    let body = read(&client, request).await;
+    let body = read_response(&client, request).await.map_err(|e| e.failure);
     REACH.log(&host, reached(&host, &body));
     body.ok()
 }
@@ -70,7 +88,9 @@ fn reached(host: &str, body: &Result<Vec<u8>, Failure>) -> Result<(), Failure> {
     }
 }
 
-pub(super) fn network(
+pub(super) async fn network(
+    store: crate::store::Store,
+    durable: bool,
     grid_key: Option<Confidential<String>>,
     fingrid_key: Option<Confidential<String>>,
     entsoe_key: Option<Confidential<String>>,
@@ -82,9 +102,26 @@ pub(super) fn network(
         .timeout(std::time::Duration::from_secs(30))
         .user_agent("control-room")
         .build()?;
+    let client_for_energinet = client.clone();
+    let transport: energinet_limit::Transport = Arc::new(move |url| {
+        let client = client_for_energinet.clone();
+        Box::pin(async move {
+            let request = client
+                .get(url)
+                .build()
+                .map_err(|error| TransportFailure::from(Failure::of(&error)))?;
+            read_response(&client, request).await
+        })
+    });
+    let energinet = if super::collect::allowed("energinet", "physical-flow").is_some() {
+        Some(EnerginetReader::restore(store, durable, transport, &REACH).await)
+    } else {
+        None
+    };
     let exchanges = Exchanges {
         epias: epias.map(|login| super::epias::post(client.clone(), login)),
         elma: Some(super::elma::call(client.clone())),
+        energinet,
     };
     let key = grid_key.map(Arc::new);
     let fingrid_key = fingrid_key.map(Arc::new);
@@ -101,6 +138,11 @@ pub(super) fn network(
         Box::pin(body_of(request))
     });
     let fetch: Fetch = Arc::new(move |url: Url| {
+        // Direct Energinet is only contacted through its reserved source
+        // reader below. The generic transport must not bypass that gate.
+        if url.host_str() == Some(energinet_limit::HOST) {
+            return Box::pin(async { None });
+        }
         let mut request = client.get(url.clone());
         // Each key goes to its own origin only.
         if let (Some(grid::HOST), Some(key)) = (url.host_str(), key.as_ref()) {
@@ -392,6 +434,53 @@ mod tests {
         assert_eq!(reached("api.example", &missing), Err(Failure::Status(404)));
         let down = Err(Failure::Status(503));
         assert_eq!(reached(ELPRISET, &down), Err(Failure::Status(503)));
+    }
+
+    #[tokio::test]
+    async fn real_http_transport_preserves_429_scheduling_headers_only() {
+        let app = axum::Router::new()
+            .route(
+                "/limited",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [
+                            (header::RETRY_AFTER, "7200"),
+                            (header::DATE, "Fri, 01 Jan 2027 12:00:00 GMT"),
+                        ],
+                        "synthetic",
+                    )
+                }),
+            )
+            .route(
+                "/busy",
+                get(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "9000")],
+                        "synthetic",
+                    )
+                }),
+            )
+            .route("/ok", get(|| async { "synthetic body" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let request = |path: &str| client.get(format!("{address}{path}")).build().unwrap();
+        let error = read_response(&client, request("/limited"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.failure, Failure::Status(429));
+        assert_eq!(error.retry_after.unwrap(), "7200");
+        assert_eq!(error.server_date.unwrap(), "Fri, 01 Jan 2027 12:00:00 GMT");
+        let error = read_response(&client, request("/busy")).await.unwrap_err();
+        assert_eq!(error.failure, Failure::Status(503));
+        assert!(error.retry_after.is_none() && error.server_date.is_none());
+        assert_eq!(
+            read_response(&client, request("/ok")).await.unwrap(),
+            b"synthetic body"
+        );
     }
 
     #[tokio::test]

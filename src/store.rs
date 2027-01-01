@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0003_observation_extrema.sql"),
     include_str!("migrations/0004_frequency_samples.sql"),
     include_str!("migrations/0005_grid_interval_provenance.sql"),
+    include_str!("migrations/0006_direct_source_cooldowns.sql"),
 ];
 /// The first version that keeps a list of them.
 const LISTED_FROM: i64 = 2;
@@ -239,6 +240,14 @@ fn backfill_markers(rows: Vec<BackfillMarker>) -> Result<BTreeMap<String, Fetche
         );
     }
     Ok(states)
+}
+
+/// Explicit operational deadline for the direct supplemental flow source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CooldownRecord {
+    pub not_before: DateTime<Utc>,
+    pub streak: i64,
+    pub uncertain: bool,
 }
 
 /// One answer from a source, stored as a whole or not at all.
@@ -588,6 +597,53 @@ impl Store {
             return self.remember_failed(job, now);
         }
         self.noted(job, now, self.try_save(&answer, now, fill_only).await, true);
+    }
+
+    /// Read only the fixed direct-source cooldown, independent of fetch markers.
+    pub(crate) async fn source_cooldown(&self) -> Result<Option<CooldownRecord>, sqlx::Error> {
+        let row = sqlx::query!(
+            r#"SELECT not_before_s,streak,uncertain AS "uncertain: bool"
+             FROM source_cooldowns WHERE host='api.energidataservice.dk'"#
+        )
+        .fetch_optional(&self.readers)
+        .await?;
+        row.map(|row| {
+            Ok(CooldownRecord {
+                not_before: time(row.not_before_s)?,
+                streak: row.streak,
+                uncertain: row.uncertain,
+            })
+        })
+        .transpose()
+    }
+
+    /// Save a real operational deadline (or clear it on transport recovery).
+    /// No source fetch marker or observation is created by this write.
+    pub(crate) async fn set_source_cooldown(&self, state: Option<CooldownRecord>) -> bool {
+        if self.only_read {
+            return false;
+        }
+        let now = Utc::now();
+        let result = if let Some(state) = state {
+            sqlx::query!(
+                "INSERT INTO source_cooldowns(host,not_before_s,streak,uncertain)
+                 VALUES('api.energidataservice.dk',?1,?2,?3)
+                 ON CONFLICT(host) DO UPDATE SET not_before_s=excluded.not_before_s,
+                 streak=excluded.streak,uncertain=excluded.uncertain",
+                state.not_before.timestamp(),
+                state.streak,
+                state.uncertain,
+            )
+            .execute(&self.writer)
+            .await
+        } else {
+            sqlx::query!("DELETE FROM source_cooldowns WHERE host='api.energidataservice.dk'")
+                .execute(&self.writer)
+                .await
+        };
+        let ok = result.is_ok();
+        self.noted("source-cooldown/energinet", now, result.map(|_| ()), false);
+        ok
     }
 
     /// Notes that a source did not answer. What it gave earlier stays.
@@ -993,6 +1049,7 @@ async fn verify_current_schema(connection: &mut SqliteConnection) -> Result<(), 
         "SELECT job,attempted_s,succeeded_s,failed,covered_from_s,covered_to_s FROM fetches LIMIT 1",
         "SELECT area,source,minute_s,measured_ns,hz FROM frequency_samples LIMIT 1",
         "SELECT version,applied_s,app_version FROM schema_migrations LIMIT 1",
+        "SELECT host,not_before_s,streak,uncertain FROM source_cooldowns LIMIT 1",
     ] {
         sqlx::query(query).fetch_optional(&mut *connection).await?;
     }
@@ -1876,7 +1933,8 @@ mod tests {
                 (2, true, own.clone()),
                 (3, true, own.clone()),
                 (4, true, own.clone()),
-                (5, true, own.clone())
+                (5, true, own.clone()),
+                (6, true, own.clone())
             ]
         );
         store.writer.close().await;
@@ -1890,6 +1948,7 @@ mod tests {
                 MIGRATIONS[2],
                 MIGRATIONS[3],
                 MIGRATIONS[4],
+                MIGRATIONS[5],
                 last,
             ]
         };
@@ -1936,14 +1995,15 @@ mod tests {
                 (3, true, own.clone()),
                 (4, true, own.clone()),
                 (5, true, own.clone()),
-                (6, true, own)
+                (6, true, own.clone()),
+                (7, true, own)
             ]
         );
         connection.close().await.unwrap();
 
         // The file is now too new for this version.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(6))));
-        let copy = dir.path().join("db.sqlite.v5.bak");
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(7))));
+        let copy = dir.path().join("db.sqlite.v6.bak");
         assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
@@ -2043,6 +2103,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_six_preserves_legacy_rows_and_persists_only_retry_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        prepare(&mut connection, &path, &MIGRATIONS[..5])
+            .await
+            .unwrap();
+        sqlx::raw_sql("INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW'); INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) VALUES(1,1800000000,1800000900,0,0,123,0);")
+            .execute(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+        let store = Store::open(&path).await.unwrap();
+        assert!(dir.path().join("db.sqlite.v5.bak").is_file());
+        assert!(store.source_cooldown().await.unwrap().is_none());
+        let rows: Vec<(i64, i64, f64, i64, bool)> = sqlx::query_as(
+            "SELECT start_s,end_s,value,written_s,grid_interval_unverified FROM observations",
+        )
+        .fetch_all(&store.readers)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(1800000000, 1800000900, 0., 123, false)]);
+        let state = CooldownRecord {
+            not_before: DateTime::from_timestamp(1800010000, 0).unwrap(),
+            streak: 2,
+            uncertain: false,
+        };
+        assert!(store.set_source_cooldown(Some(state)).await);
+        store.close().await;
+        let offline = Store::open_read_only(&path).await.unwrap();
+        assert_eq!(offline.source_cooldown().await.unwrap(), Some(state));
+        assert!(!offline.set_source_cooldown(None).await);
+        assert_eq!(offline.source_cooldown().await.unwrap(), Some(state));
+        offline.close().await;
+        let backup = SqliteConnectOptions::new()
+            .filename(dir.path().join("db.sqlite.v5.bak"))
+            .read_only(true);
+        let mut previous = SqliteConnection::connect_with(&backup).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut previous)
+            .await
+            .unwrap();
+        assert_eq!(version, 5);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM observations WHERE value=0 AND written_s=123")
+                .fetch_one(&mut previous)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
     async fn a_new_file_lists_every_version() {
         let (_dir, store) = fresh().await;
         let rows: Vec<(i64, bool)> = sqlx::query_as(
@@ -2053,7 +2166,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             rows,
-            [(1, true), (2, true), (3, true), (4, true), (5, true)]
+            [
+                (1, true),
+                (2, true),
+                (3, true),
+                (4, true),
+                (5, true),
+                (6, true)
+            ]
         );
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&store.readers)

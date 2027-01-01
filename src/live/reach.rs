@@ -2,7 +2,7 @@
 //! and again when it is back. Only its host and the kind of failure are ever
 //! said: addresses and errors can hold a key.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::Mutex,
     time::{Duration, Instant},
@@ -48,20 +48,31 @@ impl fmt::Display for Failure {
 /// needed any more, such as a fallback, is not failing.
 const FORGOTTEN: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// Failures in a row per host, and when the latest was.
-pub(super) struct Reach(Mutex<BTreeMap<String, (u32, Instant)>>);
+#[derive(Default)]
+struct ReachState {
+    /// Failures in a row per host, and when the latest was.
+    failed: BTreeMap<String, (u32, Instant)>,
+    /// Explicit source-scoped cooldowns, including retained deadlines after
+    /// restart. A source must actually answer before its cooldown is cleared.
+    cooling: BTreeSet<String>,
+}
+pub(super) struct Reach(Mutex<ReachState>);
 
 /// The process has one network.
 pub(super) static REACH: Reach = Reach::new();
 
 impl Reach {
-    const fn new() -> Self {
-        Self(Mutex::new(BTreeMap::new()))
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(ReachState {
+            failed: BTreeMap::new(),
+            cooling: BTreeSet::new(),
+        }))
     }
 
     /// Notes how a request went. Returns what is worth a line in the log.
     fn note(&self, host: &str, result: Result<(), Failure>, now: Instant) -> Option<String> {
-        let mut failed = self.0.lock().expect("never held across a panic");
+        let mut state = self.0.lock().expect("never held across a panic");
+        let failed = &mut state.failed;
         failed.retain(|_, (_, at)| now.saturating_duration_since(*at) < FORGOTTEN);
         let Err(failure) = result else {
             let (before, _) = failed.remove(host)?;
@@ -80,14 +91,29 @@ impl Reach {
         }
     }
 
-    /// How many sources do not answer.
+    /// Explicit host-scoped deferment, not another transport attempt. Count
+    /// it once even if the same host is already in the ordinary failure map.
+    pub(super) fn cooling(&self, host: &str, active: bool) {
+        let mut state = self.0.lock().expect("never held across a panic");
+        if active {
+            state.cooling.insert(host.to_owned());
+        } else {
+            state.cooling.remove(host);
+        }
+    }
+
+    /// How many sources do not answer or are in an explicit cooldown.
     pub(super) fn down(&self, now: Instant) -> usize {
-        let failed = self.0.lock().expect("never held across a panic");
+        let state = self.0.lock().expect("never held across a panic");
         let recent = |at| now.saturating_duration_since(at) < FORGOTTEN;
-        let failing = failed.values();
-        failing
-            .filter(|&&(count, at)| count >= IN_A_ROW && recent(at))
-            .count()
+        state.cooling.len()
+            + state
+                .failed
+                .iter()
+                .filter(|(host, (count, at))| {
+                    *count >= IN_A_ROW && recent(*at) && !state.cooling.contains(*host)
+                })
+                .count()
     }
 }
 
@@ -135,6 +161,26 @@ mod tests {
         let mut lines =
             (0..IN_A_ROW).map(|_| reach.note("a.example", Err(Failure::Timeout), later));
         assert!(lines.any(|line| line.is_some()));
+    }
+
+    #[test]
+    fn explicit_cooldown_is_not_double_counted_or_forgotten_before_recovery() {
+        let reach = Reach::new();
+        let now = Instant::now();
+        reach.cooling("a.example", true);
+        let failure = Err(Failure::Status(429));
+        for _ in 0..IN_A_ROW {
+            reach.note("a.example", failure, now);
+        }
+        assert_eq!(reach.down(now), 1);
+        assert_eq!(reach.down(now + FORGOTTEN), 1);
+        for _ in 0..IN_A_ROW {
+            reach.note("b.example", failure, now);
+        }
+        assert_eq!(reach.down(now), 2);
+        reach.note("a.example", Ok(()), now);
+        reach.cooling("a.example", false);
+        assert_eq!(reach.down(now), 1);
     }
 
     #[tokio::test]

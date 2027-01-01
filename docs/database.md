@@ -134,6 +134,7 @@ The tables are defined by the files in [`src/migrations/`](../src/migrations).
 | `observations` | One value of a series for one interval |
 | `frequency_samples` | Actual frequency point in one UTC minute for a synchronous area/source |
 | `fetches` | How the reads of one kind of request have gone, and what range they cover |
+| `source_cooldowns` | One direct supplemental host’s operational retry deadline, streak and uncertainty; not data coverage |
 | `schema_migrations` | A version of the tables that the file has had: when it was applied, and by which version of the app |
 
 - Times are Unix seconds, UTC. Intervals are half-open, `[start_s, end_s)`, and

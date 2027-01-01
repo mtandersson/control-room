@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT not_before_s,streak,uncertain AS \"uncertain: bool\"\n             FROM source_cooldowns WHERE host='api.energidataservice.dk'",
+  "describe": {
+    "columns": [
+      {
+        "name": "not_before_s",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "source_cooldowns",
+            "name": "not_before_s"
+          }
+        }
+      },
+      {
+        "name": "streak",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "source_cooldowns",
+            "name": "streak"
+          }
+        }
+      },
+      {
+        "name": "uncertain: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "source_cooldowns",
+            "name": "uncertain"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2ee6f717088ad1682a7bba2fb3c4c66f004a7132b7ede17acc9a4201e99b3cf0"
+}
