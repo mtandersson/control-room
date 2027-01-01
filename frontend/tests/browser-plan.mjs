@@ -11,6 +11,7 @@ export function browserSuites(fixture, broken) {
     { name: 'mobile', servers: [plain] },
     { name: 'navigation', servers: [plain] },
     { name: 'area-navigation', servers: [plain] },
+    { name: 'frequency', servers: [plain] },
     { name: 'mobile-basemap', file: 'mobile', servers: [local], args: ['local-basemap'] },
     { name: 'mobile-basemap-offer', file: 'mobile', servers: [{ ...local, CONTROL_ROOM_ENABLE_OPENFREEMAP: '1' }], args: ['local-basemap-offer'] },
     { name: 'coverage', servers: [plain] },
@@ -24,7 +25,7 @@ export function browserSuites(fixture, broken) {
 // ~40-55s per shard. Every new suite MUST be assigned exactly once.
 export const browserShards = Object.freeze({
   live: ['live'],
-  interaction: ['sse', 'mobile', 'area-navigation'],
+  interaction: ['sse', 'mobile', 'area-navigation', 'frequency'],
   basemap: ['online-basemap', 'mobile-basemap-offer', 'coverage', 'theme'],
   navigation: ['timeline', 'day-prices', 'navigation', 'mobile-basemap', 'basemap'],
 });

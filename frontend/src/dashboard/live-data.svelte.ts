@@ -35,6 +35,7 @@ export class LiveData {
   europe = $state<EuropeSnapshot|null>(null);
   europeError = $state('');
   frequency = $state<Frequency|null>(null);
+  frequencyFailed = $state(false);
   production = $state<Production|null>(null);
   productionError = $state('');
   usual = $state<Usual|null>(null);
@@ -179,8 +180,10 @@ export class LiveData {
     void readZones();
     const frequency = repeat(async signal => {
       this.frequency = await dashboardData(signal, signal => getFrequency({ signal }));
+      this.frequencyFailed=false;
       return this.frequency.next_change_ms;
     }, () => {
+      this.frequencyFailed=true;
       if (this.frequency) this.frequency = { ...this.frequency, areas: this.frequency.areas.map(a => ({ ...a, status: 'stale' })) };
     });
     let active = true;
