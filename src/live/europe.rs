@@ -22,6 +22,7 @@ async fn snapshot(
     collector: &Collector,
     zone: Option<&str>,
     at: Option<DateTime<Utc>>,
+    stored_only: bool,
 ) -> Result<Snapshot, sqlx::Error> {
     let mut cache = collector.current().await;
     let now = Utc::now();
@@ -36,7 +37,12 @@ async fn snapshot(
     } else {
         view(collector, &cache, zone, now, at)
     };
-    if reviewed() && at.is_none_or(|t| t >= now - Duration::days(KEPT_DAYS) - Duration::hours(1)) {
+    // Browsing already-stored chart observations must not change the
+    // collector's network schedule. Normal map frames retain gap recovery.
+    if !stored_only
+        && reviewed()
+        && at.is_none_or(|t| t >= now - Duration::days(KEPT_DAYS) - Duration::hours(1))
+    {
         request_missing_flows(collector, &mut cache, &mut frame);
     }
     let empty = frame.borders.iter().all(|b| b.flow.is_none());
@@ -463,6 +469,9 @@ struct Selection {
     /// Shows an earlier time instead of the present, in RFC 3339. A time to
     /// come counts as now.
     at: Option<DateTime<Utc>>,
+    /// When true, use only cached and stored data and do not schedule missing
+    /// flow reads. The default retains the map's usual gap recovery.
+    stored_only: Option<bool>,
 }
 
 /// Get the map of Europe
@@ -493,7 +502,9 @@ async fn europe(
     let at = selection
         .at
         .map(|at| at.clamp(DateTime::UNIX_EPOCH, Utc::now()));
-    Ok(uncached(snapshot(&collector, zone, at).await?))
+    Ok(uncached(
+        snapshot(&collector, zone, at, selection.stored_only.unwrap_or(false)).await?,
+    ))
 }
 
 pub(super) fn router(collector: Arc<Collector>) -> Router {
@@ -559,12 +570,19 @@ mod tests {
             at,
         )
         .await;
-        let live =
-            serde_json::to_value(snapshot(&collector, Some("SE3"), None).await.unwrap()).unwrap();
+        let live = serde_json::to_value(
+            snapshot(&collector, Some("SE3"), None, false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert!(live.get("historical_frequency").is_none());
-        let frame =
-            serde_json::to_value(snapshot(&collector, Some("SE3"), Some(at)).await.unwrap())
-                .unwrap();
+        let frame = serde_json::to_value(
+            snapshot(&collector, Some("SE3"), Some(at), false)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let sample = &frame["historical_frequency"]["areas"][0]["sample"];
         assert_eq!(sample["hz"], 50.03);
         assert_eq!(
@@ -572,9 +590,14 @@ mod tests {
             measured
         );
         let missing = serde_json::to_value(
-            snapshot(&collector, Some("SE3"), Some(at - Duration::hours(1)))
-                .await
-                .unwrap(),
+            snapshot(
+                &collector,
+                Some("SE3"),
+                Some(at - Duration::hours(1)),
+                false,
+            )
+            .await
+            .unwrap(),
         )
         .unwrap();
         assert!(missing["historical_frequency"]["areas"][0]["sample"].is_null());
@@ -690,10 +713,14 @@ mod tests {
             (zone.price.unwrap().value, zone.source, zone.note.unwrap())
         };
         // 3000 ISK at 100 per euro.
-        let (value, source, note) = price(snapshot(&collector, None, None).await.unwrap());
+        let (value, source, note) = price(snapshot(&collector, None, None, false).await.unwrap());
         assert_eq!((value, source), (30.0, Some("elma")));
         assert!(note.contains("3000.00 ISK at 100.0000 ISK/€"), "{note}");
-        let (value, ..) = price(snapshot(&collector, None, Some(long_ago)).await.unwrap());
+        let (value, ..) = price(
+            snapshot(&collector, None, Some(long_ago), false)
+                .await
+                .unwrap(),
+        );
         assert_eq!(value, 20.0);
     }
 
@@ -736,7 +763,7 @@ mod tests {
         let europe = with_keys(fetch.clone(), fingrid).await;
         read_all(&europe).await;
         let seen = async |europe: &Collector, a: &str, b: &str, at| {
-            let view = snapshot(europe, None, at).await.unwrap();
+            let view = snapshot(europe, None, at, false).await.unwrap();
             let mut borders = view.borders.iter();
             let flow = borders.find(|x| x.a == a && x.b == b).unwrap().flow?;
             Some((flow.mw, flow.source.unwrap(), flow.at))
@@ -819,6 +846,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stored_only_historical_route_does_not_schedule_a_missing_flow() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let europe = Arc::new(service(fake(calls.clone())).await);
+        let now = DateTime::from_timestamp(Utc::now().timestamp(), 0).unwrap();
+        let at = now - Duration::hours(38);
+        // The link answered recently but its earlier interval is missing.
+        let spec = europe.specs.iter().find(|s| s.id.name == FLOW).unwrap();
+        let id = spec.id.clone();
+        let price = europe
+            .specs
+            .iter()
+            .find(|s| s.group == Group::Price && s.id.entity == "FR")
+            .unwrap();
+        europe
+            .store
+            .save(
+                Answer {
+                    covers: Some((now - Duration::hours(36), now)),
+                    ..Answer::new(
+                        &spec.job,
+                        vec![(
+                            spec.key(false),
+                            vec![Value::new(now - Duration::hours(1), now, 7.)],
+                        )],
+                    )
+                },
+                now,
+            )
+            .await;
+        europe
+            .store
+            .save(
+                Answer::new(
+                    &price.job,
+                    vec![(
+                        price.key(false),
+                        vec![Value::new(at, at + Duration::hours(1), -5.)],
+                    )],
+                ),
+                now,
+            )
+            .await;
+        let flow = europe.stored(spec, now).await.unwrap();
+        let price_entry = europe.stored(price, now).await.unwrap();
+        let due = flow.due;
+        assert!(due.is_some_and(|t| t > now));
+        let count = {
+            let mut cache = europe.cache.lock().await;
+            cache.entries.insert(id.clone(), flow);
+            cache.entries.insert(price.id.clone(), price_entry);
+            cache.entries.len()
+        };
+        let measured = at - Duration::seconds(5);
+        frequency_history::save(
+            &europe.store,
+            "NSA",
+            "rebase-svk",
+            &[Value::new(measured, measured + Duration::seconds(1), 50.03)],
+            now,
+        )
+        .await;
+        let app = super::router(europe.clone());
+        let read = async |stored_only: &str| {
+            let uri = format!(
+                "/api/v1/live/europe?zone=FR&at={}{}",
+                super::super::net::iso(at),
+                stored_only
+            );
+            let request = Request::get(uri)
+                .header(header::HOST, "localhost")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            serde_json::from_slice::<Json_>(
+                &axum::body::to_bytes(response.into_body(), 1 << 21)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let index = europe
+            .catalog
+            .borders
+            .iter()
+            .position(|b| b.entity == id.entity)
+            .unwrap();
+        let frame = read("&stored_only=true").await;
+        assert_eq!(frame["at"], super::super::net::iso(at));
+        assert_eq!(
+            frame["zones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|z| z["id"] == "FR")
+                .unwrap()["price"]["value"],
+            -5.
+        );
+        assert_eq!(
+            frame["historical_frequency"]["areas"][0]["sample"]["hz"],
+            50.03
+        );
+        assert!(frame["borders"][index]["flow"].is_null());
+        assert_eq!(frame["borders"][index]["flow_status"], "ok");
+        {
+            let cache = europe.cache.lock().await;
+            assert_eq!(
+                cache.entries.len(),
+                count,
+                "must not create missing entries"
+            );
+            let entry = &cache.entries[&id];
+            assert_eq!(entry.due, due);
+            assert!(entry.requested.is_none() && !entry.awaited && !entry.reading);
+        }
+        // The normal map request keeps its original behaviour.
+        let map = read("").await;
+        assert_eq!(map["borders"][index]["flow_status"], "pending");
+        {
+            let cache = europe.cache.lock().await;
+            let entry = &cache.entries[&id];
+            assert!(entry.due.is_some_and(|t| t <= Utc::now()));
+            assert_eq!(entry.requested, Some(at));
+            assert!(entry.awaited && !entry.reading);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_gap_reopens_a_settled_flow_and_is_filled_by_the_collector() {
         let calls = Arc::new(AtomicUsize::new(0));
         let europe = service(fake(calls.clone())).await;
@@ -851,7 +1008,7 @@ mod tests {
             .iter()
             .position(|b| b.entity == id.entity)
             .unwrap();
-        let view = snapshot(&europe, None, Some(at)).await.unwrap();
+        let view = snapshot(&europe, None, Some(at), false).await.unwrap();
         assert_eq!(view.borders[index].flow_status, Status::Pending);
         assert_eq!(view.progress.read, 0);
         {
@@ -861,18 +1018,18 @@ mod tests {
             assert_eq!(cache.entries[&id].requested, Some(at));
         }
         europe.refresh(spec).await;
-        let view = snapshot(&europe, None, Some(at)).await.unwrap();
+        let view = snapshot(&europe, None, Some(at), false).await.unwrap();
         assert_eq!(view.borders[index].flow.unwrap().mw, 30.0);
         assert_eq!(view.progress.read, 1);
         let older = now - Duration::hours(60);
-        snapshot(&europe, None, Some(older)).await.unwrap();
+        snapshot(&europe, None, Some(older), false).await.unwrap();
         assert_eq!(
             europe.cache.lock().await.entries[&id].requested,
             Some(older)
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         europe.refresh(spec).await;
-        snapshot(&europe, None, Some(older)).await.unwrap();
+        snapshot(&europe, None, Some(older), false).await.unwrap();
         assert!(europe.cache.lock().await.entries[&id].requested.is_none());
     }
 
@@ -914,7 +1071,7 @@ mod tests {
         cache.entries.insert(spec.id.clone(), entry);
         drop(cache);
         let flow = async |at| {
-            let view = snapshot(&europe, None, Some(at)).await.unwrap();
+            let view = snapshot(&europe, None, Some(at), false).await.unwrap();
             view.borders.iter().find_map(|b| b.flow.map(|f| f.mw))
         };
         assert_eq!(flow(now - Duration::minutes(150)).await, Some(4.0));

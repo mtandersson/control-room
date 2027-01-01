@@ -1978,6 +1978,11 @@ export type GetEuropeData = {
          * come counts as now.
          */
         at?: string;
+        /**
+         * When true, use only cached and stored data and do not schedule missing
+         * flow reads. The default retains the map's usual gap recovery.
+         */
+        stored_only?: boolean;
     };
     url: '/api/v1/live/europe';
 };

@@ -399,6 +399,15 @@
               "type": "string",
               "format": "date-time"
             }
+          },
+          {
+            "name": "stored_only",
+            "in": "query",
+            "description": "When true, use only cached and stored data and do not schedule missing\nflow reads. The default retains the map's usual gap recovery.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
