@@ -5,6 +5,7 @@
   import EnergyMap from './EnergyMap.svelte';
   import LinkPanel from './LinkPanel.svelte';
   import ZonePanel from './ZonePanel.svelte';
+  import MapZonePicker from './MapZonePicker.svelte';
   import ScaleChoice from './ScaleChoice.svelte';
   import TimeScrubber from './TimeScrubber.svelte';
   import type { PriceScale, ScaleMode } from './price-scale';
@@ -16,7 +17,7 @@
   let { data, scale, theme, display, width, height, panel, connectionScale = $bindable(), chosenLink = $bindable(), allFlows = $bindable(), legendOpen = $bindable(), scaleMode = $bindable(), onSelectZone, onSelectLink, onClosePanel, onCloseLink, onShow, onMapStep, onMapRange, onMapCommit, onNow }: {
     data: LiveData; scale: PriceScale; theme: Theme; display: number; width: number; height: number; panel: boolean;
     connectionScale: ConnectionScale; chosenLink: string|null; allFlows: boolean; legendOpen: boolean; scaleMode: ScaleMode;
-    onSelectZone: (id: string) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void; onMapStep:(hours:number)=>void; onMapRange:(days:number)=>void; onMapCommit:()=>void; onNow:()=>void;
+    onSelectZone: (id: string, fromPicker?:boolean) => void; onSelectLink: (id: string) => void; onClosePanel: () => void; onCloseLink: () => void; onShow: (view: 'area'|'sources') => void; onMapStep:(hours:number)=>void; onMapRange:(days:number)=>void; onMapCommit:()=>void; onNow:()=>void;
   } = $props();
   let selectedTime = $derived(data.chosen === null ? 'Now' : formatInstant(new Date(data.chosen).toISOString()));
   let frame = $derived(linkFrame(data.europe, data.past, data.when));
@@ -24,15 +25,23 @@
   // identity during a gap or while a different historical hour loads.
   let link = $derived(findLink(frame, chosenLink) ?? findLink(data.europe, chosenLink) ?? findLink(data.past, chosenLink));
   let detailsOpen = $derived(panel || link !== null);
+  let sequence=0;
+  let reveal=$state<{zone:string;sequence:number}|null>(null);
+  function pickZone(id:string){reveal={zone:id,sequence:++sequence};onSelectZone(id,true);}
+  function selectZone(id:string){reveal=null;onSelectZone(id);}
+  function selectLink(id:string){reveal=null;onSelectLink(id);}
 </script>
 
 <section class="map-page" aria-label="Prices and physical flows">
   <h2 class="sr-only">Day-ahead prices and physical flows</h2>
   <div class={['map-stage', detailsOpen && 'with-panel', data.when !== null && 'with-past']}>
     <EnergyMap fetchNet={data.europe?.progress.keyed === true && data.hoursBack <= KEPT_HOURS} netHour={data.when === null ? null : data.drawnAt}
-      production={data.when === null ? data.production : null} {theme} {display} {allFlows} observed={connectionScale === 'observed'} snapshot={data.shown} selected={link ? '' : data.zoneId} onSelect={onSelectZone}
-      onSelectBorder={onSelectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
+      production={data.when === null ? data.production : null} {theme} {display} {allFlows} observed={connectionScale === 'observed'} snapshot={data.shown} selected={link ? '' : data.zoneId} onSelect={selectZone} {reveal}
+      onSelectBorder={selectLink} selectedSeries={chosenLink ?? undefined} colorFor={scale.color} panelOpen={detailsOpen}
       covered={width > 680 ? { right: 420 * display, bottom: 0 } : { right: 0, bottom: Math.round(height * .55) }} >
+      {#snippet controls()}
+        <MapZonePicker anchors={data.anchors} onChoose={pickZone}/>
+      {/snippet}
       {#snippet overlay()}
         {#if data.loading}
           <div class="frame-status" role="status">
@@ -141,7 +150,7 @@
     .time-bar button:last-child { grid-row: 2; grid-column: 4; }
   }
   .map-stage :global(.flow-choice), .legend { position: absolute; z-index: 5; background: var(--card); border: 1px solid var(--line); box-shadow: 0 6px 24px #0003; }
-  .map-stage :global(.flow-choice) { left: 210px; top: 8px; }
+  .map-stage :global(.flow-choice) { left: 292px; top: 8px; }
   .legend { left: 10px; bottom: 10px; width: min(440px, calc(100% - 20px)); padding: 10px 12px; border-radius: 12px; font-size: 11px; }
   .legend .more { display: none; position: absolute; top: 2px; right: 6px; min-height: 28px; padding: 4px 8px; font-size: 11px; }
   .legend .scale-row { margin-top: 8px; }
