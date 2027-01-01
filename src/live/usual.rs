@@ -1,5 +1,5 @@
 //! What each type of production usually is at an hour of the day and a time of
-//! the year, from the same weeks of earlier years. Those are read from the Rebase
+//! the year, from nearby days and the same weeks of earlier years. Those are read from the Rebase
 //! Grid API in the background once somebody asks about a zone, and kept.
 use super::catalog::{grid_entity, zone_id};
 use super::grid::{self, Pace};
@@ -56,7 +56,12 @@ pub(super) struct Usual {
     pub(super) high: f64,
 }
 /// Per type, for each hour of the Swedish day.
-type Hours = [Option<Usual>; 24];
+#[derive(Default)]
+struct Samples {
+    days: Vec<f64>,
+    seasons: usize,
+}
+type Hours = [Samples; 24];
 type Kinds = BTreeMap<String, Hours>;
 type Range = (DateTime<Utc>, DateTime<Utc>);
 
@@ -95,18 +100,40 @@ fn usual(years: &[Vec<Value>]) -> Hours {
             hours[hour].push(sum / seconds);
         }
     }
-    std::array::from_fn(|hour| {
-        let days = &mut hours[hour];
-        if !sufficient_history(days.len(), counted[hour]) {
+    std::array::from_fn(|hour| Samples {
+        days: std::mem::take(&mut hours[hour]),
+        seasons: counted[hour],
+    })
+}
+
+impl Samples {
+    // Cache only prior seasons. Recent observations and the excluded day
+    // depend on the displayed hour, which can straddle local midnight.
+    fn range(&self, recent: &[Value], target: DateTime<Utc>, now: DateTime<Utc>) -> Option<Usual> {
+        let mut days = self.days.clone();
+        for start in super::historical_usual::adjacent_hours(Stockholm, target, now) {
+            // Stored points are sorted. Include the predecessor for overlaps.
+            let left = recent
+                .partition_point(|v| v.start < start)
+                .saturating_sub(1);
+            let right = recent.partition_point(|v| v.start < start + Duration::hours(1));
+            if let Some(mean) = super::history::hourly(&recent[left..right], start, now)
+                && !mean.estimated
+            {
+                days.push(mean.mw);
+            }
+        }
+        let seasons = self.seasons + usize::from(days.len() > self.days.len());
+        if !sufficient_history(days.len(), seasons) {
             return None;
         }
         days.sort_by(f64::total_cmp);
         Some(Usual {
-            low: quantile(days, LOW),
-            normal: quantile(days, 0.5),
-            high: quantile(days, HIGH),
+            low: quantile(&days, LOW),
+            normal: quantile(&days, 0.5),
+            high: quantile(&days, HIGH),
         })
-    })
+    }
 }
 
 /// When a type that reported steadily stopped, if it has no value since `shown`.
@@ -356,7 +383,8 @@ impl Service {
         let length = generation_hours(&zone);
         let shown = now - Duration::hours(length);
         let mut silences: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
-        for series in self.stored(&zone, (from, now)).await? {
+        let recent = self.stored(&zone, (from, now)).await?;
+        for series in &recent {
             let Some(end) = silent(&series.values, from, shown) else {
                 continue;
             };
@@ -364,7 +392,7 @@ impl Service {
             let job = format!("usual/recent/{zone}/{}", series.variant);
             let read = self.store.fetched(&job).await?.filter(|r| !r.failed);
             if read.and_then(|r| r.covered).is_some_and(|c| c.1 >= shown) {
-                silences.insert(series.variant, end);
+                silences.insert(series.variant.clone(), end);
             }
         }
         let hour = DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0);
@@ -381,8 +409,14 @@ impl Service {
             .map(|kind| Type {
                 kind: kind.clone(),
                 hours: kinds.get(kind).map_or(Vec::new(), |usual| {
+                    let points = recent
+                        .iter()
+                        .find(|s| &s.variant == kind)
+                        .map_or(&[][..], |s| s.values.as_slice());
                     let at = |&start: &DateTime<Utc>| {
-                        usual[local_hour(start)].map(|usual| Hour { start, usual })
+                        usual[local_hour(start)]
+                            .range(points, start, now)
+                            .map(|usual| Hour { start, usual })
                     };
                     hours.iter().filter_map(at).collect()
                 }),
@@ -413,7 +447,7 @@ impl Drop for Done<'_> {
 }
 
 /// What is usual for one hour: average power in MW, from the same hour in the
-/// weeks around the same date in up to three earlier years, at least two. Nine
+/// selected season (excluding the target day) and up to three prior seasons. Nine
 /// days in ten were between `low` and `high`.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -536,7 +570,25 @@ mod tests {
     }
 
     #[test]
+    fn partial_current_season_counts_only_other_completed_days() {
+        let prior = usual(&[noons(2025, 28, 0.0)]);
+        let recent = noons(2026, 3, 100.0);
+        let first = recent[0].start;
+        let last = recent[8].start;
+        let sample = &prior[12];
+        assert_eq!(
+            sample.range(&recent, first, last + Duration::minutes(59)),
+            None
+        );
+        let now = last + Duration::hours(1);
+        assert_eq!(sample.range(&recent, first, now).unwrap().normal, 14.5);
+        assert_eq!(sample.range(&recent, last, now).unwrap().normal, 14.5);
+        assert_eq!(sample.range(&recent[..7], last, now), None);
+    }
+
+    #[test]
     fn what_is_usual_counts_days_and_takes_more_than_one_year() {
+        let at = noons(2026, 1, 0.0)[0].start;
         let hours = usual(&[noons(2024, 20, 0.0), noons(2025, 21, 20.0)]);
         // The days are 0 to 40.
         let expected = Usual {
@@ -544,11 +596,11 @@ mod tests {
             normal: 20.0,
             high: 38.0,
         };
-        assert_eq!(hours[12], Some(expected));
-        assert_eq!(hours[11], None);
-        assert_eq!(usual(&[noons(2025, 31, 0.0)])[12], None);
+        assert_eq!(hours[12].range(&[], at, at), Some(expected));
+        assert_eq!(hours[11].range(&[], at, at), None);
+        assert_eq!(usual(&[noons(2025, 31, 0.0)])[12].range(&[], at, at), None);
         let few = [noons(2024, 14, 0.0), noons(2025, 15, 0.0)];
-        assert_eq!(usual(&few)[12], None);
+        assert_eq!(usual(&few)[12].range(&[], at, at), None);
     }
 
     #[test]

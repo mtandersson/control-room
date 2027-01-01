@@ -692,7 +692,7 @@ try {
     mode:'private-live-zone-history',zone,at,
     usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15 13:00 +01:00',unavailable:null,
       types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:44,
-        seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:14,used:true}],unavailable:null},
+        seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:0,used:false},{year:2025,eligible_days:30,comparable_days:14,used:true}],unavailable:null},
         {type:'wind',range:null,source:null,days:0,seasons:[],unavailable:'No complete selected-hour production reading.'}]:
         off===6?[{type:'solar',range:{low:150,normal:200,high:250},source:storedCredit,days:30,
           seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true}],unavailable:null}]:

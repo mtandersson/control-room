@@ -512,12 +512,14 @@ failure), and those that report are added up for the intervals they all have.
 `GET /api/v1/live/usual?zone=SE3` tells what each type usually produces, for the
 line and the colours in "Production now". For each hour that the production
 route covers, `normal` is the median of the same hour of the Swedish day, within
-15 days of today's date, in up to three earlier years. Nine days in ten were between
+15 days of today's date in up to three earlier years. It also includes completed,
+non-estimated readings at that hour up to 15 days before or after the displayed
+day, excluding that day itself. Nine days in ten were between
 `low` and `high`. The page marks a value outside them, if it differs from normal
 by at least 1 % of the zone's production. Capacity that has been built or closed
 in those years is not adjusted for.
 
-- Each day counts once. With fewer than 30 days, or a single year, nothing is
+- Each day counts once. With fewer than 30 days, or a single season, nothing is
   given for the hour.
 - A type that reported at least three quarters of the time in the last month, but
   has no value for those hours, has `silent_since`. The page names it and
@@ -713,6 +715,10 @@ missing hours. No network request is made by this endpoint.
 The `usual` object compares each selected-hour production type with the same
 source, type, whole-zone scope and **local start hour** in a 31-day window
 (±15 calendar days) around each of the three preceding yearly anniversaries.
+The selected season adds up to 30 other days within ±15 days of the selected
+date. Days after the selection count once the corresponding hour is complete
+and stored. The selected day itself never contributes. Weekends and holidays
+are pooled with other days.
 The zone's civil/market clock is explicit. February 29 anniversaries clamp to
 February 28 when necessary. Repeated, nonexistent and clock-jumping hours are
 excluded; each candidate represents one complete elapsed hour. The actual
@@ -722,7 +728,7 @@ substituted; reported zero and negative generation retain their sign.
 Measurements from a source explicitly described as preliminary (such as
 Energinet) are allowed with that source credit, but any interval flagged as
 estimated or provisional is excluded. The median and 5th/95th percentiles require at least
-30 comparable days across at least two prior years, just like live Normal.
+30 comparable days across at least two seasons, just like live Normal.
 All qualifying days contribute once that threshold is met.
 
 The selected hour determines the comparison windows. Both the actual readings

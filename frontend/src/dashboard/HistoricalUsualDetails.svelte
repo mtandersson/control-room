@@ -7,7 +7,7 @@
   const seasonCount = (row:HistoricalUsualType) => row.seasons.filter(s=>s.used).length;
 </script>
 <div class="usual" aria-label="Historically aligned usual production">
-  <h4>Usual production · same local hour in prior years</h4>
+  <h4>Usual production · same local hour</h4>
   {#if usual}
     {#if usual.local_start}<p>{usual.local_start} ({usual.timezone})</p>{/if}
     {#if usual.unavailable}<p role="status">{usual.unavailable}</p>{/if}
@@ -35,7 +35,7 @@
         </div>
       {/each}
     </dl>
-    <p>Three earlier years, ±15 calendar days at the same local hour. Requires at least 30 complete, non-estimated hours on separate days across at least two prior years. Source-declared preliminary measurements may be included, with that status in the source credit. No repeated or skipped clock-change hours.</p>
+    <p>Each season covers ±15 days around the selected date or one of its three previous anniversaries. The selected day is excluded. Partial seasons count once 30 complete, non-estimated hours on separate days are available across at least two seasons. Source-declared preliminary measurements may be included, with that status in the source credit. No repeated or skipped clock-change hours.</p>
     <p>Normal and actual readings include later imports and revisions. Older Grid intervals may have inferred durations; stored coverage is not proof of complete underlying measurements.</p>
   {:else}
     <p>{absent}</p>

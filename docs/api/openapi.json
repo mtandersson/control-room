@@ -1104,7 +1104,7 @@
       "get": {
         "tags": [],
         "summary": "Get a zone's stored historical detail frame",
-        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. The selected\nhour also has a stored-only prior-year usual-production baseline with\ncomparable-sample coverage. No network\nrequest is made; unavailable readings remain missing, never zero.",
+        "description": "The 24 completed UTC hours before the selected exclusive boundary. Every\ncomponent is aligned to a full hour and carries its own source. The selected\nhour also has a stored-only seasonal usual-production baseline with\ncomparable-sample coverage. No network\nrequest is made; unavailable readings remain missing, never zero.",
         "operationId": "getZoneHistory",
         "parameters": [
           {
@@ -2241,7 +2241,7 @@
       },
       "HistoricalUsualSeason": {
         "type": "object",
-        "description": "Counts for one prior-year season.",
+        "description": "Counts for one comparison season.",
         "required": [
           "year",
           "eligible_days",
@@ -2256,7 +2256,7 @@
           },
           "eligible_days": {
             "type": "integer",
-            "description": "Unambiguous local day-hours available to compare, at most 31.",
+            "description": "Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).",
             "minimum": 0
           },
           "used": {
@@ -2303,7 +2303,7 @@
             "items": {
               "$ref": "#/components/schemas/HistoricalUsualSeason"
             },
-            "description": "Coverage of each of the three prior-year seasons, including unused ones."
+            "description": "Coverage of the three prior seasons and the selected season, including unused ones."
           },
           "source": {
             "oneOf": [
@@ -3841,7 +3841,7 @@
             }
           }
         ],
-        "description": "What is usual for one hour: average power in MW, from the same hour in the\nweeks around the same date in up to three earlier years, at least two. Nine\ndays in ten were between `low` and `high`."
+        "description": "What is usual for one hour: average power in MW, from the same hour in the\nselected season (excluding the target day) and up to three prior seasons. Nine\ndays in ten were between `low` and `high`."
       },
       "UsualRange": {
         "type": "object",

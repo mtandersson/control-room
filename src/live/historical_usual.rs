@@ -22,13 +22,13 @@ use std::collections::BTreeMap;
 const YEARS: u32 = 3;
 const SIDE_DAYS: i64 = 15;
 
-/// Counts for one prior-year season.
+/// Counts for one comparison season.
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 struct HistoricalUsualSeason {
     /// Year of the anniversary (a window may cross New Year).
     year: i32,
-    /// Unambiguous local day-hours available to compare, at most 31.
+    /// Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).
     eligible_days: usize,
     /// Complete retained day-hours not flagged as estimated.
     /// A source may label its measured readings preliminary; see its credit.
@@ -52,7 +52,7 @@ struct HistoricalUsualType {
     source: Option<Credit>,
     /// Days actually used across all included seasons (one full hour each).
     days: usize,
-    /// Coverage of each of the three prior-year seasons, including unused ones.
+    /// Coverage of the three prior seasons and the selected season, including unused ones.
     seasons: Vec<HistoricalUsualSeason>,
     /// Why the selected type has no comparable baseline; null when available.
     #[cfg_attr(test, schema(required = true))]
@@ -140,6 +140,24 @@ fn civil_hour(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     (next.with_timezone(&tz).naive_local() == start + Duration::hours(1)).then_some(utc)
 }
 
+/// Other completed days in the selected season, excluding the target itself.
+pub(super) fn adjacent_hours(
+    tz: Tz,
+    target: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> impl Iterator<Item = DateTime<Utc>> {
+    let local = target.with_timezone(&tz);
+    (-SIDE_DAYS..=SIDE_DAYS)
+        .filter(|&shift| shift != 0)
+        .filter_map(move |shift| {
+            let date = local
+                .date_naive()
+                .checked_add_signed(Duration::days(shift))?;
+            let start = civil_hour(tz, date, local.hour())?;
+            (start + Duration::hours(1) <= now).then_some(start)
+        })
+}
+
 #[derive(Clone, Copy)]
 struct Window {
     season: usize,
@@ -149,7 +167,7 @@ struct Calendar {
     years: Vec<i32>,
     windows: Vec<Window>,
 }
-fn calendar(tz: Tz, at: DateTime<Utc>) -> Option<Calendar> {
+fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<Calendar> {
     let start = at - Duration::hours(1);
     let local = start.with_timezone(&tz);
     let date = local.date_naive();
@@ -174,6 +192,9 @@ fn calendar(tz: Tz, at: DateTime<Utc>) -> Option<Calendar> {
             }
         }
     }
+    let season = years.len();
+    years.push(date.year());
+    windows.extend(adjacent_hours(tz, start, now).map(|start| Window { season, start }));
     Some(Calendar { years, windows })
 }
 
@@ -234,7 +255,7 @@ fn matching_source(
     Ok(found)
 }
 
-// Read only the approved (source,type) pairs and up to 93 candidate windows.
+// Read only the approved (source,type) pairs and up to 123 candidate windows.
 // The predecessor may overlap the start; the per-series primary-key range
 // avoids scanning the intervening years.
 const SAMPLES:&str="
@@ -260,7 +281,7 @@ type Samples = BTreeMap<(String, String, i64), Vec<Value>>;
 async fn samples(
     store: &Store,
     zone: &str,
-    at: DateTime<Utc>,
+    now: DateTime<Utc>,
     calendar: &Calendar,
     wanted: &[(&str, &str)],
 ) -> Result<Samples, sqlx::Error> {
@@ -281,7 +302,7 @@ async fn samples(
         .bind(types)
         .bind(hours)
         .bind(zone)
-        .bind(at.timestamp())
+        .bind(now.timestamp())
         .fetch_all(store.reader_pool())
         .await?;
     let mut out = Samples::new();
@@ -319,7 +340,7 @@ fn summarize(
     credit: Credit,
     calendar: &Calendar,
     values: &Samples,
-    at: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> HistoricalUsualType {
     let mut seasons: Vec<_> = calendar
         .years
@@ -335,7 +356,7 @@ fn summarize(
     for window in &calendar.windows {
         seasons[window.season].eligible_days += 1;
         if let Some(points) = values.get(&(source.into(), kind.into(), window.start.timestamp()))
-            && let Some(mean) = hourly(points, window.start, at).filter(|m| !m.estimated)
+            && let Some(mean) = hourly(points, window.start, now).filter(|m| !m.estimated)
         {
             // Preserve sign (including genuine negative net generation) and zero.
             by_season[window.season].push(mean.mw);
@@ -370,7 +391,7 @@ fn summarize(
         days: included.len(),
         seasons,
         unavailable: (!enough).then(|| {
-            "Normal requires at least 30 comparable days across at least two prior years.".into()
+            "Normal requires now least 30 comparable days across now least two seasons.".into()
         }),
     }
 }
@@ -403,7 +424,8 @@ pub(super) async fn baseline(
             .collect();
         return Ok(result);
     };
-    let Some(calendar) = calendar(tz, at) else {
+    let now = Utc::now();
+    let Some(calendar) = calendar(tz, at, now) else {
         let reason =
             "This local hour is ambiguous or crosses a clock change; no comparable ordinary hour.";
         result.unavailable = Some(reason.into());
@@ -425,11 +447,11 @@ pub(super) async fn baseline(
         .iter()
         .filter_map(|(r, s)| s.ok().map(|(source, _)| (source, r.kind.as_str())))
         .collect();
-    let values = samples(store, zone, at, &calendar, &wanted).await?;
+    let values = samples(store, zone, now, &calendar, &wanted).await?;
     result.types = candidates
         .into_iter()
         .map(|(r, s)| match s {
-            Ok((source, credit)) => summarize(&r.kind, source, credit, &calendar, &values, at),
+            Ok((source, credit)) => summarize(&r.kind, source, credit, &calendar, &values, now),
             Err(reason) => unavailable(&r.kind, reason),
         })
         .collect();
@@ -440,6 +462,10 @@ pub(super) async fn baseline(
 mod tests {
     use super::*;
     use crate::store::{Answer, Key, Measure};
+
+    fn test_calendar(tz: Tz, at: DateTime<Utc>) -> Option<Calendar> {
+        calendar(tz, at, at + Duration::days(16))
+    }
 
     fn instant(s: &str) -> DateTime<Utc> {
         s.parse().unwrap()
@@ -453,15 +479,15 @@ mod tests {
         let se = timezone("SE4").unwrap();
         let fi = timezone("FI").unwrap();
         let at = instant("2024-02-29T13:00:00Z");
-        let cal = calendar(se, at).unwrap();
-        assert_eq!(cal.years, [2023, 2022, 2021]);
-        assert_eq!(cal.windows.len(), 93);
+        let cal = test_calendar(se, at).unwrap();
+        assert_eq!(cal.years, [2023, 2022, 2021, 2024]);
+        assert_eq!(cal.windows.len(), 123);
         assert!(
             cal.windows
                 .iter()
                 .any(|w| w.start == instant("2023-02-28T12:00:00Z"))
         );
-        for w in calendar(fi, at).unwrap().windows {
+        for w in test_calendar(fi, at).unwrap().windows {
             assert_eq!(w.start.with_timezone(&fi).hour(), 14);
         }
         for at in [
@@ -469,19 +495,21 @@ mod tests {
             "2025-10-26T02:00:00Z",
             "2025-03-30T01:00:00Z",
         ] {
-            assert!(calendar(se, instant(at)).is_none(), "{at}");
+            assert!(test_calendar(se, instant(at)).is_none(), "{at}");
         }
-        let cal = calendar(se, instant("2025-03-29T01:00:00Z")).unwrap();
-        assert!(cal.windows.len() < 93);
+        let cal = test_calendar(se, instant("2025-03-29T01:00:00Z")).unwrap();
+        assert!(cal.windows.len() < 123);
         assert!(
             cal.windows
                 .iter()
                 .all(|w| w.start.with_timezone(&se).hour() == 1)
         );
-        assert!(calendar(timezone("TR").unwrap(), instant("2025-01-01T22:00:00Z")).is_some());
+        assert!(test_calendar(timezone("TR").unwrap(), instant("2025-01-01T22:00:00Z")).is_some());
         assert_eq!(
-            calendar(se, instant("2024-12-31T23:00:00Z")).unwrap().years,
-            [2023, 2022, 2021]
+            test_calendar(se, instant("2024-12-31T23:00:00Z"))
+                .unwrap()
+                .years,
+            [2023, 2022, 2021, 2024]
         );
     }
 
@@ -516,7 +544,7 @@ mod tests {
     async fn same_source_history_includes_late_revisions_and_backfills() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-01-15T13:00:00Z");
-        let cal = calendar(timezone("SE4").unwrap(), at).unwrap();
+        let cal = test_calendar(timezone("SE4").unwrap(), at).unwrap();
         let starts: Vec<Vec<_>> = (0..3)
             .map(|i| {
                 cal.windows
@@ -598,7 +626,7 @@ mod tests {
                 .iter()
                 .map(|s| (s.comparable_days, s.used))
                 .collect::<Vec<_>>(),
-            [(17, true), (15, true), (14, true)]
+            [(17, true), (15, true), (14, true), (0, false)]
         );
         assert!(r.source.is_some() && r.unavailable.is_none());
         let earlier = baseline(&store, "SE4", at - Duration::days(2), &[reading(kind)])
@@ -618,7 +646,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn moving_back_uses_adjacent_days_from_the_selected_prior_year_windows() {
+    async fn moving_back_includes_later_days_in_the_selected_season() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-06-20T13:00:00Z");
         let shifted = at - Duration::hours(101);
@@ -647,7 +675,10 @@ mod tests {
                 999.0,
                 false,
             ));
-            points.push(value(start + Duration::days(1), 999.0, false));
+            points.push(value(start, 999.0, false));
+            points.push(value(start + Duration::days(1), mw, false));
+            points.push(value(start + Duration::days(2), mw, false));
+            points.push(value(start + Duration::days(3), mw, true));
         }
         store
             .save(
@@ -660,7 +691,8 @@ mod tests {
                 .await
                 .unwrap();
             let row = &frame.types[0];
-            assert_eq!(row.days, 30);
+            assert_eq!(row.days, 32);
+            assert_eq!(row.seasons.last().unwrap().comparable_days, 2);
             assert_eq!(row.range.unwrap().normal, expected);
         }
     }
@@ -687,7 +719,7 @@ mod tests {
     async fn measured_danish_preliminary_production_keeps_credit_but_excludes_flagged_values() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-01-15T13:00:00Z");
-        let cal = calendar(timezone("DK2").unwrap(), at).unwrap();
+        let cal = test_calendar(timezone("DK2").unwrap(), at).unwrap();
         let kind = "onshore_wind";
         let target = Key {
             area: Area::Zone("DK2".into()),
