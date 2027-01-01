@@ -58,7 +58,6 @@
     recall('flows.scale', 'mw', oneOf('mw', 'capacity', 'observed')),
   );
   let scaleMode = $state<ScaleMode>(recall('price.scale', 'relative', oneOf('relative', 'fixed')));
-  // On a phone the legend shows only the price scale until it is opened.
   let legendOpen = $state(recall('legend.open', false, flag));
   let system = $state.raw(systemTheme()),
     mode = $state<ThemeMode>(initialThemeMode());
@@ -110,16 +109,16 @@
   restoreRoute(
     recall('zone', data.zone, (value) => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value)),
   );
-  function clearRouteError() {
-    routeError = '';
-    invalidTime = false;
+  function pinChartDay(state: AreaChartState) {
+    return state.anchor === null ? { ...state, anchor: dayStart(data.now) } : state;
   }
+
   function alignChart(at: number | null) {
     if (at === null) return;
     const window = chartState.zoomed ?? calendarWindow(chartState.anchor ?? data.now, chartState.days);
     if (at < window.from || at >= window.to)
       chartState = { ...chartState, anchor: dayStart(at), zoomed: null };
-    else if (chartState.anchor === null) chartState = { ...chartState, anchor: dayStart(data.now) };
+    else chartState = pinChartDay(chartState);
   }
   // One each, so that an old tab does not put back its other choices.
   $effect(() => remember('zone', data.zone));
@@ -139,7 +138,8 @@
   $effect(() => remember('flows.all', allFlows));
   $effect(() => remember('legend.open', legendOpen));
   function address(next: View, open: boolean) {
-    clearRouteError();
+    routeError = '';
+    invalidTime = false;
     const url = new URL(location.href);
     if (next === 'map') url.searchParams.delete('view');
     else url.searchParams.set('view', next);
@@ -167,14 +167,12 @@
   }
   function selectTime(at: number) {
     data.selectInstant(at);
-    if (chartState.anchor === null) chartState = { ...chartState, anchor: dayStart(data.now) };
+    chartState = pinChartDay(chartState);
     address('area', false);
   }
   function selectChart(state: AreaChartState) {
-    chartState =
-      (data.chosen !== null || data.areaFuture !== null) && state.anchor === null
-        ? { ...state, anchor: dayStart(data.now) }
-        : state;
+    const instantSelected = data.chosen !== null || data.areaFuture !== null;
+    chartState = instantSelected ? pinChartDay(state) : state;
     address('area', false);
   }
   async function focusMenuToggle() {
@@ -372,6 +370,14 @@
   });
 </script>
 
+{#snippet viewButtons(choose: (next: View) => void)}
+  {#each VIEWS as [id, name] (id)}
+    <button type="button" aria-current={view === id ? 'page' : undefined} onclick={() => choose(id)}>
+      {name}
+    </button>
+  {/each}
+{/snippet}
+
 <svelte:window bind:innerWidth={width} bind:innerHeight={height} />
 <main
   class={[
@@ -461,58 +467,51 @@
             </svg>
           </button>
           <div id="view-options" class="view-options" hidden={!menuOpen}>
-            {#each VIEWS as [id, name] (id)}<button
-                type="button"
-                aria-current={view === id ? 'page' : undefined}
-                onclick={() => chooseMobileView(id)}
-              >
-                {name}
-              </button>{/each}
+            {@render viewButtons(chooseMobileView)}
           </div>
         {:else}
-          {#each VIEWS as [id, name] (id)}<button
-              type="button"
-              aria-current={view === id ? 'page' : undefined}
-              onclick={() => show(id)}
-            >
-              {name}
-            </button>{/each}
+          {@render viewButtons(show)}
         {/if}
       </nav>
       <div class="top-meta">
-        <ThemeButton dark={theme.dark} onchoose={chooseTheme} />{#if view === 'map'}<button
-            type="button"
-            class="open-wall"
-            onclick={openWall}
-          >
-            Wall screen
-          </button>{/if}{#if liveReads}{#if data.future !== null}<FrequencyChip
-              frequency={null}
-              area={headerArea}
-              future
-            />{:else if data.when === null}<FrequencyChip
+        <ThemeButton dark={theme.dark} onchoose={chooseTheme} />
+        {#if view === 'map'}
+          <button type="button" class="open-wall" onclick={openWall}> Wall screen </button>
+        {/if}{#if liveReads}
+          {#if data.future !== null}
+            <FrequencyChip frequency={null} area={headerArea} future />
+          {:else if data.when === null}
+            <FrequencyChip
               frequency={data.frequency}
               failed={data.frequencyFailed}
               area={headerArea}
               chooseArea={chooseOverviewArea}
-            />{:else}<HistoricalFrequencyChip
+            />
+          {:else}
+            <HistoricalFrequencyChip
               frame={data.past}
               at={data.when}
               area={headerArea}
               compact
               chooseArea={chooseOverviewArea}
-            />{/if}{/if}
+            />
+          {/if}
+        {/if}
       </div>
     </header>
-    {#if routeError}<div class="route-notice" role="alert">
+    {#if routeError}
+      <div class="route-notice" role="alert">
         {routeError}{#if invalidTime}
           Showing live readings instead.{/if} <button type="button" onclick={followNow}>Use Now</button>
-      </div>{/if}
-    {#if refreshEurope && data.error}<p role="alert" class="error">
+      </div>
+    {/if}
+    {#if refreshEurope && data.error}
+      <p role="alert" class="error">
         {data.error}{data.snapshot
           ? ` Showing values fetched ${formatInstant(data.snapshot.generated_at)}.`
           : ''}
-      </p>{/if}
+      </p>
+    {/if}
     {#if view === 'map'}
       <MapView
         {data}

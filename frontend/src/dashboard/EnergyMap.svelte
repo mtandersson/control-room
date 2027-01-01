@@ -446,7 +446,6 @@
     const price = document.createElement('span');
     price.textContent = zone.price?.value == null ? 'No data' : String(Math.round(zone.price.value));
     element.title = `${zone.label} · ${zone.price?.value == null ? 'no price' : `${formatValue(zone.price.value)} €/MWh`}`;
-    element.setAttribute('aria-label', bare ? element.title : `Open ${element.title}`);
     // Without a role MapLibre would announce the marker as a button.
     if (bare) element.setAttribute('role', 'img');
     element.append(tag, price);
@@ -463,8 +462,8 @@
       if (amount < 0) detail.className = net.lacks ? '' : 'negative';
       element.append(detail);
       element.title += ` · Net ${detail.textContent}${late ? ` (${formatInstant(hour)})` : ''} · Production ${mw(net.generated)} MW · Consumption incl. storage ${mw(net.used)} MW${net.lacks ? ` · Incomplete: ${net.lacks}` : ''}`;
-      element.setAttribute('aria-label', bare ? element.title : 'Open ' + element.title);
     }
+    element.setAttribute('aria-label', bare ? element.title : `Open ${element.title}`);
     if (!bare)
       element.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -479,13 +478,19 @@
     );
     if (focused === id) element.focus({ preventScroll: true });
   }
+  function capacityDescription({ capacity }: Border) {
+    if (!capacity) return 'Reported capacity unavailable';
+    const reference = capacity.share === undefined ? 'trading limit' : `${capacity.share}% of`;
+    return `${reference} ${formatValue(Math.round(capacity.mw))} MW (${capacityName[capacity.kind]})`;
+  }
+
   function createFlowMarker(
     currentMap: GLMap,
     border: Border,
     link: ProjectedLink,
     activeSeries: string | undefined,
     focused: string | null,
-    shift: Coordinate = [0, 0],
+    shift: Coordinate,
   ) {
     const reading = border.flow.value;
     const percent = flowShare(border);
@@ -500,10 +505,11 @@
     if (wrapper instanceof HTMLButtonElement) {
       wrapper.type = 'button';
       wrapper.classList.add('selectable-flow');
-      wrapper.setAttribute(
-        'aria-label',
-        `${direction(border)}${reading === null ? '' : `, ${Math.round(Math.abs(reading))} MW`}${percent === undefined ? '' : `, ${percent} % of ${observed ? 'observed peak' : 'capacity'}`}`,
-      );
+      const description = [direction(border)];
+      if (reading !== null) description.push(`${Math.round(Math.abs(reading))} MW`);
+      if (percent !== undefined)
+        description.push(`${percent} % of ${observed ? 'observed peak' : 'capacity'}`);
+      wrapper.setAttribute('aria-label', description.join(', '));
       wrapper.setAttribute('aria-pressed', String(border.id === activeSeries));
       wrapper.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -512,16 +518,21 @@
     } else wrapper.setAttribute('aria-hidden', 'true');
     const label = document.createElement('span');
     label.className = 'flow-label';
-    // The figure sits on the line: MW, and under it the selected percentage.
     label.textContent = reading === null ? '–' : Math.round(Math.abs(reading)).toLocaleString('en-GB');
-    const level = loadLevel(flowShare(border));
+    const level = loadLevel(percent);
     if (percent !== undefined && level !== 'normal') {
       const share = document.createElement('b');
       share.textContent = `${percent} %`;
       share.className = level;
       label.append(share);
     }
-    wrapper.title = `${border.a} ↔ ${border.b} · ${direction(border)}${border.capacity ? ` · ${border.capacity.share === undefined ? 'trading limit' : `${border.capacity.share}% of`} ${formatValue(Math.round(border.capacity.mw))} MW (${capacityName[border.capacity.kind]})` : ' · Reported capacity unavailable'} · ${historical} · schematic ${link.placement === 'boundary' ? 'boundary' : 'gap'} indicator`;
+    wrapper.title = [
+      `${border.a} ↔ ${border.b}`,
+      direction(border),
+      capacityDescription(border),
+      historical,
+      `schematic ${link.placement === 'boundary' ? 'boundary' : 'gap'} indicator`,
+    ].join(' · ');
     wrapper.append(label);
     markers.push(
       new maplibregl.Marker({ element: wrapper, anchor: 'center', offset: shift })
@@ -660,6 +671,11 @@
       );
     }
   }
+  function isSelectedFlow(border: Border, zone: string, series: string | undefined) {
+    if (series !== undefined) return border.id === series;
+    return border.a === zone || border.b === zone;
+  }
+
   function flowLabelCandidate(border: Border, link: ProjectedLink, selectedPair: boolean): LabelCandidate {
     return {
       id: border.id,
@@ -769,8 +785,7 @@
     for (const border of data?.borders ?? []) {
       const link = projected.get(border.id);
       if (!link) continue;
-      const selectedPair =
-        activeSeries !== undefined ? border.id === activeSeries : border.a === active || border.b === active;
+      const selectedPair = isSelectedFlow(border, active, activeSeries);
       const candidate = flowLabelCandidate(border, link, selectedPair);
       if (border.id === focusedFlow && border.id !== activeSeries) candidate.priority += 900000;
       borderCandidates.push(candidate);
@@ -824,8 +839,7 @@
       const reading = border.flow.value,
         link = projectedLink(currentMap, a, b, reading);
       if (!link) continue;
-      const selectedPair =
-        activeSeries !== undefined ? border.id === activeSeries : border.a === active || border.b === active;
+      const selectedPair = isSelectedFlow(border, active, activeSeries);
       const level = loadLevel(flowShare(border));
       const color =
         reading === null || reading === 0 ? theme.missing : theme[level === 'normal' ? 'arrow' : level];
