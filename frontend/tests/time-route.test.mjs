@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readDashboardRoute, usesLiveReaders, canRefreshEurope } from '../src/dashboard/dashboard-route.ts';
 import { readTimeRoute,writeTimeRoute,utcInstant,defaultChart,oldestTime,rangeFor } from '../src/dashboard/time-route.ts';
 const now=Date.parse('2026-12-15T12:15:00Z');
 const url=query=>new URL('http://localhost/?'+query);
@@ -31,4 +32,43 @@ test('preserve range and exact zoom independently of selected instant and unrela
  const live=new URL(address);writeTimeRoute(live,'area',null,7,defaultChart(),now);assert.equal(live.searchParams.get('at'),null);assert.equal(live.searchParams.get('range'),null);assert.equal(live.searchParams.get('chartFrom'),null);
  const links=new URL(address);writeTimeRoute(links,'links',at,30,chart,now);assert.equal(links.searchParams.get('at'),null);assert.equal(links.searchParams.get('chartDay'),null);
  const invalid=route('at='+iso(at)+'&range=invalid&chartFrom=bad');assert.equal(invalid.at,at);assert.match(invalid.error,/range/);
+});
+
+test('dashboard routes resolve saved and current zones without changing explicit links', () => {
+  const cases = [
+    ['', 'map', false, null],
+    ['view=unknown&zone=', 'map', false, null],
+    ['zone=SE4&at=bad', 'map', true, null],
+    ['zone=SE4&at=2026-10-25T00:15:00Z', 'map', true, Date.parse('2026-10-25T00:15:00Z')],
+    ['zone=SE4&at=2026-10-25T01:15:00Z', 'map', true, Date.parse('2026-10-25T01:15:00Z')],
+    ['view=area&zone=SE4&at='+iso(now+900000), 'area', false, now+900000],
+    ['view=area&range=30&chartFrom=2026-12-01T00:00:00Z&chartTo=2026-12-02T00:00:00Z', 'area', false, null],
+    ['view=wall&zone=SE4', 'wall', false, null],
+  ];
+  for (const [query,view,panel,at] of cases) {
+    const address = url(query);
+    const direct = readDashboardRoute(address,now,'SE3');
+    const restored = readDashboardRoute(address,now,'FI');
+    assert.deepEqual([direct.view,direct.panel,direct.at],[view,panel,at],query);
+    assert.equal(direct.invalidTime,query.includes('at=bad'));
+    assert.equal(direct.zone,address.searchParams.get('zone') || 'SE3');
+    assert.deepEqual(restored,{...direct,zone:address.searchParams.get('zone') || 'FI'});
+    if (query.includes('chartFrom')) {
+      assert.equal(direct.chart.days,30);
+      assert.deepEqual(direct.chart.zoomed,{from:Date.UTC(2026,11,1),to:Date.UTC(2026,11,2)});
+    }
+  }
+});
+
+test('static views stop readers and selected Areas use dedicated queries', () => {
+  for (const view of ['sources','coverage']) {
+    assert.equal(usesLiveReaders(view),false);
+    assert.equal(canRefreshEurope(view,null),false);
+  }
+  assert.ok(usesLiveReaders('area'));
+  assert.ok(canRefreshEurope('area',null));
+  for (const instant of [now-900000,now+900000]) {
+    assert.equal(canRefreshEurope('area',instant),false);
+  }
+  assert.ok(canRefreshEurope('map',now-900000));
 });
