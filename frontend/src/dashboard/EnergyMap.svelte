@@ -12,7 +12,14 @@
   import { after, FALLBACK_MS, waitOf } from './repeat';
   import { localNet, localNetSeries } from './balance';
   import { direction, formatInstant, formatTime, formatValue } from './model';
-  import { isMinorFlow, loadLevel, shortZone, ALL_FLOWS_ZOOM } from './price-scale';
+  import {
+    isMinorFlow,
+    loadLevel,
+    shortZone,
+    ALL_FLOWS_ZOOM,
+    flowScale,
+    flowColourIndex,
+  } from './price-scale';
   import { DARK } from './theme';
   import type { Theme } from './theme';
   import { arrowLayout, placeZones } from './flow-layout';
@@ -471,6 +478,7 @@
       const share = document.createElement('b');
       share.textContent = `${percent} %`;
       share.className = level;
+      share.style.color = flowScale(theme).color(flowColourIndex(percent));
       label.append(share);
     }
     wrapper.title = [
@@ -775,15 +783,17 @@
     }
     const links: FeatureCollection<LineString> = { type: 'FeatureCollection', features: [] };
     const arrows: FeatureCollection<GeoPoint> = { type: 'FeatureCollection', features: [] };
+    const utilisation = flowScale(theme);
     for (const border of data?.borders ?? []) {
       if (!byId.has(border.a) || !byId.has(border.b) || tooSmall(currentMap, border)) continue;
       const reading = border.flow.value,
         link = projectedLink(currentMap, border);
       if (!link) continue;
       const selectedPair = isSelectedFlow(border, active, activeSeries);
-      const level = loadLevel(flowShare(border));
-      const color =
-        reading === null || reading === 0 ? theme.missing : theme[level === 'normal' ? 'arrow' : level];
+      const share = flowShare(border);
+      const level = loadLevel(share);
+      const index = flowColourIndex(share);
+      const color = reading === null || reading === 0 ? theme.missing : utilisation.color(index);
       if (link.kind !== 'zero')
         links.features.push({
           type: 'Feature',
@@ -795,12 +805,13 @@
           },
           geometry: { type: 'LineString', coordinates: link.path },
         });
+      if (link.kind === 'arrow') ensureArrowImage(currentMap, index, color, level);
       if (link.kind !== 'missing')
         arrows.features.push({
           type: 'Feature',
           properties: {
             id: border.id,
-            head: `head-${level}`,
+            head: `head-${index}`,
             kind: link.kind,
             rotation: link.bearing,
             priority:
@@ -813,46 +824,50 @@
     (currentMap.getSource('flow-arrows') as GeoJSONSource).setData(arrows);
     renderMarkers(currentMap, lastView);
   }
-  function installArrowImage(currentMap: GLMap) {
-    // Small local icons pointing right at zero rotation, generated here rather
-    // than fetched as a sprite.
-    const draw = (name: string, paint: (ctx: CanvasRenderingContext2D) => void) => {
-      const canvas = document.createElement('canvas');
-      const size = Math.round(20 * display);
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.scale(size / 20, size / 20);
-      paint(ctx);
-      const image = ctx.getImageData(0, 0, size, size);
-      // An image cannot change size in place.
-      if (currentMap.hasImage(name)) currentMap.removeImage(name);
-      currentMap.addImage(name, image);
-    };
-    // An open head with its tip at the centre, so it ends where the line does.
-    for (const [level, colour, line] of [
-      ['normal', theme.arrow, 2.2],
-      ['warn', theme.warn, 3],
-      ['full', theme.full, 3],
+  // Populate the small local sprite cache only for percentages actually drawn.
+  // Reuse it across pan/data updates; theme/size changes regenerate that head.
+  const arrowImages = new Map<number, { theme: Theme; display: number }>();
+  function ensureArrowImage(
+    currentMap: GLMap,
+    index: number,
+    colour: string,
+    level: ReturnType<typeof loadLevel>,
+  ) {
+    const name = `head-${index}`,
+      cached = arrowImages.get(index);
+    if (cached?.theme === theme && cached.display === display && currentMap.hasImage(name)) return;
+    const canvas = document.createElement('canvas'),
+      size = Math.round(20 * display);
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(size / 20, size / 20);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const line = level === 'normal' ? 2.2 : 3;
+    for (const [stroke, width] of [
+      [theme.casing, line + 3],
+      [colour, line],
     ] as const) {
-      draw(`head-${level}`, (ctx) => {
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (const [stroke, width] of [
-          [theme.casing, line + 3],
-          [colour, line],
-        ] as const) {
-          ctx.beginPath();
-          ctx.moveTo(3, 4);
-          ctx.lineTo(10, 10);
-          ctx.lineTo(3, 16);
-          ctx.strokeStyle = stroke;
-          ctx.lineWidth = width;
-          ctx.stroke();
-        }
-      });
+      ctx.beginPath();
+      ctx.moveTo(3, 4);
+      ctx.lineTo(10, 10);
+      ctx.lineTo(3, 16);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      ctx.stroke();
     }
+    const image = ctx.getImageData(0, 0, size, size);
+    // Update an existing image in place unless the display changed its size.
+    if (currentMap.hasImage(name)) {
+      if (cached?.display === display) currentMap.updateImage(name, image);
+      else {
+        currentMap.removeImage(name);
+        currentMap.addImage(name, image);
+      }
+    } else currentMap.addImage(name, image);
+    arrowImages.set(index, { theme, display });
   }
   function applyTheme(currentMap: GLMap) {
     currentMap.setPaintProperty('sea', 'background-color', theme.sea);
@@ -875,8 +890,10 @@
       theme.dark ? 1.3 : 0.8,
     ]);
     currentMap.setPaintProperty('flows-outline', 'line-color', theme.casing);
+    currentMap.setPaintProperty('flows-missing', 'line-color', theme.missing);
+    currentMap.setPaintProperty('flow-zeroes', 'circle-color', theme.missing);
+    currentMap.setPaintProperty('flow-zeroes', 'circle-stroke-color', theme.casing);
     currentMap.setPaintProperty('flows-outline', 'line-width', ['+', ['get', 'width'], 3]);
-    installArrowImage(currentMap);
     colourBasemap(currentMap, theme.dark);
   }
   // Select an unambiguous nearby rendered path, not an arbitrary link at
@@ -1049,7 +1066,6 @@
       if (!untrack(() => bare))
         map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
       map.on('load', () => {
-        if (map) installArrowImage(map);
         loaded = true;
         zoom('nordic');
         if (map) onMap?.(map);

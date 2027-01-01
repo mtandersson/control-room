@@ -62,6 +62,15 @@ const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zo
   { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
   { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
 const frequency = { next_change_ms: 60_000, areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
+// Ordinary synthetic refreshes represent a fresh answer, independently of
+// total suite runtime. Explicit stale/unavailable cases set their own status.
+const freshFrequency = () => {
+  const at=iso(Date.now());
+  return {...frequency,generated_at:at,areas:frequency.areas.map(a=>{
+    const sample={...a.latest,at};
+    return {...a,latest:sample,samples:[sample]};
+  })};
+};
 // A whole year, then a month in which only one fuel is known.
 const mix = (zone, level) => ({
   mode: 'private-live-mix', zone, level: level ?? 'zone', levels: ['zone', 'country'], country: 'SE', status: 'ok',
@@ -93,7 +102,7 @@ const normal = {
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
   '/api/v1/live/usual': query => ({ body: usual(query.get('zone')) }),
-  '/api/v1/live/frequency': () => ({ body: frequency }),
+  '/api/v1/live/frequency': () => ({ body: freshFrequency() }),
   '/api/v1/live/trend': query => ({ body: trend(query.get('zone')) }),
   '/api/v1/live/mix': query => ({ body: mix(query.get('zone'), query.get('level')) }),
 };
@@ -190,6 +199,20 @@ try {
   assert.equal(await text('.flow-marker[data-border=SE3-SE4] b.full'), '95 %');
   assert.equal(await text('.flow-marker[data-border=SE_2-SE3] b.warn'), '80 %');
   assert.ok(await evaluate(`(()=>{const group=document.querySelector('.flow-choice'), legend=document.querySelector('.legend .scale');return getComputedStyle(group).position==='absolute' && group.getAttribute('aria-label')==='Which flows to draw' && legend.lastElementChild.textContent==='no price' && getComputedStyle(legend.querySelector('i')).height==='10px';})()`));
+  assert.ok(await evaluate(`(()=>{const p=document.querySelector('.legend .map-scale .gradient'),f=document.querySelector('.legend .flow-scale .gradient');return getComputedStyle(p).backgroundImage.startsWith('linear-gradient') && getComputedStyle(f).backgroundImage.startsWith('linear-gradient') && p.closest('.range').getAttribute('aria-label').includes('Price colour gradient') && f.closest('.range').getAttribute('aria-label').includes('reported directional capacity');})()`));
+  assert.ok(await evaluate(`(()=>{const groups=[...document.querySelectorAll('.legend .scale-choice')];return groups.length===2 && groups.every(g=>{const b=g.querySelector('button[aria-pressed=true]'),style=getComputedStyle(b);return g.closest('.legend-heading') && style.borderTopWidth==='0px' && style.textDecorationLine.includes('underline')})})()`));
+
+  // Actual keyboard activation changes the palette without replacing the
+  // focused button; the same control retains its accessible toggle state.
+  const chooseKey = async label => {
+    await evaluate(`([...document.querySelectorAll('.legend .price-heading button')].find(e=>e.textContent.trim()===${JSON.stringify(label)})).focus()`);
+    await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+    await call('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    await until(`document.activeElement?.textContent.trim()===${JSON.stringify(label)} && document.activeElement.getAttribute('aria-pressed')==='true'`);
+  };
+  await chooseKey('Fixed');
+  await until(`document.querySelector('.legend .map-scale .range').getAttribute('aria-label').includes('≤-40')`);
+  await chooseKey('Relative');
   if (process.argv[4]) await writeFile(process.argv[4], Buffer.from((await call('Page.captureScreenshot')).data, 'base64'));
 
   // Small flows are drawn on request.
@@ -693,11 +716,19 @@ try {
   await until(`document.querySelector('.place-marker.city')!==null`);
 
   // A first answer without every source is shown, then completed.
-  let reads = 0, details = 0;
-  answers = { ...normal, '/api/v1/live/europe': query => ({ body: (reads++ ? europe : partialMap)(query.get('zone')) }), '/api/v1/live/se': () => ({ body: details++ ? sweden : partial }) };
+  let reads = 0, details = 0, completePartial;
+  const completedPartial = new Promise(resolve => { completePartial = resolve; });
+  answers = { ...normal, '/api/v1/live/europe': async query => {
+    if (reads++ === 0) return {body:partialMap(query.get('zone'))};
+    // The app still schedules the second read. Hold its answer until the
+    // first incomplete frame is actually visible, even on a slow renderer.
+    await completedPartial;
+    return {body:europe(query.get('zone'))};
+  }, '/api/v1/live/se': () => ({ body: details++ ? sweden : partial }) };
   await open();
   await until(`document.querySelector('.legend')?.textContent.includes('Read 4 of 9 series') && document.querySelector('.zone-marker[data-zone=SE4] span')?.textContent==='84'`);
   assert.equal(await text('.flow-marker[data-border=SE3-SE4] b'), null, 'no share before the capacity is read');
+  completePartial();
   await until(`document.querySelector('.flow-marker[data-border=SE3-SE4] b')?.textContent==='95 %' && !document.querySelector('.legend').textContent.includes('Read 4')`);
   assert.equal(reads, 2);
 
@@ -1124,8 +1155,8 @@ try {
   await until(`document.querySelector('.legend .keys').getClientRects().length===1`);
   // A fixed scale can be chosen there, and is kept for the next visit.
   await click('.legend .scale-choice button', 'Fixed');
-  await until(`document.querySelector('.legend .scale').textContent.includes('under 0')`);
-  await open(); await until(`document.querySelector('.legend .scale')?.textContent.includes('under 0') && document.querySelector('.legend .more')?.textContent==='Less'`);
+  await until(`document.querySelector('.legend .scale').textContent.includes('≤-40')`);
+  await open(); await until(`document.querySelector('.legend .scale')?.textContent.includes('≤-40') && document.querySelector('.legend .more')?.textContent==='Less'`);
   await click('.legend .scale-choice button', 'Relative');
   await evaluate(`document.querySelector('.legend .more').click()`);
 
@@ -1325,7 +1356,7 @@ try {
   };
   await theme('dark'); await screen(1440,900); await open('/?zone=SE4');
   await until("document.querySelectorAll('.zone-panel .capacity-track').length===8");
-  const setScale = value => evaluate(`(()=>{const s=document.querySelector('.zone-panel .bar-choice select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const setScale = value => click('.zone-panel .bar-choice button', {mw:'MW',observed:'Observed',capacity:'Reported'}[value]);
   const defaultBars = await connectionRows();
   assert.equal(defaultBars['from PL'].side,'left','default MW bar does not need rated capacity');
   assert.equal(defaultBars['to NO2'].side,'right','default MW bar includes noncomparable trading capacity');
@@ -1459,9 +1490,12 @@ try {
       return {body:{...body,at,zones,borders,series:points(0),
         ...(at && {historical_frequency:{at,areas:[{id:'NSA',sample:null}]}})}};
     },
-    '/api/v1/live/frequency': () => ({body:{...frequency,areas:frequency.areas.map(a=>a.id!=='NSA'?a:
-      mode==='missing'?{...a,status:'unavailable',latest:null,samples:[]}:
-      {...a,status:mode==='issues'?'stale':'ok'})}}),
+    '/api/v1/live/frequency': () => {
+      const fresh=freshFrequency();
+      return {body:{...fresh,areas:fresh.areas.map(a=>a.id!=='NSA'?a:
+        mode==='missing'?{...a,status:'unavailable',latest:null,samples:[]}:
+        {...a,status:mode==='issues'?'stale':'ok'})}};
+    },
     '/api/v1/live/zone-history':q=>({body:storedFrame(q.get('zone'),q.get('at'),3)}),
   });
   const qualityRows = () => evaluate(`Array.from(document.querySelectorAll('.zone-panel .connections li'), li=>({

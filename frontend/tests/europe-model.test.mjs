@@ -1,6 +1,6 @@
 import { townLabels } from '../src/dashboard/place-labels.ts';
 import assert from 'node:assert/strict';
-import { gridArea, isMinorFlow, loadLevel, priceScale } from '../src/dashboard/price-scale.ts';
+import { gridArea, isMinorFlow, loadLevel, priceScale, flowScale, flowColourIndex } from '../src/dashboard/price-scale.ts';
 import { DARK, LIGHT, themeFor } from '../src/dashboard/theme.ts';
 import { latestMix } from '../src/dashboard/live-power.ts';
 import { test } from 'node:test';
@@ -55,13 +55,13 @@ test('hourly connection value stays unrounded for exact sorting, including negat
 });
 test('price colours follow the prices on screen and never guess', () => {
   const scale = priceScale([10, 20, 30, 40, 50, 60]);
-  assert.equal(scale.bins.length, 6);
+  assert.equal(scale.stops.length, 6);
   assert.notEqual(scale.color(10), scale.color(60));
   assert.equal(scale.color(null), DARK.noPrice);
   assert.equal(priceScale([1, 2], LIGHT).color(null), LIGHT.noPrice);
-  assert.equal(priceScale([]).bins.length, 0);
-  assert.equal(priceScale([7, 7, 7]).bins.length, 1);
-  assert.equal(priceScale([7, 7, 7, 7, 7, 7, 90]).bins.length, 2);
+  assert.equal(priceScale([]).stops.length, 0);
+  assert.equal(priceScale([7, 7, 7]).stops.length, 1);
+  assert.equal(priceScale([7, 7, 7, 7, 7, 7, 90]).stops.length, 2);
 });
 test('capacity is absent without a maximum, and its share may exceed 100 %', () => {
   const capacity = (mw, a_to_b, kind = 'nordic', a = 'SE3', b = 'DK_1') =>
@@ -114,8 +114,15 @@ test('the theme follows the device until the button chooses one', () => {
 test('the fixed price scale gives one price one colour whatever else is shown', () => {
   const low = priceScale([1, 2], DARK, 'fixed'), high = priceScale([300, 400], DARK, 'fixed');
   assert.equal(low.color(90), high.color(90));
-  assert.deepEqual(low.bins.map(b => b.label), ['under 0', '0–40', '40–80', '80–120', '120–200', '200+']);
-  assert.equal(low.color(-1), DARK.prices[0]);
+  assert.deepEqual(low.stops.map(b => b.label), ['≤-40', '0', '40', '80', '120', '≥200']);
+  assert.equal(low.color(-40), DARK.prices[0]);
+  assert.equal(low.color(-400), DARK.prices[0]);
+  assert.equal(low.color(0), DARK.prices[1]);
+  assert.notEqual(low.color(-20), low.color(-40));
+  assert.notEqual(low.color(20), low.color(40));
+  assert.equal(low.color(20), '#3e7695');
+  assert.equal(low.color(300), DARK.prices[5]);
+  assert.equal(low.color(NaN), DARK.noPrice);
   assert.equal(low.color(200), DARK.prices[5]);
   assert.equal(low.color(null), DARK.noPrice);
 });
@@ -144,4 +151,23 @@ test('frequency uses its actual synchronous area, not mainland data for isolated
   assert.equal(gridArea('GB'),'GBSA');
   assert.equal(gridArea('IE_SEM'),'ISA');
   for(const id of ['IS','CY','IT_SARD']) assert.equal(gridArea(id),null);
+});
+
+test('relative gradient keeps duplicate quantiles, minor differences and empty/one-value frames honest',()=>{
+  const scale=priceScale([-10,-10,-10,5,5,200]);
+  assert.equal(scale.stops[0].value,-10);assert.equal(scale.stops.at(-1).value,200);
+  assert.equal(new Set(scale.stops.map(s=>s.value)).size,scale.stops.length);
+  assert.notEqual(scale.color(25),scale.color(100));
+  const flat=priceScale([7,7,7]);assert.equal(flat.stops.length,1);assert.equal(flat.color(7),DARK.prices[2]);
+  const empty=priceScale([]);assert.equal(empty.color(null),DARK.noPrice);assert.equal(empty.color(12),DARK.prices[2]);
+});
+test('directional utilisation gradient shares exact anchors and progressive colours across both themes',()=>{
+  for(const theme of [LIGHT,DARK]) {
+    const scale=flowScale(theme);
+    assert.deepEqual(scale.stops.map(s=>s.value),[0,70,90]);
+    assert.equal(scale.color(undefined),theme.arrow);assert.equal(scale.color(0),theme.arrow);
+    assert.equal(scale.color(70),theme.warn);assert.equal(scale.color(90),theme.full);assert.equal(scale.color(150),theme.full);
+    assert.notEqual(scale.color(35),theme.arrow);assert.notEqual(scale.color(80),theme.warn);assert.notEqual(scale.color(80),theme.full);
+    assert.equal(flowColourIndex(undefined),0);assert.equal(flowColourIndex(NaN),0);assert.equal(flowColourIndex(-1),0);assert.equal(flowColourIndex(80),80);assert.equal(flowColourIndex(116),90);
+  }
 });
