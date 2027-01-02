@@ -9,7 +9,7 @@ const ws=new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
 let id=0;
 const replies=new Map(), errors=[], foreign=[], pages=[], charts=[], histories=[], held=[];
-let hold=()=>false, holdCatalog=false;
+let hold=()=>false, holdCatalog=false, manyHistory=false;
 async function call(method,params={}){
   const key=++id;
   const promise=new Promise((ok,fail)=>{
@@ -50,6 +50,12 @@ ws.addEventListener('message',event=>{
       const value=valueFor(q), observation=[q.ids[0],q.from,Math.min(q.to,q.from+900),value,0,q.from];
       let result=kind==='chart'?{covered:900,legacy_unverified:0,count:value===777?2:1,points:[observation]}:{rows:[observation],legacy_rows:[],next:null};
       if(kind==='history'){
+        if(manyHistory && q.ids.every(id=>[8,9,11,12].includes(id))){
+          const all=q.ids.flatMap(id=>Array.from({length:601},(_,i)=>{const latest=catalog.find(s=>s.id===id).latest_start_s;const start=latest-(i+Math.floor(i/5)*2)*86400;return [id,start,start+86400,(id===8?11.33:id===9?1.19:0.007)-i*0.0001,i%10===1?1:0,start];}));
+          all.sort((a,b)=>(q.desc?b[1]-a[1]:a[1]-b[1])||a[0]-b[0]);
+          const offset=q.after?all.findIndex(r=>r[0]===q.after.series_id&&r[1]===q.after.start_s)+1:0, rows=all.slice(offset,offset+100), last=rows.at(-1);
+          await answer(requestId,{rows,legacy_rows:[],next:offset+100<all.length?{key:last[1],series_id:last[0],start_s:last[1]}:null});return;
+        }
         const rates=q.ids.every(id=>[8,9,11,12].includes(id));
         const rows=rates?q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const start=series.latest_start_s;return [id,start,start+86400,id===8?11.33:id===9?1.19:0.007,0,start];}).sort((a,b)=>(q.desc?b[1]-a[1]:a[1]-b[1])||a[0]-b[0]):[[q.ids[0],at(day),at(day)+900,17,0,at(day)]];
         await answer(requestId,{rows,legacy_rows:[],next:null});return;
@@ -143,6 +149,46 @@ try{
   assert.match(await text('.explorer tbody tr:nth-child(2)'),/SEK.*11\.33.*SEK\/EUR.*Recorded/);
   assert.match(await text('.explorer tbody tr:last-child'),/GBP.*1\.19.*EUR\/GBP.*Recorded/);
   assert.equal(new URLSearchParams(await evaluate('location.search')).get('measure'),'exchange_rate');
+  // Tall desktop fills the remaining viewport, even with no comparable
+  // chart; a single currency restores a genuine chart from the loaded page.
+  const tableGeometry=()=>evaluate(`(()=>{const s=document.querySelector('.explorer .scroll'),r=s.getBoundingClientRect(),m=document.querySelector('main').getBoundingClientRect(),h=s.querySelector('th');return{top:r.top+scrollY,height:r.height,bottom:m.bottom+scrollY,viewport:innerHeight,max:parseFloat(getComputedStyle(s).maxHeight),tableScroll:s.scrollHeight,sticky:getComputedStyle(h).position,headTop:h.getBoundingClientRect().top-r.top,docWidth:document.documentElement.scrollWidth,client:document.documentElement.clientWidth};})()`);
+  async function tallFit(){await waitFor(async()=>{const g=await tableGeometry();return Math.abs(g.bottom-g.viewport)<12&&g.height>800&&g.tableScroll>g.height;},'remaining viewport filled');const g=await tableGeometry();assert.equal(g.sticky,'sticky');assert.equal(g.docWidth,g.client);return g;}
+  manyHistory=true;
+  await call('Emulation.setDeviceMetricsOverride',{width:1315,height:1875,deviceScaleFactor:1,mobile:false});
+  await click(btn('Refresh'));
+  await until(`document.querySelectorAll('.explorer tbody tr').length===100 && document.querySelector('.history-preview')?.textContent.includes('Choose one unit')`);
+  const mixed=await tallFit();assert.equal(await evaluate(`document.querySelector('.history-preview svg')===null`),true);
+  await seriesOnly('Currencies','SEK');
+  await until(`document.querySelectorAll('.explorer tbody tr').length===100 && document.querySelector('.history-preview svg')?.textContent.includes('2026-') && document.querySelector('.history-preview')?.textContent.includes('100 plotted intervals')`);
+  assert.match(await text('.history-preview h2'),/SEK\/EUR/);
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),'');
+  assert.equal(new URLSearchParams(await evaluate('location.search')).get('dataArea'),'SEK');
+  assert.equal(new URLSearchParams(await evaluate('location.search')).has('date'),false);
+  const plot=await tallFit();assert.ok(plot.top>mixed.top&&plot.height<mixed.height,'graph consumes its actual height, table fills remaining');
+  const caption=await text('.history-preview .section-header span');
+  await evaluate(`document.querySelector('.explorer .scroll').scrollTop=999999`);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===200 && document.querySelector('.history-preview')?.textContent.includes('200 plotted intervals')`);
+  assert.notEqual(await text('.history-preview .section-header span'),caption,'older page extends the actual preview range');
+  const scrolled=await tableGeometry();assert.ok(Math.abs(scrolled.headTop)<3,'sticky header stays in scroll viewport');
+  assert.equal(charts.length,0,'preview only consumes raw loaded history pages, no chart API');
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await waitFor(async()=>{const g=await tableGeometry();return g.viewport===900&&g.max>=240&&g.docWidth===g.client&&(Math.abs(g.bottom-g.viewport)<12||Math.abs(g.height-240)<2);},'ordinary desktop fits or scrolls at the minimum height');
+  const ordinary=await tableGeometry();
+  await evaluate(`${btn('Load more')}.scrollIntoView({block:'center'})`);
+  assert.ok(await evaluate(`(()=>{const b=${btn('Load more')},r=b.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()`),'Load more remains reachable on the outer page');
+  await evaluate('window.scrollTo(0,0)');
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:800,deviceScaleFactor:1,mobile:true});
+  await waitFor(async()=>{const g=await tableGeometry();return g.client===320&&g.docWidth===g.client&&Math.abs(g.height-240)<2&&g.max===240&&g.bottom>g.viewport;},'mobile has minimum table height and outer scroll');
+  assert.equal(await evaluate(`document.querySelector('.explorer .scroll').tabIndex`),0);
+  console.log('NOTE viewport geometry '+JSON.stringify({mixed,plot,ordinary,mobile:await tableGeometry()}));
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  manyHistory=false;
+  const currencies=`[...document.querySelectorAll('.explorer details summary')].find(e=>e.textContent.startsWith('Currencies'))`;
+  if(!await evaluate(currencies+'.parentElement.open'))await click(currencies);
+  const allCurrency=`[...document.querySelectorAll('.explorer details[open] label')].find(e=>e.textContent.trim()==='All')`;
+  if(!await evaluate(allCurrency+".querySelector('input').checked"))await click(allCurrency);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===3`);
+
   await click(`document.querySelector('.explorer button[aria-label="Show UAH on ${day}"]')`);
   await until(`document.querySelector('.explorer tbody tr:last-child')?.textContent.includes('0.007')`);
   assert.deepEqual(pages.at(-1).ids,[8,9,11],'jumping to a rate date does not narrow other currencies');
@@ -302,5 +348,5 @@ try{
   assert.deepEqual(histories.at(-1),{ids:[8],desc:true,after:null});
   invalidParams=new URLSearchParams(await evaluate('location.search'));assert.equal(invalidParams.has('date'),false);assert.equal(invalidParams.get('unit'),'SEK/EUR');assert.equal(invalidParams.get('source'),'ecb');
   assert.deepEqual(foreign,[]);assert.deepEqual(errors,[]);
-  console.log('NOTE Explorer starts all dates without chart calls, clears and reloads all history, restores structured URL and tab-local search on Reload/Back/Views, rejects stale selections/responses/exports and has reachable 320px Reset.');
+  console.log('NOTE Explorer draws loaded all-date history, extends on paging, fills tall desktop and supports narrow outer scroll without extra chart calls; clears and reloads all history, restores structured URL and tab-local search on Reload/Back/Views, rejects stale selections/responses/exports and has reachable 320px Reset.');
 }finally{ws.close();}
