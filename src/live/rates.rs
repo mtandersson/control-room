@@ -5,7 +5,7 @@ use super::gb::Point;
 use super::national::{bounds, days_back, text};
 use super::net::{Fetch, url};
 use crate::store::Value;
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use chrono_tz::{
     Europe::{Chisinau, Kyiv},
     Tz,
@@ -56,6 +56,15 @@ pub(super) static TRY: Currency = Currency {
     unit: "EUR/TRY",
     bank: ECB_NAME,
 };
+/// SEK is collected for future display conversions, not for converting a
+/// Swedish auction price into EUR. Keep the ECB's quote without inversion.
+pub(super) static SEK: Currency = Currency {
+    code: "SEK",
+    series: "ecb.sek_per_eur",
+    source: "ecb",
+    unit: "SEK/EUR",
+    bank: ECB_NAME,
+};
 pub(super) static UAH: Currency = Currency {
     code: "UAH",
     series: "nbu.eur_per_uah",
@@ -78,6 +87,21 @@ pub(super) fn rate_at(rates: &[Value], zone: Tz, at: DateTime<Utc>) -> Option<Va
     let known = rates.partition_point(|rate| day(rate.start) <= day(at));
     let rate = rates.get(known.saturating_sub(1))?;
     ((day(at) - day(rate.start)).num_days().abs() < RATE_DAYS).then_some(*rate)
+}
+
+/// A previously published SEK/EUR reference rate, never one from a later day.
+/// ECB supplies a bank date, not an actual intraday publication timestamp.
+/// Live reads can use today's rate once received; historical instant lookups
+/// conservatively use only earlier bank dates rather than hindsight about
+/// when today's fixing appeared. Holidays retain the last real rate, bounded
+/// by the same freshness limit as the other currencies.
+pub(super) fn sek_rate_at(rates: &[Value], at: DateTime<Utc>, historical: bool) -> Option<Value> {
+    let day = at.with_timezone(&chrono_tz::Europe::Brussels).date_naive();
+    let rate = rates.iter().rfind(|rate| {
+        let date = rate.start.date_naive();
+        date < day || (!historical && date == day && rate.start <= at)
+    })?;
+    ((day - rate.start.date_naive()).num_days() < RATE_DAYS).then_some(*rate)
 }
 
 /// A price in euro, to the cent.
@@ -107,9 +131,21 @@ pub(super) async fn read(
     now: DateTime<Utc>,
 ) -> Option<Option<(Vec<Point>, bool)>> {
     let whole = |points: Option<Vec<Point>>| points.map(|p| (p, false));
-    let ecb = [&GBP, &ISK, &TRY].into_iter().find(|c| c.series == name);
+    let ecb = [&GBP, &ISK, &TRY, &SEK]
+        .into_iter()
+        .find(|c| c.series == name);
     if let Some(currency) = ecb {
-        return Some(whole(self::ecb(fetch, currency.code, now - back).await));
+        let from = now - back;
+        let points = self::ecb(fetch, currency.code, from, now).await;
+        return Some(points.map(|points| {
+            // A missing expected bank day must not certify the full historical
+            // read. The collector retains valid returned points and retries
+            // missing history using its existing policy. A missing current
+            // date is not a gap yet: the ECB has no exact publication time,
+            // and the collector only records coverage through received data.
+            let partial = currency.code == SEK.code && sek_gap(&points, from.date_naive(), now);
+            (points, partial)
+        }));
     }
     Some(if name == UAH.series {
         whole(nbu(fetch, now - back, now).await)
@@ -120,6 +156,49 @@ pub(super) async fn read(
     })
 }
 
+/// TARGET EUR settlement calendar (ECB T2 closing days): weekends, New Year's
+/// Day, Good Friday, Easter Monday, 1 May and 25/26 December. The calendar is
+/// used only to detect missing expected historical data, never to generate a
+/// price or replace a real published observation.
+fn target_open(day: NaiveDate) -> bool {
+    if matches!(day.weekday(), Weekday::Sat | Weekday::Sun)
+        || matches!((day.month(), day.day()), (1, 1) | (5, 1) | (12, 25 | 26))
+    {
+        return false;
+    }
+    // Gregorian computus for Easter Sunday (the collected history starts in
+    // 2025). All subsequent arithmetic is in calendar days, not local hours.
+    let year = day.year();
+    let a = year % 19;
+    let b = year / 100;
+    let c = year % 100;
+    let d = b / 4;
+    let e = b % 4;
+    let f = (b + 8) / 25;
+    let g = (b - f + 1) / 3;
+    let h = (19 * a + b - d - g + 15) % 30;
+    let i = c / 4;
+    let k = c % 4;
+    let l = (32 + 2 * e + 2 * i - h - k) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let n = h + l - 7 * m + 114;
+    let easter = NaiveDate::from_ymd_opt(year, (n / 31) as u32, (n % 31 + 1) as u32)
+        .expect("Gregorian Easter date");
+    day != easter - Duration::days(2) && day != easter + Duration::days(1)
+}
+
+fn sek_gap(points: &[Point], from: NaiveDate, now: DateTime<Utc>) -> bool {
+    let today = now.with_timezone(&chrono_tz::Europe::Brussels).date_naive();
+    from.iter_days()
+        .take_while(|&day| day < today)
+        .filter(|&day| target_open(day))
+        .any(|day| {
+            points
+                .binary_search_by_key(&day, |p| p.0.date_naive())
+                .is_err()
+        })
+}
+
 /// The rate of one day, from the bank's units of currency per euro.
 fn rate_of(day: NaiveDate, zone: Tz, per_euro: f64) -> Option<Point> {
     let (start, end) = bounds(day, zone)?;
@@ -128,17 +207,36 @@ fn rate_of(day: NaiveDate, zone: Tz, per_euro: f64) -> Option<Point> {
 }
 
 /// The ECB's reference rates, one per working day, set in the afternoon.
-async fn ecb(fetch: &Fetch, currency: &str, from: DateTime<Utc>) -> Option<Vec<Point>> {
-    let body = fetch(url(
-        &format!("{ECB}/D.{currency}.EUR.SP00.A"),
-        &[
-            ("startPeriod", &from.date_naive().to_string()),
-            ("detail", "dataonly"),
-            ("format", "csvdata"),
-        ],
-    ))
-    .await?;
-    ecb_rates(std::str::from_utf8(&body).ok()?, currency)
+async fn ecb(
+    fetch: &Fetch,
+    currency: &str,
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<Vec<Point>> {
+    let from = from.date_naive();
+    let through = now.date_naive();
+    let first = from.to_string();
+    let last = through.to_string();
+    let mut query = vec![
+        ("startPeriod", first.as_str()),
+        ("detail", "dataonly"),
+        ("format", "csvdata"),
+    ];
+    if currency == SEK.code {
+        query.push(("endPeriod", last.as_str()));
+    }
+    let body = fetch(url(&format!("{ECB}/D.{currency}.EUR.SP00.A"), &query)).await?;
+    let points = ecb_rates(std::str::from_utf8(&body).ok()?, currency)?;
+    if currency == SEK.code
+        && (points.is_empty()
+            || points.iter().any(|(start, _, _)| {
+                let day = start.date_naive();
+                day < from || day > through
+            }))
+    {
+        return None;
+    }
+    Some(points)
 }
 
 fn ecb_rates(csv: &str, currency: &str) -> Option<Vec<Point>> {
@@ -147,15 +245,52 @@ fn ecb_rates(csv: &str, currency: &str) -> Option<Vec<Point>> {
     let column = |name: &str| columns.iter().position(|c| *c == name);
     let (code, day) = (column("CURRENCY")?, column("TIME_PERIOD")?);
     let value = column("OBS_VALUE")?;
+    // The fixed ECB request names the exact series. Check any additional
+    // dimension columns supplied by the SDMX response as well, so an
+    // unexpectedly different denominator or frequency cannot invert SEK.
+    let dimensions: Vec<_> = [
+        ("FREQ", "D"),
+        ("CURRENCY_DENOM", "EUR"),
+        ("EXR_TYPE", "SP00"),
+        ("EXR_SUFFIX", "A"),
+    ]
+    .into_iter()
+    .filter_map(|(name, expected)| column(name).map(|i| (i, expected)))
+    .collect();
     let mut points = BTreeMap::new();
     for line in lines {
         let cells: Vec<&str> = line.split(',').collect();
         (*cells.get(code)? == currency).then_some(())?;
+        if currency == SEK.code
+            && dimensions
+                .iter()
+                .any(|&(i, expected)| cells.get(i) != Some(&expected))
+        {
+            return None;
+        }
         // A day without a rate can be there with an empty or `NaN` value.
-        let Some(per_euro) = cells.get(value)?.parse().ok().filter(|v: &f64| !v.is_nan()) else {
+        let value_text = cells.get(value)?;
+        let parsed = value_text.parse::<f64>();
+        if currency == SEK.code && !value_text.is_empty() && parsed.is_err() {
+            return None;
+        }
+        let Some(per_euro) = parsed.ok().filter(|v| !v.is_nan()) else {
             continue;
         };
-        let (start, end, rate) = rate_of(cells.get(day)?.parse().ok()?, Tz::UTC, per_euro)?;
+        let day = cells.get(day)?.parse().ok()?;
+        let (start, end, rate) = if currency == SEK.code {
+            let (start, end) = bounds(day, Tz::UTC)?;
+            (per_euro.is_finite() && per_euro > 0.0).then_some((start, end, per_euro))?
+        } else {
+            rate_of(day, Tz::UTC, per_euro)?
+        };
+        if currency == SEK.code
+            && points
+                .get(&start)
+                .is_some_and(|point| *point != (end, rate))
+        {
+            return None;
+        }
         points.insert(start, (end, rate));
     }
     let points = points.into_iter().map(|(start, (end, v))| (start, end, v));
@@ -247,12 +382,16 @@ pub(super) fn fake(url: &reqwest::Url) -> Option<Vec<u8>> {
                 "GBP" => 0.8,
                 "ISK" => 100.0,
                 "TRY" => 50.0,
+                "SEK" => 11.25,
                 _ => return None,
             };
             let first: NaiveDate = get("startPeriod")?.parse().ok()?;
+            let last =
+                get("endPeriod").map_or(Some(Utc::now().date_naive()), |d| d.parse().ok())?;
             let days = first
                 .iter_days()
-                .take_while(|d| *d <= Utc::now().date_naive());
+                .take_while(|d| *d <= last)
+                .filter(|&day| currency != SEK.code || target_open(day));
             let rows = days.map(|day| format!("{currency},{day},{per_euro}\n"));
             format!(
                 "CURRENCY,TIME_PERIOD,OBS_VALUE\n{}",
@@ -335,6 +474,202 @@ mod tests {
         assert!(ecb_rates(csv, "TRY").is_none());
         assert!(ecb_rates("<html>", "GBP").is_none());
         assert!(ecb_rates("CURRENCY,TIME_PERIOD,OBS_VALUE\nGBP,2030-01-02,0\n", "GBP").is_none());
+    }
+
+    #[test]
+    fn sek_keeps_the_native_quote_and_never_uses_a_later_bank_date() {
+        // The New Year holiday and weekend are represented only by the real
+        // published reference dates. No weekend observations are synthesized.
+        let csv = "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2026-12-31,11.2275\nSEK,2027-01-01,NaN\nSEK,2027-01-04,11.4567\n";
+        let points = ecb_rates(csv, "SEK").unwrap();
+        assert_eq!(points.len(), 2);
+        assert_eq!(
+            points[0],
+            (
+                at("2026-12-31T00:00:00Z"),
+                at("2027-01-01T00:00:00Z"),
+                11.2275
+            )
+        );
+        let values: Vec<_> = points
+            .into_iter()
+            .map(|(start, end, rate)| Value::new(start, end, rate))
+            .collect();
+        let lookup =
+            |time: &str, historical| sek_rate_at(&values, at(time), historical).map(|p| p.value);
+        assert_eq!(lookup("2026-12-30T12:00:00Z", false), None);
+        assert_eq!(lookup("2026-12-31T12:00:00Z", true), None);
+        assert_eq!(lookup("2027-01-01T09:00:00Z", true), Some(11.2275));
+        assert_eq!(lookup("2027-01-03T22:59:59Z", true), Some(11.2275));
+        // A historical selected Monday before (or after) uncertain publication
+        // cannot use the same-day rate. A live answer already received can.
+        assert_eq!(lookup("2027-01-04T08:00:00Z", true), Some(11.2275));
+        assert_eq!(lookup("2027-01-04T17:00:00Z", false), Some(11.4567));
+        assert_eq!(lookup("2027-01-04T23:00:00Z", true), Some(11.4567));
+        assert_eq!(lookup("2027-01-11T00:00:00Z", false), None);
+        assert_eq!(lookup("2027-01-11T00:00:00Z", true), None);
+        assert!(sek_rate_at(&[], at("2027-01-04T00:00:00Z"), false).is_none());
+        for bad in ["0", "-1", "inf", "garbage"] {
+            let csv = format!("CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2027-01-04,{bad}\n");
+            assert!(ecb_rates(&csv, "SEK").is_none());
+        }
+        assert!(ecb_rates("CURRENCY,TIME_PERIOD,OBS_VALUE\nGBP,2027-01-04,11\n", "SEK").is_none());
+        assert_eq!(ecb_rates("FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nD,SEK,EUR,SP00,A,2027-01-04,11.4567\n", "SEK").unwrap()[0].2,11.4567);
+        assert!(ecb_rates("FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nD,SEK,USD,SP00,A,2027-01-04,11.4567\n", "SEK").is_none());
+        assert!(
+            ecb_rates(
+                "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2027-01-04,11\nSEK,2027-01-04,12\n",
+                "SEK"
+            )
+            .is_none()
+        );
+        let points = ecb_rates(csv, "SEK").unwrap();
+        assert!(!sek_gap(
+            &points,
+            "2026-12-31".parse().unwrap(),
+            at("2027-01-04T08:00:00Z")
+        ));
+        assert!(sek_gap(
+            &points,
+            "2026-12-24".parse().unwrap(),
+            at("2027-01-04T08:00:00Z")
+        ));
+        assert!(sek_gap(
+            &points,
+            "2026-12-31".parse().unwrap(),
+            at("2027-01-11T08:00:00Z")
+        ));
+        let hole = ecb_rates(
+            "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2026-12-31,11.0\nSEK,2027-01-07,11.0\n",
+            "SEK",
+        )
+        .unwrap();
+        assert!(sek_gap(
+            &hole,
+            "2026-12-31".parse().unwrap(),
+            at("2027-01-07T08:00:00Z")
+        ));
+    }
+
+    #[test]
+    fn sek_history_requires_every_elapsed_target_business_day() {
+        let day = |s: &str| s.parse::<NaiveDate>().unwrap();
+        for closed in [
+            "2026-01-01",
+            "2026-04-03",
+            "2026-04-06",
+            "2026-05-01",
+            "2026-12-25",
+            "2026-12-26",
+            "2026-12-27",
+            "2027-03-26",
+            "2027-03-29",
+        ] {
+            assert!(!target_open(day(closed)), "{closed} is closed");
+        }
+        for open in [
+            "2026-01-02",
+            "2026-04-02",
+            "2026-04-07",
+            "2026-12-24",
+            "2026-12-28",
+            "2026-12-29",
+            "2026-12-30",
+            "2027-03-25",
+            "2027-03-30",
+        ] {
+            assert!(target_open(day(open)), "{open} is open");
+        }
+        let points = |dates: &[&str]| -> Vec<Point> {
+            dates
+                .iter()
+                .map(|s| {
+                    let (start, end) = bounds(day(s), Tz::UTC).unwrap();
+                    (start, end, 11.0)
+                })
+                .collect()
+        };
+        let christmas = points(&[
+            "2026-12-24",
+            "2026-12-28",
+            "2026-12-29",
+            "2026-12-30",
+            "2026-12-31",
+        ]);
+        assert!(!sek_gap(
+            &christmas,
+            day("2026-12-24"),
+            at("2027-01-04T08:00:00Z")
+        ));
+        assert!(
+            sek_gap(
+                &christmas[1..],
+                day("2026-12-24"),
+                at("2027-01-04T08:00:00Z")
+            ),
+            "one missing initial workday"
+        );
+        let missing = points(&["2026-12-24", "2026-12-28", "2026-12-30", "2026-12-31"]);
+        assert!(
+            sek_gap(&missing, day("2026-12-24"), at("2027-01-04T08:00:00Z")),
+            "one missing internal workday"
+        );
+        // Today's missing quote remains unclaimed before and after the usual
+        // fixing time (which is approximate). The next hourly collector read
+        // can accept it; only once its bank date passes is it a historic gap.
+        for instant in ["2027-01-04T08:00:00Z", "2027-01-04T17:00:00Z"] {
+            assert!(!sek_gap(&christmas, day("2026-12-24"), at(instant)));
+        }
+        assert!(sek_gap(
+            &christmas,
+            day("2026-12-24"),
+            at("2027-01-04T23:00:00Z")
+        ));
+        let easter = points(&["2026-04-02", "2026-04-07"]);
+        assert!(!sek_gap(
+            &easter,
+            day("2026-04-02"),
+            at("2026-04-08T08:00:00Z")
+        ));
+    }
+
+    #[tokio::test]
+    async fn sek_reads_the_bounded_official_series_and_rejects_empty_or_future_answers() {
+        use std::sync::Arc;
+        let now = at("2027-01-04T17:00:00Z");
+        let back = Duration::days(4);
+        let response = |csv: &'static str| -> Fetch {
+            Arc::new(move |url| {
+                assert_eq!(url.host_str(), Some("data-api.ecb.europa.eu"));
+                assert_eq!(url.path(), "/service/data/EXR/D.SEK.EUR.SP00.A");
+                let query: BTreeMap<_, _> = url.query_pairs().collect();
+                assert_eq!(query["startPeriod"], "2026-12-31");
+                assert_eq!(query["endPeriod"], "2027-01-04");
+                assert_eq!(query["format"], "csvdata");
+                Box::pin(async move { Some(csv.as_bytes().to_vec()) })
+            })
+        };
+        let good = response(
+            "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2026-12-31,11.2275\nSEK,2027-01-04,11.4567\n",
+        );
+        let (points, partial) = read(&good, SEK.series, back, now).await.unwrap().unwrap();
+        assert!(!partial);
+        assert_eq!(
+            points.iter().map(|p| p.2).collect::<Vec<_>>(),
+            [11.2275, 11.4567]
+        );
+        for bad in [
+            "CURRENCY,TIME_PERIOD,OBS_VALUE\n",
+            "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2027-01-05,11.0\n",
+            "CURRENCY,TIME_PERIOD,OBS_VALUE\nSEK,2026-12-30,11.0\n",
+        ] {
+            assert!(
+                read(&response(bad), SEK.series, back, now)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

@@ -2160,7 +2160,7 @@
       },
       "ExchangeRate": {
         "type": "object",
-        "description": "The latest exchange rate of a currency that prices are converted from.",
+        "description": "A currency's euro reference rate, including currencies used for future display conversions.",
         "required": [
           "currency",
           "per_euro",

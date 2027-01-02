@@ -38,7 +38,7 @@ pub(super) struct Keys {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Group {
     Price,
-    /// Of the euro, for prices set in another currency.
+    /// Of the euro, for converting or displaying prices in another currency.
     Rate,
     Flow,
     Capacity,
@@ -284,6 +284,8 @@ pub(super) fn specs(catalog: &Catalog, keys: Keys) -> Vec<Spec> {
         ));
     }
     specs.push(rate("GB", &rates::GBP));
+    // Independent of the auction's currency or any optional price reader.
+    specs.push(rate("SE", &rates::SEK));
     for own in national::ZONES.iter().filter(|n| n.readable(entsoe, epias)) {
         let direct = own
             .needs_entsoe()

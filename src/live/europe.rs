@@ -276,26 +276,31 @@ fn scoped_view(
         series,
         flow_series,
         sources: credited(used),
-        rates: rates(collector, cache, now),
+        rates: rates(collector, cache, now, past),
         historical_frequency: None,
     }
 }
 
 /// The exchange rates in use, whether or not a price needs one right now.
-fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>) -> Vec<RateView> {
+fn rates(collector: &Collector, cache: &Cache, now: DateTime<Utc>, past: bool) -> Vec<RateView> {
     let specs = collector.specs.iter().filter(|s| s.group == Group::Rate);
     let view = |spec: &Spec| {
         let Area::Currency(currency) = &spec.area else {
             return None;
         };
         let entry = cache.entries.get(&spec.id)?;
-        let rate = entry.values().iter().rfind(|v| v.start <= now)?;
+        let sek = spec.id.name == super::rates::SEK.series;
+        let rate = if sek {
+            super::rates::sek_rate_at(entry.values(), now, past)?
+        } else {
+            *entry.values().iter().rfind(|v| v.start <= now)?
+        };
         // The day's name where the bank is, as its midnight may be the evening
         // before in UTC.
         let date = (rate.start + (rate.end - rate.start) / 2).date_naive();
         Some(RateView {
             currency: currency.clone(),
-            per_euro: 1.0 / rate.value,
+            per_euro: if sek { rate.value } else { 1.0 / rate.value },
             date,
             status: entry.status(),
             source: allowed(spec.provider, Group::Rate.rights())?,
@@ -446,7 +451,7 @@ pub(super) struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     historical_frequency: Option<HistoricalFrequency>,
 }
-/// The latest exchange rate of a currency that prices are converted from.
+/// A currency's euro reference rate, including currencies used for future display conversions.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = ExchangeRate))]
@@ -846,12 +851,172 @@ mod tests {
         // Exchange rates are sources of their own.
         let rates = body["rates"].as_array().unwrap();
         let seen = rates.iter().map(|r| r["currency"].as_str().unwrap());
-        assert_eq!(seen.collect::<Vec<_>>(), ["GBP", "MDL", "ISK"]);
-        assert_eq!(rates[1]["per_euro"], 20.0);
+        assert_eq!(seen.collect::<Vec<_>>(), ["GBP", "SEK", "MDL", "ISK"]);
+        assert_eq!(rates[1]["per_euro"], 11.25);
+        assert!(
+            rates[1]["source"]
+                .to_string()
+                .contains("European Central Bank")
+        );
+        assert_eq!(rates[2]["per_euro"], 20.0);
         let today = Utc::now().with_timezone(&chrono_tz::Europe::Chisinau);
-        assert_eq!(rates[1]["date"], today.date_naive().to_string());
-        let source = rates[1]["source"].to_string();
+        assert_eq!(rates[2]["date"], today.date_naive().to_string());
+        let source = rates[2]["source"].to_string();
         assert!(source.contains("National Bank of Moldova"));
+    }
+
+    #[tokio::test]
+    async fn sek_rates_are_collected_and_stored_without_a_price_source_or_key() {
+        use crate::store::Measure;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fetch: Fetch = {
+            let calls = calls.clone();
+            Arc::new(move |url| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                // A failed refresh must retain the authentic earlier rate and
+                // use the ordinary retry policy, not erase or fabricate it.
+                let body = if n == 1 {
+                    None
+                } else {
+                    super::super::rates::fake(&url)
+                };
+                Box::pin(async move { body })
+            })
+        };
+        let collector = service(fetch).await;
+        let spec = collector
+            .specs
+            .iter()
+            .find(|s| s.id.name == super::super::rates::SEK.series)
+            .unwrap();
+        assert_eq!(spec.group, Group::Rate);
+        assert_eq!(spec.area, Area::Currency("SEK".into()));
+        assert_eq!(spec.key(false).unit, "SEK/EUR");
+        assert_eq!(spec.since, Some(super::super::rates::ECB_SINCE));
+        assert_eq!(spec.refresh(), Duration::hours(1));
+        assert!(!collector.refresh(spec).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(collector.refresh(spec).await);
+        {
+            let cache = collector.current().await;
+            let entry = &cache.entries[&spec.id];
+            assert_eq!(entry.status(), Status::Stale);
+            assert_eq!(entry.values().last().unwrap().value, 11.25);
+            let due = entry.due.unwrap() - Utc::now();
+            assert!(due > Duration::minutes(4) && due <= Duration::minutes(5));
+        }
+        assert!(!collector.refresh(spec).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            collector.current().await.entries[&spec.id].status(),
+            Status::Ok
+        );
+        let area = Area::Currency("SEK".into());
+        // January 1 is a TARGET closing day; the first real fixture quote
+        // is on the next working day.
+        let from: DateTime<Utc> = "2025-01-02T00:00:00Z".parse().unwrap();
+        let to = from + Duration::days(1);
+        let stored = collector
+            .store
+            .read(Measure::ExchangeRate, &area, from, to)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            (stored[0].source.as_str(), stored[0].unit.as_str()),
+            ("ecb", "SEK/EUR")
+        );
+        assert_eq!(stored[0].values[0].value, 11.25);
+        // Need no reread or future day's quote to browse this historical rate.
+        let before = snapshot(&collector, None, Some(from), true).await.unwrap();
+        assert!(before.rates.iter().all(|r| r.currency != "SEK"));
+        let past = snapshot(&collector, None, Some(to), true).await.unwrap();
+        let rate = past.rates.iter().find(|r| r.currency == "SEK").unwrap();
+        assert_eq!(rate.per_euro, 11.25);
+        assert_eq!(rate.date.to_string(), "2025-01-02");
+        assert!(rate.source.attribution.contains("European Central Bank"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "browsing history never triggers a rate read"
+        );
+    }
+
+    #[tokio::test]
+    async fn sek_truncated_history_does_not_establish_a_full_coverage_receipt() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let fetch: Fetch = {
+            let calls = calls.clone();
+            Arc::new(move |url| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                let body = super::super::rates::fake(&url).map(|body| {
+                    if n == 0 {
+                        let csv = String::from_utf8(body).unwrap();
+                        let mut lines = csv.lines();
+                        let header = lines.next().unwrap();
+                        let last = lines.last().unwrap();
+                        format!("{header}\n{last}\n").into_bytes()
+                    } else if n == 1 {
+                        // A nearly complete answer missing just one ordinary
+                        // working date must not certify coverage either.
+                        let csv = String::from_utf8(body).unwrap();
+                        let lines: Vec<_> = csv.lines().collect();
+                        let missing = lines.len() / 2;
+                        let mut csv = lines
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != missing)
+                            .map(|(_, line)| line)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        csv.push('\n');
+                        csv.into_bytes()
+                    } else {
+                        body
+                    }
+                });
+                Box::pin(async move { body })
+            })
+        };
+        let collector = service(fetch).await;
+        let spec = collector
+            .specs
+            .iter()
+            .find(|s| s.id.name == super::super::rates::SEK.series)
+            .unwrap();
+        // The latest actual rate is usable, but its truncated response could
+        // never certify years of historic reference dates.
+        assert!(collector.refresh(spec).await);
+        assert!(
+            collector
+                .store
+                .fetched(&spec.job)
+                .await
+                .unwrap()
+                .unwrap()
+                .covered
+                .is_none()
+        );
+        assert_eq!(
+            collector.current().await.entries[&spec.id].values().len(),
+            1
+        );
+        assert!(collector.refresh(spec).await);
+        assert!(
+            collector
+                .store
+                .fetched(&spec.job)
+                .await
+                .unwrap()
+                .unwrap()
+                .covered
+                .is_none()
+        );
+        assert!(!collector.refresh(spec).await);
+        let receipt = collector.store.fetched(&spec.job).await.unwrap().unwrap();
+        let (from, _) = receipt.covered.unwrap();
+        assert_eq!(from.date_naive(), super::super::rates::ECB_SINCE);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

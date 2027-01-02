@@ -49,7 +49,8 @@ const europe = zone => ({
   borders: [{ ...flow('SE_1', 'SE_2', 2000, 4000), price_spread: 308.50176 }, { ...flow('SE_2', 'SE3', 5000, 6250), price_spread: 123.400764 }, { ...flow('SE3', 'SE4', 3800, 4000), price_spread: 15 }, { ...flow('FI', 'SE3', -120, 1200), price_spread: -10.234 },
     { ...flow('DE_LU', 'DK_1', -1500, 2500, 'core', null), price_spread: 0 }],
   series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20.789) }] : ['SE3','SE4'].includes(zone) ? [{ a: 'SE3', b: 'SE4', points: linkHistory(hourNow) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
-  rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
+  rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') },
+    { currency: 'SEK', per_euro: 11.25, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
 // What the server sends when some sources have not answered yet.
 const partial = { ...sweden, refreshing: true, next_change_ms: 2000, capacity_status: 'pending', monthly_status: 'pending', monthly_use: null,
@@ -686,7 +687,8 @@ try {
   assert.ok(await evaluate(`[...document.querySelectorAll('.provider-card a')].every(a=>a.href.startsWith('https://') && a.target==='_blank' && a.rel==='noreferrer')`));
   assert.ok(await evaluate(`document.querySelector('[data-provider="rebase-ned"] img[alt="Nationaal Energie Dashboard"]')!==null`));
   assert.match(await evaluate(`document.querySelector('[aria-labelledby=rates-title]').textContent`), /GBP\s*0\.8\s*2026-01-14\s*Invented bank/);
-  assert.ok(await evaluate(`(()=>{const links=[...document.querySelectorAll('[aria-labelledby=rates-title] a')];return links.length===2 && links[0].textContent==='Invented bank' && links[1].href==='https://example.invalid/terms' && links.every(a=>a.target==='_blank'&&a.rel==='noreferrer');})()`));
+  assert.match(await evaluate(`document.querySelector('[aria-labelledby=rates-title]').textContent`), /SEK\s*11\.25\s*2026-01-14\s*Invented bank/);
+  assert.ok(await evaluate(`(()=>{const links=[...document.querySelectorAll('[aria-labelledby=rates-title] a')];return links.length===4 && links.every((a,i)=>a.target==='_blank'&&a.rel==='noreferrer'&&(i%2===0?a.textContent==='Invented bank':a.href==='https://example.invalid/terms'));})()`));
   await evaluate(`(()=>{const e=document.querySelector('.catalogue-search input');e.value='litgrid';e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await until(`document.querySelectorAll('.provider-card').length===1 && document.querySelector('.provider-card').dataset.provider==='rebase-litgrid'`);
   await screen(320,800,true);await until(`document.documentElement.scrollWidth===document.documentElement.clientWidth`);

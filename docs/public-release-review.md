@@ -36,7 +36,7 @@ unclear or conflict; treat as No until answered in writing.
 | Day-ahead price, SE1–SE4 fallback | elprisetjustnu.se | No | The [site][elpris] allows any use, but says it takes the prices from ENTSO-E; it shows no right to pass them on |
 | Day-ahead price, GB | NESO (Nord Pool N2EX) | Ask | The [dataset][n2ex] is tagged with NESO's open licence, but that [licence][neso] leaves out third-party rights NESO cannot license, and the prices are Nord Pool's |
 | Market index price, GB | Elexon `APXMIDP` | Ask | The [BMRS licence][bmrs] leaves out third-party rights in the same way, and the index comes from a power exchange |
-| GBP and TRY to EUR rates | ECB | Yes | [Free use][ecb] with source; say that the price was converted |
+| GBP and TRY to EUR rates; SEK per EUR reference rate | ECB | Yes | [Free use][ecb] with source; say that the price was converted if applicable. SEK is kept as ECB's native quote. |
 | Physical flow, Europe | ENTSO-E, direct or via Rebase | Yes, with exceptions | Article 12.1.g is on the list (CC BY 4.0). Not covered: data from Moldova and Türkiye, and from the IFA and Nemo Link interconnectors |
 | Physical flow, Sweden | Svenska kraftnät | Yes | [CC BY 4.0][svk]; not for operational or time-critical use |
 | Physical flow, FI–SE1 and FI–SE3 | Fingrid 60, 61 | Yes | [CC BY 4.0][fingrid] |
