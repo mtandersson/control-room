@@ -175,9 +175,12 @@
         </span>{/if}
     </p>
     <p>
-      The median and 5th–95th percentiles use the same local hour on the preceding 45 days and around the same
-      date in the previous three years. 7–29 comparable days are preliminary; above/below markers require at
-      least 30.
+      The median and 5th–95th percentiles use the same local hour
+      {historical
+        ? 'on up to 22 days on either side of the selected date, using completed measurements only'
+        : 'on the preceding 45 days'}
+      and around the same date in the previous three years. 7–29 comparable days are preliminary; above/below markers
+      require at least 30.
     </p>
   {:else if historical?.frame?.usual.unavailable}<p>{historical.frame.usual.unavailable}</p>
   {:else if !historical && notice}<p class="normal-notice">{notice}</p>{/if}

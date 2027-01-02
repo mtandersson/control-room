@@ -54,3 +54,32 @@ test('cache is bounded, expires, and an error can be retried', async () => {
   assert.equal(calls[5].signal.aborted,true);
   const count=shown.length; await done(5); assert.equal(shown.length,count);
 });
+
+test('forced refresh while the same frame is held discards the old result and reads once more', async () => {
+  const {calls,shown,frames,want} = setup();
+  const key={at:4,zone:'SE3'};
+  want(4); frames.want(key,true); frames.refresh(); want(4);
+  assert.equal(calls.length,1,'no parallel request');
+  calls[0].resolve({days:6}); await delay(0);
+  assert.equal(calls.length,2,'one forced successor, not one per repeated request');
+  assert.deepEqual(calls[1].key,key);
+  assert.ok(shown.every(s=>s.state.frame===null),'old-cutoff frame not shown');
+  calls[1].resolve({days:7}); await delay(0);
+  assert.deepEqual(shown.at(-1),{key,state:{frame:{days:7},pending:false,error:null}});
+  want(4);
+  assert.equal(calls.length,2,'only the successor may populate the cache');
+  assert.equal(shown.at(-1).state.frame.days,7);
+  frames.close();
+});
+
+test('forcing refresh then choosing another frame discards completion without caching or publishing stale data', async () => {
+  const {calls,shown,frames,want,done} = setup();
+  want(4); frames.refresh(); want(2,'FI');
+  calls[0].reject(new Error('old cutoff failed')); await delay(0);
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[1].key,{at:2,zone:'FI'});
+  assert.ok(shown.every(s=>s.state.error===null),'discarded old errors are not displayed');
+  await done(1); want(4);
+  assert.equal(calls.length,3,'invalidated prior result cannot answer a later selection');
+  await done(2); frames.close();
+});

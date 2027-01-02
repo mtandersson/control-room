@@ -23,6 +23,14 @@ pub(super) const YEARS: u32 = 3;
 pub(super) const SIDE_DAYS: i64 = 15;
 /// The recent-only window is long enough to reach 30 complete days despite gaps.
 pub(super) const RECENT_NORMAL_DAYS: i64 = 45;
+/// Retrospective comparison uses the same bounded width, centered on the
+/// selected local date (22 days on either side, excluding that date).
+const CENTERED_SIDE_DAYS: i64 = RECENT_NORMAL_DAYS / 2;
+
+pub(super) fn completed_hour(now: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0)
+        .expect("current completed UTC hour")
+}
 
 /// Counts for one comparison season.
 #[derive(Clone, Debug, Serialize)]
@@ -30,7 +38,7 @@ pub(super) const RECENT_NORMAL_DAYS: i64 = 45;
 struct HistoricalUsualSeason {
     /// Year of the anniversary (a window may cross New Year).
     year: i32,
-    /// Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).
+    /// Unambiguous local day-hours available to compare, at most 31 (44 in the centered recent window).
     eligible_days: usize,
     /// Complete retained day-hours not flagged as estimated.
     /// A source may label its measured readings preliminary; see its credit.
@@ -61,7 +69,9 @@ struct HistoricalUsualType {
     unavailable: Option<String>,
 }
 
-/// Seasonal baseline for the last completed hour of the historical frame.
+/// Retrospective seasonal baseline for the last completed hour of the historical frame.
+/// The nearby dates center on the selected local day (22 days on each side);
+/// only measured intervals completed by the current completed UTC hour qualify.
 /// Uses the latest stored observations, including later imports and revisions.
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -142,19 +152,25 @@ pub(super) fn civil_hour(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<
     (next.with_timezone(&tz).naive_local() == start + Duration::hours(1)).then_some(utc)
 }
 
-/// Previous completed local-day hours, excluding the target day and all later days.
-pub(super) fn adjacent_hours(
+/// Comparable local-day hours, excluding the target date and requiring a complete hour.
+fn adjacent_hours(
     tz: Tz,
     target: DateTime<Utc>,
-    now: DateTime<Utc>,
+    cutoff: DateTime<Utc>,
+    centered: bool,
 ) -> impl Iterator<Item = DateTime<Utc>> {
     let local = target.with_timezone(&tz);
-    (-RECENT_NORMAL_DAYS..0).filter_map(move |shift| {
+    let shifts = if centered {
+        -CENTERED_SIDE_DAYS..CENTERED_SIDE_DAYS + 1
+    } else {
+        -RECENT_NORMAL_DAYS..0
+    };
+    shifts.filter(|&shift| shift != 0).filter_map(move |shift| {
         let date = local
             .date_naive()
             .checked_add_signed(Duration::days(shift))?;
         let start = civil_hour(tz, date, local.hour())?;
-        (start + Duration::hours(1) <= now).then_some(start)
+        (start + Duration::hours(1) <= cutoff).then_some(start)
     })
 }
 
@@ -167,7 +183,24 @@ pub(super) struct Calendar {
     pub(super) years: Vec<i32>,
     pub(super) windows: Vec<Window>,
 }
-pub(super) fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<Calendar> {
+pub(super) fn calendar(tz: Tz, at: DateTime<Utc>, cutoff: DateTime<Utc>) -> Option<Calendar> {
+    calendar_for(tz, at, cutoff, false)
+}
+
+pub(super) fn centered_calendar(
+    tz: Tz,
+    at: DateTime<Utc>,
+    cutoff: DateTime<Utc>,
+) -> Option<Calendar> {
+    calendar_for(tz, at, cutoff, true)
+}
+
+fn calendar_for(
+    tz: Tz,
+    at: DateTime<Utc>,
+    cutoff: DateTime<Utc>,
+    centered: bool,
+) -> Option<Calendar> {
     let start = at - Duration::hours(1);
     let local = start.with_timezone(&tz);
     let date = local.date_naive();
@@ -186,7 +219,7 @@ pub(super) fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<
         for shift in -SIDE_DAYS..=SIDE_DAYS {
             let day = centre.checked_add_signed(Duration::days(shift))?;
             if let Some(start) = civil_hour(tz, day, hour)
-                && start + Duration::hours(1) <= at
+                && start + Duration::hours(1) <= cutoff
             {
                 windows.push(Window { season, start });
             }
@@ -194,7 +227,8 @@ pub(super) fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<
     }
     let season = years.len();
     years.push(date.year());
-    windows.extend(adjacent_hours(tz, start, now).map(|start| Window { season, start }));
+    windows
+        .extend(adjacent_hours(tz, start, cutoff, centered).map(|start| Window { season, start }));
     Some(Calendar { years, windows })
 }
 
@@ -392,6 +426,19 @@ pub(super) async fn baseline(
     at: DateTime<Utc>,
     readings: &[HistoryReading],
 ) -> Result<HistoricalUsual, sqlx::Error> {
+    baseline_at(store, zone, at, readings, completed_hour(Utc::now())).await
+}
+
+/// Historical comparison may use measurements delivered after the selection,
+/// but never after the actual current completed-hour cutoff. Unlike the
+/// actual frame, the retrospective comparison is not an as-of prediction.
+async fn baseline_at(
+    store: &Store,
+    zone: &str,
+    at: DateTime<Utc>,
+    readings: &[HistoryReading],
+    cutoff: DateTime<Utc>,
+) -> Result<HistoricalUsual, sqlx::Error> {
     let tz = timezone(zone);
     let local_start = tz.map(|tz| {
         (at - Duration::hours(1))
@@ -414,10 +461,7 @@ pub(super) async fn baseline(
             .collect();
         return Ok(result);
     };
-    // The historical comparison cannot see later-day observations. Retained
-    // revisions of observations delivered before this boundary still count.
-    let now = at;
-    let Some(calendar) = calendar(tz, at, now) else {
+    let Some(calendar) = centered_calendar(tz, at, cutoff) else {
         let reason =
             "This local hour is ambiguous or crosses a clock change; no comparable ordinary hour.";
         result.unavailable = Some(reason.into());
@@ -439,11 +483,11 @@ pub(super) async fn baseline(
         .iter()
         .filter_map(|(r, s)| s.ok().map(|(source, _)| (source, r.kind.as_str())))
         .collect();
-    let values = samples(store, zone, now, &calendar, &wanted).await?;
+    let values = samples(store, zone, cutoff, &calendar, &wanted).await?;
     result.types = candidates
         .into_iter()
         .map(|(r, s)| match s {
-            Ok((source, credit)) => summarize(&r.kind, source, credit, &calendar, &values, now),
+            Ok((source, credit)) => summarize(&r.kind, source, credit, &calendar, &values, cutoff),
             Err(reason) => unavailable(&r.kind, reason),
         })
         .collect();
@@ -642,7 +686,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn moving_back_excludes_later_days_in_the_selected_season() {
+    async fn moving_back_centers_comparable_days_on_each_selected_date() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-06-20T13:00:00Z");
         let shifted = at - Duration::hours(101);
@@ -687,19 +731,20 @@ mod tests {
                 .await
                 .unwrap();
             let row = &frame.types[0];
-            assert_eq!(row.days, 30);
-            assert_eq!(row.seasons.last().unwrap().comparable_days, 0);
+            assert_eq!(row.days, 32);
+            assert_eq!(row.seasons.last().unwrap().comparable_days, 2);
             assert_eq!(row.range.unwrap().normal, expected);
         }
     }
 
     #[tokio::test]
-    async fn historical_recent_only_progresses_without_later_day_leakage() {
+    async fn historical_recent_only_progresses_across_centered_days() {
         use super::super::usual::NormalConfidence;
         for days in [6, 7, 29, 30] {
             let store = Store::in_memory().await.unwrap();
             let at = instant("2026-01-20T13:00:00Z");
-            let cal = calendar(timezone("SE4").unwrap(), at, at).unwrap();
+            let cutoff = at + Duration::days(22);
+            let cal = centered_calendar(timezone("SE4").unwrap(), at, cutoff).unwrap();
             let kind = "solar";
             let mut points: Vec<_> = cal
                 .windows
@@ -709,9 +754,10 @@ mod tests {
                 .take(days)
                 .map(|w| value(w.start, 0., false))
                 .collect();
-            // No later delivery or selected day may enter the comparison.
+            // The target day and dates outside the centered window are excluded.
             points.extend(
-                (0..10).map(|d| value(at - Duration::hours(1) + Duration::days(d), 99999., false)),
+                [0, 23, -23, 45, -45]
+                    .map(|d| value(at - Duration::hours(1) + Duration::days(d), 99999., false)),
             );
             store
                 .save(
@@ -722,7 +768,9 @@ mod tests {
                     at + Duration::days(10),
                 )
                 .await;
-            let result = baseline(&store, "SE4", at, &[reading(kind)]).await.unwrap();
+            let result = baseline_at(&store, "SE4", at, &[reading(kind)], cutoff)
+                .await
+                .unwrap();
             let row = &result.types[0];
             assert_eq!(row.days, days);
             assert_eq!(
@@ -742,6 +790,112 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn centered_recent_cutoff_and_newly_retained_days() {
+        let store = Store::in_memory().await.unwrap();
+        let kind = "solar";
+        let at = instant("2026-12-30T04:00:00Z");
+        let target = at - Duration::hours(1);
+        let cutoff = at + Duration::days(2);
+        let tz = timezone("SE4").unwrap();
+        let centered = centered_calendar(tz, at, at + Duration::days(45)).unwrap();
+        let recent: Vec<_> = centered
+            .windows
+            .iter()
+            .filter(|w| w.season == 3)
+            .map(|w| w.start)
+            .collect();
+        assert_eq!(recent.len(), 44);
+        assert_eq!(recent[0], target - Duration::days(22));
+        assert_eq!(recent[43], target + Duration::days(22));
+        assert!(!recent.contains(&target));
+        // Six earlier days initially; later measured dates are allowed, but
+        // actual future hours, target day and out-of-window values never count.
+        let mut points: Vec<_> = (-6..0)
+            .map(|d| value(target + Duration::days(d), -10., false))
+            .collect();
+        points
+            .extend([0, 3, 10, 23, -23].map(|d| value(target + Duration::days(d), 99999., false)));
+        // A comparison interval ending after the actual cutoff cannot
+        // become a complete hour just by clipping its overlap.
+        let start = target + Duration::days(2);
+        points.push(Value::new(
+            start - Duration::minutes(15),
+            start + Duration::minutes(45),
+            99999.,
+        ));
+        points.push(Value::new(
+            start + Duration::minutes(45),
+            start + Duration::minutes(75),
+            99999.,
+        ));
+        let k = key(Measure::Generation, "rebase-entsoe", kind);
+        store
+            .save(Answer::new("earlier", vec![(k.clone(), points)]), cutoff)
+            .await;
+        let before = baseline_at(&store, "SE4", at, &[reading(kind)], cutoff)
+            .await
+            .unwrap();
+        assert_eq!(before.types[0].days, 6);
+        assert!(before.types[0].range.is_none());
+
+        // Reopening the exact same historical hour after retained data arrives
+        // includes the new completed day without a provider request or cache.
+        store
+            .save(
+                Answer::new(
+                    "later",
+                    vec![(k, vec![value(target + Duration::days(1), 90., false)])],
+                ),
+                cutoff,
+            )
+            .await;
+        let after = baseline_at(&store, "SE4", at, &[reading(kind)], cutoff)
+            .await
+            .unwrap();
+        assert_eq!(after.types[0].days, 7);
+        let range = after.types[0].range.unwrap();
+        assert_eq!(range.normal, -10.);
+        assert_eq!(
+            range.confidence,
+            super::super::usual::NormalConfidence::Preliminary
+        );
+        assert!((range.high - 60.).abs() < 1e-8);
+        let no_later = baseline_at(&store, "SE4", at, &[reading(kind)], at)
+            .await
+            .unwrap();
+        assert_eq!(no_later.types[0].days, 6);
+    }
+
+    #[test]
+    fn centered_calendar_uses_same_civil_clock_across_dst() {
+        let tz = timezone("SE4").unwrap();
+        let at = instant("2026-03-26T02:00:00Z"); // local 02:00 start
+        let cal = centered_calendar(tz, at, at + Duration::days(30)).unwrap();
+        let recent: Vec<_> = cal
+            .windows
+            .iter()
+            .filter(|w| w.season == 3)
+            .map(|w| w.start)
+            .collect();
+        assert!(recent.iter().all(|s| s.with_timezone(&tz).hour() == 2));
+        // Spring-forward local 02 never exists, all other days count once.
+        assert_eq!(recent.len(), 43);
+        assert!(
+            !recent.iter().any(|s| s.with_timezone(&tz).date_naive()
+                == NaiveDate::from_ymd_opt(2026, 3, 29).unwrap())
+        );
+        assert!(recent.contains(&instant("2026-03-31T00:00:00Z")));
+        assert!(
+            centered_calendar(
+                tz,
+                instant("2026-10-25T02:00:00Z"),
+                instant("2026-11-25T00:00:00Z")
+            )
+            .is_none()
+        );
     }
 
     #[test]

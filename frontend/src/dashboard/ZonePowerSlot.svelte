@@ -25,8 +25,19 @@
       ),
     (answer, key) => (response = { key, answer }),
   );
+  let comparisonAsOf = $derived(Math.floor(data.now / HOUR) * HOUR);
+  let previousAsOf: number | null = null;
   $effect(() => {
-    if (at !== null) frames.want({ zone: data.zoneId, at });
+    if (at === null) {
+      previousAsOf = null;
+      return;
+    }
+    const asOf = comparisonAsOf;
+    // A selected historical hour may gain later-day observations. Re-read
+    // stored values as the completed wall-hour cutoff advances, preserving
+    // the exact selected frame and ordinary short-TTL cache on navigation.
+    frames.want({ zone: data.zoneId, at }, previousAsOf !== null && previousAsOf !== asOf);
+    previousAsOf = asOf;
   });
   onDestroy(() => frames.close());
 

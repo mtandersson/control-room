@@ -702,7 +702,7 @@
       "get": {
         "tags": [],
         "summary": "Get a link's stored seasonal normal flow",
-        "description": "24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using\ncomplete measured hours of the same civil hour around other days and\nseasons, only before the selected boundary. No provider requests.",
+        "description": "24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using\ncomplete measured hours of the same civil hour around other days and\nseasons. Historical comparisons use nearby dates on both sides of the\nselected local day up to the current completed hour; live comparisons\nuse only preceding dates. No provider requests.",
         "operationId": "getLinkNormal",
         "parameters": [
           {
@@ -717,7 +717,7 @@
           {
             "name": "at",
             "in": "query",
-            "description": "Completed UTC hour boundary, exclusive end of the comparison window.",
+            "description": "Completed UTC hour boundary, exclusive end of the displayed completed hours.",
             "required": true,
             "schema": {
               "type": "string",
@@ -737,6 +737,15 @@
             "name": "partial",
             "in": "query",
             "description": "Also compute a reference for the partially displayed next hour.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "historical",
+            "in": "query",
+            "description": "Center the recent comparison around the selected local date, using\navailable completed measurements through the current completed UTC hour.\nOmit to infer historical mode when at precedes the current UTC hour.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -2629,7 +2638,7 @@
       },
       "HistoricalUsual": {
         "type": "object",
-        "description": "Seasonal baseline for the last completed hour of the historical frame.\nUses the latest stored observations, including later imports and revisions.",
+        "description": "Retrospective seasonal baseline for the last completed hour of the historical frame.\nThe nearby dates center on the selected local day (22 days on each side);\nonly measured intervals completed by the current completed UTC hour qualify.\nUses the latest stored observations, including later imports and revisions.",
         "required": [
           "timezone",
           "local_start",
@@ -2684,7 +2693,7 @@
           },
           "eligible_days": {
             "type": "integer",
-            "description": "Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).",
+            "description": "Unambiguous local day-hours available to compare, at most 31 (44 in the centered recent window).",
             "minimum": 0
           },
           "used": {
@@ -2984,7 +2993,7 @@
           "at": {
             "type": "string",
             "format": "date-time",
-            "description": "Exclusive completed UTC boundary used for all comparison samples."
+            "description": "Exclusive UTC boundary of the displayed completed hours, not the sample cutoff."
           },
           "b": {
             "type": "string",

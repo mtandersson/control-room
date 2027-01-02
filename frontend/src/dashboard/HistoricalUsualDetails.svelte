@@ -51,10 +51,11 @@
       {/each}
     </dl>
     <p>
-      Use complete same-local-hour readings from the preceding 45 days and ±15 days around each of the three
-      previous annual anniversaries. The selected day and later days are excluded. 7–29 comparable days give a
-      preliminary normal; 30 or more an established normal. Source-declared preliminary measurements may be
-      included, with that status in the source credit. No repeated or skipped clock-change hours.
+      Use complete same-local-hour readings from up to 22 days on either side of the selected date and ±15
+      days around each of the three previous annual anniversaries. The selected date and intervals not yet
+      completed are excluded. 7–29 comparable days give a preliminary normal; 30 or more an established
+      normal. Source-declared preliminary measurements may be included, with that status in the source credit.
+      No repeated or skipped clock-change hours.
     </p>
     <p>
       Normal and actual readings include later imports and revisions. Older Grid intervals may have inferred

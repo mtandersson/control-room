@@ -788,7 +788,9 @@ export type HistoricalFrequencySample = {
 };
 
 /**
- * Seasonal baseline for the last completed hour of the historical frame.
+ * Retrospective seasonal baseline for the last completed hour of the historical frame.
+ * The nearby dates center on the selected local day (22 days on each side);
+ * only measured intervals completed by the current completed UTC hour qualify.
  * Uses the latest stored observations, including later imports and revisions.
  */
 export type HistoricalUsual = {
@@ -820,7 +822,7 @@ export type HistoricalUsualSeason = {
      */
     comparable_days: number;
     /**
-     * Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).
+     * Unambiguous local day-hours available to compare, at most 31 (44 in the centered recent window).
      */
     eligible_days: number;
     /**
@@ -983,7 +985,7 @@ export type LinkNormal = {
      */
     a: string;
     /**
-     * Exclusive completed UTC boundary used for all comparison samples.
+     * Exclusive UTC boundary of the displayed completed hours, not the sample cutoff.
      */
     at: string;
     /**
@@ -2433,7 +2435,7 @@ export type GetLinkNormalData = {
     };
     query: {
         /**
-         * Completed UTC hour boundary, exclusive end of the comparison window.
+         * Completed UTC hour boundary, exclusive end of the displayed completed hours.
          */
         at: string;
         /**
@@ -2444,6 +2446,12 @@ export type GetLinkNormalData = {
          * Also compute a reference for the partially displayed next hour.
          */
         partial?: boolean;
+        /**
+         * Center the recent comparison around the selected local date, using
+         * available completed measurements through the current completed UTC hour.
+         * Omit to infer historical mode when at precedes the current UTC hour.
+         */
+        historical?: boolean;
     };
     url: '/api/v1/live/links/{id}/normal';
 };
