@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.0](https://github.com/mtandersson/control-room/compare/v0.11.0...v0.12.0) (2027-01-02)
+
+
+### New features
+
+* center historical normal ranges on selected dates ([2ddbe5c](https://github.com/mtandersson/control-room/commit/2ddbe5c2f5974250808ccf9182cbc42508ccc195)), refs [#459](https://github.com/mtandersson/control-room/issues/459)
+* emphasize the middle half of normal power ranges ([6c72fbb](https://github.com/mtandersson/control-room/commit/6c72fbbe8c304cc721ec7d03f4718179bd3f6191))
+
 ## [0.11.0](https://github.com/mtandersson/control-room/compare/v0.10.0...v0.11.0) (2027-01-02)
 
 
