@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0004_frequency_samples.sql"),
     include_str!("migrations/0005_grid_interval_provenance.sql"),
     include_str!("migrations/0006_direct_source_cooldowns.sql"),
+    include_str!("migrations/0007_explorer_sort.sql"),
 ];
 /// The first version that keeps a list of them.
 const LISTED_FROM: i64 = 2;
@@ -1035,11 +1036,11 @@ async fn verify_current_schema(connection: &mut SqliteConnection) -> Result<(), 
     let objects: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM sqlite_schema WHERE
         (type='trigger' AND name='observations_do_not_overlap' AND tbl_name='observations') OR
-        (type='index' AND name='observations_reported_extrema' AND tbl_name='observations')",
+        (type='index' AND name IN ('observations_reported_extrema','observations_explorer_value','observations_explorer_written','observations_explorer_status') AND tbl_name='observations')",
     )
     .fetch_one(&mut *connection)
     .await?;
-    if objects != 2 {
+    if objects != 5 {
         return Err(invalid());
     }
     // Explicit column lists must be in sync with the current migration schema.
@@ -1934,7 +1935,8 @@ mod tests {
                 (3, true, own.clone()),
                 (4, true, own.clone()),
                 (5, true, own.clone()),
-                (6, true, own.clone())
+                (6, true, own.clone()),
+                (7, true, own.clone())
             ]
         );
         store.writer.close().await;
@@ -1949,6 +1951,7 @@ mod tests {
                 MIGRATIONS[3],
                 MIGRATIONS[4],
                 MIGRATIONS[5],
+                MIGRATIONS[6],
                 last,
             ]
         };
@@ -1996,14 +1999,15 @@ mod tests {
                 (4, true, own.clone()),
                 (5, true, own.clone()),
                 (6, true, own.clone()),
-                (7, true, own)
+                (7, true, own.clone()),
+                (8, true, own)
             ]
         );
         connection.close().await.unwrap();
 
         // The file is now too new for this version.
-        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(7))));
-        let copy = dir.path().join("db.sqlite.v6.bak");
+        assert!(matches!(Store::open(&path).await, Err(OpenError::Newer(8))));
+        let copy = dir.path().join("db.sqlite.v7.bak");
         assert!(dir.path().join("db.sqlite.v1.bak").exists());
         #[cfg(unix)]
         {
@@ -2156,6 +2160,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_seven_indexes_preserve_the_schema_six_backup_and_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db.sqlite");
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        prepare(&mut connection, &path, &MIGRATIONS[..6])
+            .await
+            .unwrap();
+        sqlx::raw_sql("INSERT INTO series VALUES(1,'generation','zone','SE3','','','svk','MW'); INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) VALUES(1,1800000000,1800000900,0,1,123,1); INSERT INTO source_cooldowns VALUES('api.energidataservice.dk',1800010000,2,0);").execute(&mut connection).await.unwrap();
+        connection.close().await.unwrap();
+        let old = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open_read_only(&path).await,
+            Err(OpenError::Older(6))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), old);
+        let store = Store::open(&path).await.unwrap();
+        store.close().await;
+        let backup = dir.path().join("db.sqlite.v6.bak");
+        let sql = "SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM observations";
+        for (file, version) in [(&backup, 6), (&path, 7)] {
+            let mut reader = SqliteConnection::connect_with(
+                &SqliteConnectOptions::new().filename(file).read_only(true),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+                    .fetch_one(&mut reader)
+                    .await
+                    .unwrap(),
+                version
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+                    .fetch_one(&mut reader)
+                    .await
+                    .unwrap(),
+                "ok"
+            );
+            assert_eq!(
+                sqlx::query_as::<_, (i64, i64, i64, f64, i64, i64, i64)>(sql)
+                    .fetch_one(&mut reader)
+                    .await
+                    .unwrap(),
+                (1, 1800000000, 1800000900, 0., 1, 123, 1)
+            );
+            assert_eq!(
+                sqlx::query_as::<_, (String, i64, i64, i64)>("SELECT * FROM source_cooldowns")
+                    .fetch_one(&mut reader)
+                    .await
+                    .unwrap(),
+                ("api.energidataservice.dk".into(), 1800010000, 2, 0)
+            );
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name LIKE 'observations_explorer_%'").fetch_one(&mut reader).await.unwrap(),if version==7 {3} else {0});
+        }
+        let before = std::fs::read(&path).unwrap();
+        Store::open_read_only(&path).await.unwrap().close().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn a_new_file_lists_every_version() {
         let (_dir, store) = fresh().await;
         let rows: Vec<(i64, bool)> = sqlx::query_as(
@@ -2172,7 +2240,8 @@ mod tests {
                 (3, true),
                 (4, true),
                 (5, true),
-                (6, true)
+                (6, true),
+                (7, true)
             ]
         );
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")

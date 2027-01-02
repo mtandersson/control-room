@@ -304,47 +304,96 @@ async fn explorer_all_history_pages_are_actual_rows_across_dates() {
        WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
        INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified)
        SELECT s.id,i*86400,i*86400+60,CASE s.id WHEN 4 THEN 999 ELSE i END,i%2,1234,i%2 FROM n,series s WHERE s.id IN(3,4,5);").execute(&f.db).await.unwrap();
-    for desc in [false, true] {
-        let mut req = json!({"ids":[1,3,4,5,9876],"desc":desc});
-        let mut rows = Vec::new();
-        let mut legacy = Vec::new();
-        loop {
-            let page = success(&f.app, HISTORY, Some(&req)).await;
-            let part = page["rows"].as_array().unwrap();
-            assert!(part.len() <= 100);
-            rows.extend(part.iter().cloned());
-            legacy.extend(page["legacy_rows"].as_array().unwrap().iter().cloned());
-            if page["next"].is_null() {
-                break;
+    for sort in [
+        "start", "area", "source", "variant", "value", "unit", "status", "written", "latest",
+    ] {
+        for desc in [false, true] {
+            let mut req = json!({"ids":[1,3,4,5,9876],"desc":desc,"sort":sort});
+            let history_schema =
+                validator(&op(HISTORY, "post")["requestBody"]["content"][JSON]["schema"]);
+            assert!(history_schema.is_valid(&req));
+            let mut rows = Vec::new();
+            let mut legacy = Vec::new();
+            loop {
+                let page = success(&f.app, HISTORY, Some(&req)).await;
+                let part = page["rows"].as_array().unwrap();
+                assert!(part.len() <= 100);
+                rows.extend(part.iter().cloned());
+                legacy.extend(page["legacy_rows"].as_array().unwrap().iter().cloned());
+                if page["next"].is_null() {
+                    break;
+                }
+                assert!(!part.is_empty());
+                req["after"] = page["next"].clone();
+                assert!(rows.len() < 400);
             }
-            assert!(!part.is_empty());
-            req["after"] = page["next"].clone();
-            assert!(rows.len() < 400);
+            // SVK may expose only Swedish areas; AT/CH is denied. Compute expected
+            // for exact allowed series and preserve every stored row incl zero.
+            assert_eq!(rows.len(), 204);
+            assert!(
+                rows.iter()
+                    .all(|r| r[3].is_number() && (r[0] == 1 || r[0] == 3))
+            );
+            assert_eq!(legacy.len(), 51);
+            let mut expected = rows.clone();
+            let key = |r: &Value| match sort {
+                "start" => r[1].clone(),
+                "written" => r[5].clone(),
+                "value" => r[3].clone(),
+                // Fixture 1 is the permitted AT → CH series, 3 the ECB rate.
+                "area" => json!(if r[0] == 1 { "AT → CH" } else { "SEK" }),
+                "source" => json!(if r[0] == 1 { "entsoe" } else { "ecb" }),
+                "variant" => json!(""),
+                "unit" => json!(if r[0] == 1 { "MW" } else { "SEK/EUR" }),
+                "status" => json!(if r[0] == 3 && r[4] == 1 {
+                    "Unverified legacy"
+                } else if r[4] == 1 {
+                    "Estimated"
+                } else {
+                    "Recorded"
+                }),
+                "latest" => {
+                    if r[0] == 3 {
+                        json!(100 * 86400)
+                    } else {
+                        Value::Null
+                    }
+                }
+                _ => unreachable!(),
+            };
+            expected.sort_by(|a, b| {
+                let (ak, bk) = (key(a), key(b));
+                let order = match (&ak, &bk) {
+                    (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
+                    (Value::Null, _) => std::cmp::Ordering::Greater,
+                    (_, Value::Null) => std::cmp::Ordering::Less,
+                    _ => {
+                        let ord = if ak.is_number() {
+                            ak.as_f64()
+                                .unwrap()
+                                .partial_cmp(&bk.as_f64().unwrap())
+                                .unwrap()
+                        } else {
+                            ak.as_str().unwrap().cmp(bk.as_str().unwrap())
+                        };
+                        if desc { ord.reverse() } else { ord }
+                    }
+                };
+                order.then_with(|| {
+                    (a[0].as_i64().unwrap(), a[1].as_i64().unwrap())
+                        .cmp(&(b[0].as_i64().unwrap(), b[1].as_i64().unwrap()))
+                })
+            });
+            assert_eq!(rows, expected, "{sort} {desc}");
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r[0].as_i64(), r[1].as_i64()))
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                204
+            );
+            assert!(rows.iter().any(|r| r[0] == 3 && r[1] == 101 * 86400));
         }
-        // SVK may expose only Swedish areas; AT/CH is denied. Compute expected
-        // for exact allowed series and preserve every stored row incl zero.
-        assert_eq!(rows.len(), 204);
-        assert!(
-            rows.iter()
-                .all(|r| r[3].is_number() && (r[0] == 1 || r[0] == 3))
-        );
-        assert_eq!(legacy.len(), 51);
-        let mut expected = rows.clone();
-        expected.sort_by(|a, b| {
-            let a_s = a[1].as_i64().unwrap();
-            let b_s = b[1].as_i64().unwrap();
-            let t = if desc { b_s.cmp(&a_s) } else { a_s.cmp(&b_s) };
-            t.then_with(|| a[0].as_i64().cmp(&b[0].as_i64()))
-        });
-        assert_eq!(rows, expected);
-        assert_eq!(
-            rows.iter()
-                .map(|r| (r[0].as_i64(), r[1].as_i64()))
-                .collect::<BTreeSet<_>>()
-                .len(),
-            204
-        );
-        assert!(rows.iter().any(|r| r[0] == 3 && r[1] == 101 * 86400));
     }
 }
 
@@ -630,6 +679,17 @@ async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
     )
     .await;
     error(app, HISTORY, local, json_body(&json!({})), invalid(422)).await;
+    for (sort, key) in [
+        ("value", json!(null)),
+        ("written", json!(null)),
+        ("unit", json!(42)),
+        ("status", json!("Missing")),
+        ("status", json!("not-a-status")),
+        ("latest", json!("2026-01-01")),
+    ] {
+        let body = json!({"ids":[1],"sort":sort,"desc":true,"after":{"key":key,"series_id":1,"start_s":1}});
+        error(app, HISTORY, local, json_body(&body), invalid(400)).await;
+    }
     // Day-only filters must never be silently ignored in all-history mode.
     error(
         app,

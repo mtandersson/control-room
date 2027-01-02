@@ -109,9 +109,13 @@ def inspect(path, version):
             require(db.execute("SELECT series_id,grid_interval_unverified FROM observations "
                                "ORDER BY series_id,start_s").fetchall() == [(1,0),(1,0),(2,1),(3,0)],
                     "Unexpected legacy interval provenance.")
-        if version == 6:
+        if version >= 6:
             require([column[1] for column in db.execute("PRAGMA table_info(source_cooldowns)")]
                     == ["host", "not_before_s", "streak", "uncertain"], "Unexpected cooldown schema.")
+        if version >= 7:
+            require(db.execute("SELECT name FROM sqlite_schema WHERE type='index' AND name LIKE 'observations_explorer_%' ORDER BY name").fetchall()
+                    == [("observations_explorer_status",), ("observations_explorer_value",), ("observations_explorer_written",)],
+                    "Missing explorer sort indexes.")
         return rows
 
 
@@ -359,7 +363,7 @@ class Rehearsal:
         self.check_api("previous-before-upgrade", self.old, self.upgrade, previous_rights)
         before = self.copy("before", self.upgrade, image=self.old)
         require(inspect(before, previous_schema) == expected, "Previous fixture changed logically.")
-        if previous_schema == 6:
+        if previous_schema >= 6:
             require(cooldown_rows(before) == [], "Previous image invented cooldown state.")
         self.recovery_point = dict(created_at=datetime.now(timezone.utc).isoformat(), schema=previous_schema,
                                    stopped_snapshot_sha256=digest(before))
@@ -378,7 +382,7 @@ class Rehearsal:
             migrated = backup = before
         require(inspect(backup, previous_schema) == inspect(migrated, candidate_schema) == expected,
                 "Upgrade/backup changed raw logical rows.")
-        if candidate_schema == 6:
+        if candidate_schema >= 6:
             require(cooldown_rows(migrated) == [], "Migration invented cooldown state.")
         for i in (1,2):
             self.check_api(f"candidate-restart-{i}", self.new, self.upgrade, True)
@@ -391,10 +395,10 @@ class Rehearsal:
         self.check_api("previous-after-restore", self.old, self.restore, previous_rights)
         restored = self.copy("restored", self.restore, image=self.old)
         require(inspect(restored, previous_schema) == expected, "Restored logical history changed.")
-        if previous_schema == 6:
+        if previous_schema >= 6:
             require(cooldown_rows(restored) == [], "Restored previous cooldown state changed.")
         require(digest(migrated) == digest(self.copy("upgraded-retained", self.upgrade)), "Rollback touched the upgraded volume.")
-        if candidate_schema == 6:
+        if candidate_schema >= 6:
             # Preserve the upgraded/rollback volumes untouched. Each cooldown
             # state gets its own dedicated synthetic copy of the stopped snapshot.
             for state, row in COOLDOWN_STATES:
@@ -402,14 +406,14 @@ class Rehearsal:
                 volume = f"{self.prefix}-{label}"
                 seeded = self.directory/f"fixture-{label}.sqlite"
                 cooldown_fixture(migrated, seeded, row)
-                require(inspect(seeded, 6) == expected, "Seeding cooldown changed logical history.")
+                require(inspect(seeded, candidate_schema) == expected, "Seeding cooldown changed logical history.")
                 self.create_volume(volume)
                 self.seed(f"install-{label}", self.new, volume, seeded)
                 for i in (1,2):
                     self.check_api(f"{label}-restart-{i}", self.new, volume, True)
                     recovered = self.copy(f"{label}-restart-{i}", volume)
                     require(digest(seeded) == digest(recovered) and cooldown_rows(recovered) == [row]
-                            and inspect(recovered, 6) == expected, "Offline restart changed the persisted cooldown or history.")
+                            and inspect(recovered, candidate_schema) == expected, "Offline restart changed the persisted cooldown or history.")
                 self.results.append(dict(phase=f"{label}-persisted", row=row,
                                          stopped_snapshot_sha256=digest(seeded)))
 
@@ -447,9 +451,9 @@ def main():
     parser.add_argument("--previous-revision", required=True, help="Full Git revision of that image")
     parser.add_argument("--candidate-image", required=True, help="Pulled exact candidate amd64 manifest digest")
     parser.add_argument("--candidate-revision", required=True, help="Full Git revision of candidate")
-    parser.add_argument("--previous-schema", type=int, choices=(4, 5, 6), default=4,
+    parser.add_argument("--previous-schema", type=int, choices=(4, 5, 6, 7), default=4,
                         help="Known previous release schema (default: 4, v0.9.0)")
-    parser.add_argument("--candidate-schema", type=int, choices=(5, 6), default=5,
+    parser.add_argument("--candidate-schema", type=int, choices=(5, 6, 7), default=5,
                         help="Known candidate schema (default: 5)")
     args = parser.parse_args()
     require(args.previous_schema <= args.candidate_schema, "Do not open a newer schema with an older candidate.")

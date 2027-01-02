@@ -43,6 +43,7 @@
     ['source', 'Source'],
     ['variant', 'Variant'],
     ['value', 'Value'],
+    ['unit', 'Unit'],
     ['status', 'Status'],
     ['written', 'Written · UTC'],
   ] as const;
@@ -101,7 +102,14 @@
     dayRequest
       ? { kind: 'day', body: dayRequest }
       : !filters.day && !filters.invalidDay && !loading && chosen.length
-        ? { kind: 'history', body: { ids: chosen.map((s) => s.id), desc: filters.desc } }
+        ? {
+            kind: 'history',
+            body: {
+              ids: chosen.map((s) => s.id),
+              desc: filters.desc,
+              ...(filters.sort === 'start' ? {} : { sort: filters.sort }),
+            },
+          }
         : null,
   );
   function clearDay() {
@@ -275,7 +283,6 @@
       extend();
   }
   function order(key: ExplorerSortKey) {
-    if (!filters.day && key !== 'start') return;
     filters.desc = key === filters.sort ? !filters.desc : false;
     filters.sort = key;
   }
@@ -466,7 +473,7 @@
               ? 'observation'
               : 'observations'}{#if preview.capped}
               {' '}(first {HISTORY_PREVIEW_LIMIT} of {visibleRows.length} loaded in current order){:else if next}
-              {' · '}Load more to extend the graph{/if}. Not coverage of all history.{#if preview.estimated}
+              {' · '}Load more to include more intervals{/if}. Not coverage of all history.{#if preview.estimated}
               {' '}{preview.estimated} estimated intervals plotted.{/if}{#if preview.legacy}
               {' '}{preview.legacy} unverified legacy intervals excluded from the line.{/if} Uncovered intervals
             remain gaps.
@@ -519,9 +526,13 @@
           export but are not drawn as measured values. Missing marks uncovered time, including future
           intervals. Positive flows follow the arrow.
         </p>{:else if !filters.invalidDay}<p class="hint">
-          All stored dates, {filters.desc ? 'newest' : 'oldest'} first. Choose a date to view coverage and missing
-          intervals, filter values, sort other columns or export CSV. Free-text searches are saved in this tab,
-          not in shared links.
+          All stored dates; sorting applies to every matching stored interval. Choose a date to view coverage
+          and missing intervals, filter values or export CSV. Free-text searches are saved in this tab, not in
+          shared links.
+        </p>{/if}
+      {#if chosenUnits.length > 1}<p class="hint">
+          Value sorting uses the raw numbers in each row's own unit; choose a single unit for a physical
+          comparison.
         </p>{/if}
       <ScrollRegion
         className="scroll"
@@ -535,16 +546,18 @@
           <thead>
             <tr>
               {#each columns as [key, title]}
-                {#if filters.day || key === 'start'}<SortHeader
-                    label={key === 'value' && chosenUnits.length > 1 ? 'Value (raw)' : title}
-                    direction={filters.sort === key ? (filters.desc ? 'descending' : 'ascending') : 'none'}
-                    sort={() => order(key)}
-                    variant="explorer"
-                  />{:else}<th scope="col">{title}</th>{/if}
-                {#if key === 'value'}<th scope="col">Unit</th>{/if}
-              {/each}{#if filters.measure === 'exchange_rate'}<th scope="col">
-                  Latest recorded date · UTC
-                </th>{/if}
+                <SortHeader
+                  label={key === 'value' && chosenUnits.length > 1 ? 'Value (raw)' : title}
+                  direction={filters.sort === key ? (filters.desc ? 'descending' : 'ascending') : 'none'}
+                  sort={() => order(key)}
+                  variant="explorer"
+                />
+              {/each}{#if filters.measure === 'exchange_rate'}<SortHeader
+                  label="Latest recorded date · UTC"
+                  direction={filters.sort === 'latest' ? (filters.desc ? 'descending' : 'ascending') : 'none'}
+                  sort={() => order('latest')}
+                  variant="explorer"
+                />{/if}
             </tr>
           </thead>
           <tbody>

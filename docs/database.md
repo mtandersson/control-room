@@ -5,7 +5,8 @@ file, `data/control-room.sqlite` relative to the working directory. Nothing is
 deleted as it gets old. `CONTROL_ROOM_DATABASE` sets another path, and an empty
 value keeps everything in memory only.
 
-Expect roughly 0.3–0.8 GB a year. Each zone whose production somebody opens adds
+An earlier estimate before the explorer sort indexes was roughly 0.3–0.8 GB
+a year; actual retention and the extra indexes affect the total. Each zone whose production somebody opens adds
 the same weeks of three earlier years: a few MB, and up to 10 for Germany, or
 some 80 if it is opened all year round. Much of the history cannot be read from
 its source again.
@@ -244,11 +245,20 @@ metadata in the same change.
 
 Open **Data** or `/?view=data` on a private instance. The view reads the
 existing database, including in offline mode. It never schedules a backfill.
-Choose a measure, a single unit, areas or directed connections, sources and
-variants. The available combinations come from `series`. Times are UTC.
+Choose a measure; unit, areas or directed connections, sources and variants
+optionally narrow the series. The available combinations come from `series`. Times are UTC.
 Refresh reruns the current selection. Reload the page to discover new series.
 
-A window covers at most one day. An observation overlaps it if it starts
+Without a date, `POST /api/v1/live/data/history` returns up to 100 actual
+stored intervals across all dates. The optional `sort` defaults to start time.
+All displayed columns (including unit and latest recorded exchange-rate date)
+use the same global order and `(series_id,start_s)` ascending ties in either
+direction. For value sorting, numbers retain their original units: mixed units
+are not a physically meaningful comparison. Choose a single unit to compare.
+There are no synthesized gaps, full counts, coverage or CSV exports in this
+mode. Sort/direction persist when a date is cleared.
+
+A dated window covers at most one day. An observation overlaps it if it starts
 before the end and ends after the start. Raw intervals keep both timestamps.
 **Missing** shows contiguous uncovered spans within the window, including
 future periods. It does not imply a failed fetch. Time coverage divides
@@ -264,6 +274,43 @@ up to 100 rows. The next cursor is valid only for the same query. Updates
 between reads can move rows, so refresh to see corrections. Export CSV
 reads a fresh snapshot of the filtered selection in one query and requires
 50,000 rows or fewer. Keep exports private.
+
+Migration 7 adds three per-series indexes for raw numeric value, write time
+and numeric quality rank (the same alphabetical labels as the day table).
+Series-level columns order only the authorized series metadata and read the
+needed primary-key ranges. Observation-specific sorts read the first eligible
+key per series. The first 101 series heads are candidates; merge at most 101
+rows per head into a bounded top-101 buffer, stopping once no later head
+can precede that buffer. Descending sorts use a reverse index seek and replace only a truncated
+last tie group with its ascending start-time prefix; they never sort an entire
+large tied group. Each page uses a single authorized read snapshot. As with
+other cursors, revisions during paging can move observations; refresh for
+a fresh view.
+
+These indexes cost disk space and additional maintenance on observation writes.
+The schema 7 upgrade creates them in the existing backup-before-migration
+transaction and checks their presence before committing. Allow additional
+space for the indexes, the version 6 backup and SQLite's temporary/WAL files.
+The previous binary must use its version 6 backup, not the upgraded version 7
+volume. See the [rollback drill](#upgrade-restore-and-rollback-drill).
+
+In a local synthetic 5,601,715-observation migration/rollback rehearsal,
+version 6 used 250.97 MiB and version 7 used 490.59 MiB (+239.62 MiB). The
+verified compact version 6 backup used 223.31 MiB; the entire migrate-only
+step, including backup, index creation and verification, took 22.74 s.
+The WAL file was observed at about 241 MiB before checkpointing (not a
+peak or required-space estimate). In 40 synthetic
+WAL transactions each inserting 96 intervals into one series, median/p95
+commit time changed from 0.565/0.804 ms to 1.035/4.821 ms. These are local
+measurements with invented data and a particular disk/CPU, not promises
+about production migration duration, storage, or write latency.
+With 535 requested series (533 permitted) on that corpus, all nine sort keys
+in both directions produced 1,000 unique rows over ten real offline HTTP
+pages, matching independent SQL ordering on pages 1, 2 and 10. Median page
+latency ranged from about 8–49 ms; selecting four series gave about 1–9 ms.
+The previous schema 6 binary rejected the migrated file and successfully
+read its separate schema 6 backup; both files' checksums remained unchanged
+after offline reads.
 
 ### Measured connection peak
 

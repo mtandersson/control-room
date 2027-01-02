@@ -1544,13 +1544,17 @@ export type Status = 'ok' | 'stale' | 'pending' | 'unavailable' | 'none';
 export type StoredHistoryRequest = {
     after?: Cursor | null;
     /**
-     * Latest first when true; oldest first otherwise. Ties use series ID.
+     * Largest or latest first. Nulls last; ties by series ID and interval start.
      */
     desc: boolean;
     /**
      * 1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.
      */
     ids: Array<number>;
+    /**
+     * Sort column. Omitted retains the original chronological order.
+     */
+    sort?: StoredSort;
 };
 
 /**
@@ -1661,11 +1665,13 @@ export type StoredSeries = {
  * - `area`: the area, or both zones of a border.
  * - `source`: the provider.
  * - `variant`: type of production or measure of capacity.
- * - `value`: the value.
+ * - `value`: raw numeric value in the unit of its series.
+ * - `unit`: the unit of the series.
+ * - `latest`: the latest recorded exchange-rate interval start, if any.
  * - `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.
  * - `written`: when the value was stored.
  */
-export type StoredSort = 'start' | 'area' | 'source' | 'variant' | 'value' | 'status' | 'written';
+export type StoredSort = 'start' | 'area' | 'source' | 'variant' | 'value' | 'unit' | 'status' | 'written' | 'latest';
 
 /**
  * What is stored of the chosen series in a window of time.
@@ -2164,7 +2170,7 @@ export type GetStoredSummaryResponse = GetStoredSummaryResponses[keyof GetStored
 
 export type GetStoredHistoryData = {
     /**
-     * The chosen series and chronological cursor.
+     * The chosen series, sort and pagination cursor.
      */
     body: StoredHistoryRequest;
     path?: never;

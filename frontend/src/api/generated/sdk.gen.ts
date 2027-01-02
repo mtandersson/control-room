@@ -89,8 +89,9 @@ export const getStoredSummary = <ThrowOnError extends boolean = false>(options: 
  * Browse all stored observation dates
  *
  * At most 100 raw stored intervals. There are no synthetic gap rows, full
- * counts, coverage or all-history CSV exports. Sort by start date only. No
- * source is contacted and no data is changed.
+ * counts, coverage or all-history CSV exports. Sort any column; every row
+ * has a stored value and write time, including estimated and legacy rows.
+ * No source is contacted and no data is changed.
  */
 export const getStoredHistory = <ThrowOnError extends boolean = false>(options: Options<GetStoredHistoryData, ThrowOnError>): RequestResult<GetStoredHistoryResponses, GetStoredHistoryErrors, ThrowOnError> => (options.client ?? client).post<GetStoredHistoryResponses, GetStoredHistoryErrors, ThrowOnError>({
     url: '/api/v1/live/data/history',
