@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { withOfflineReleaseFixture } from './release-fixture.mjs';
 import { client } from '../frontend/src/api/generated/client.gen.ts';
-import { getBasemap, getDataCoverage, getEurope, getProduction, getStoredPage, getStoredSeries, getStoredSummary, getZones } from '../frontend/src/api/generated/sdk.gen.ts';
+import { getBasemap, getDataCoverage, getEurope, getProduction, getStoredHistory, getStoredPage, getStoredSeries, getStoredSummary, getZones } from '../frontend/src/api/generated/sdk.gen.ts';
 import { ApiFailure, requireData } from '../frontend/src/api/client.ts';
 
 const signal=()=>AbortSignal.timeout(10000);
@@ -53,6 +53,14 @@ await withOfflineReleaseFixture(process.argv[2],db=>{
   const all=await read(getStoredPage({body:{...request,export:true},signal:signal()}));
   assert.equal(all.next,null);assert.deepEqual(rows,all.rows);assert.equal(rows.length,204);
   assert.deepEqual(rows[0],[1,0,10,0,0,1234]);assert.deepEqual(rows[1],[1,10,20,null,null,null]);
+  // Raw all-history uses no date and no inferred gaps. The same stored data
+  // is returned by two chronological cursor pages, not an export or chart.
+  const history=await read(getStoredHistory({body:{ids:[1],desc:true},signal:signal()}));
+  assert.equal(history.rows.length,100);assert.ok(history.next);
+  assert.deepEqual(history.rows[0],[1,2020,2030,0,0,1234]);
+  const older=await read(getStoredHistory({body:{ids:[1],desc:true,after:history.next},signal:signal()}));
+  assert.equal(older.next,null);assert.equal(older.rows.length,2);
+  assert.deepEqual([...history.rows,...older.rows],all.rows.filter(row=>row[3]!==null).reverse());
   const failure=await read(getProduction({query:{zone:'not-a-zone'},signal:signal()})).catch(e=>e);
   assert.ok(failure instanceof ApiFailure);assert.equal(failure.status,404);assert.equal(failure.code,'unknown_zone');
   // The actual dashboard uses native EventSource. Wire-level SSE from the

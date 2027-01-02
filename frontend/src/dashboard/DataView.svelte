@@ -12,6 +12,7 @@
     readCatalog,
     readChart,
     readPage,
+    readHistory,
     stamp,
     status,
     unique,
@@ -19,6 +20,7 @@
   import type { Observation } from './explorer';
   import {
     chooseExplorerSeries,
+    clearExplorerDay,
     includesExplorerFilter,
     latestRateDay,
     resetExplorerFilters,
@@ -26,7 +28,12 @@
     type ExplorerFilters,
     type ExplorerSortKey,
   } from './explorer-filters';
-  import type { Cursor, StoredSeries, StoredRequest } from '../api/generated/types.gen.ts';
+  import type {
+    Cursor,
+    StoredSeries,
+    StoredRequest,
+    StoredHistoryRequest,
+  } from '../api/generated/types.gen.ts';
   import type { Theme } from './theme';
   let { theme, filters = $bindable() }: { theme: Theme; filters: ExplorerFilters } = $props();
   const columns = [
@@ -61,7 +68,8 @@
   let unitLabel = $derived(filters.unit || (units.length === 1 ? units[0] : 'All units'));
   function selectLatest(day: string) {
     filters.day = day;
-    filters.dayExplicit = true;
+    filters.invalidDay = false;
+
     filters.start = '';
     filters.end = '';
   }
@@ -75,7 +83,7 @@
   let range = $derived(
     !loading && chosen.length && from >= 0 && to > from ? { ids: chosen.map((s) => s.id), from, to } : null,
   );
-  let request = $derived(
+  let dayRequest = $derived(
     range && {
       ...range,
       sort: filters.sort,
@@ -86,6 +94,18 @@
       search: filters.search.trim(),
     },
   );
+  type ExplorerRequest =
+    { kind: 'day'; body: StoredRequest } | { kind: 'history'; body: StoredHistoryRequest };
+  let request = $derived<ExplorerRequest | null>(
+    dayRequest
+      ? { kind: 'day', body: dayRequest }
+      : !filters.day && !filters.invalidDay && !loading && chosen.length
+        ? { kind: 'history', body: { ids: chosen.map((s) => s.id), desc: filters.desc } }
+        : null,
+  );
+  function clearDay() {
+    filters = clearExplorerDay(filters);
+  }
   // Request identity includes Refresh, query controls and selected series IDs.
   // Never rely only on abort or an effect's scheduling to hide stale results.
   let pageKey = $derived(request ? JSON.stringify([refresh, request]) : '');
@@ -185,12 +205,15 @@
   function current(signal: AbortSignal, key: string) {
     return !signal.aborted && key !== '' && key === pageKey;
   }
-  async function loadPage(after: Cursor | null, q: StoredRequest, key: string, signal: AbortSignal) {
+  async function loadPage(after: Cursor | null, q: ExplorerRequest, key: string, signal: AbortSignal) {
     if (!current(signal, key)) return;
     busy = true;
     error = '';
     try {
-      const data = await readPage(signal, { ...q, after });
+      const data =
+        q.kind === 'day'
+          ? await readPage(signal, { ...q.body, after })
+          : await readHistory(signal, { ...q.body, after });
       if (current(signal, key)) {
         rows = [...rows, ...data.rows];
         next = data.next;
@@ -214,6 +237,7 @@
       extend();
   }
   function order(key: ExplorerSortKey) {
+    if (!filters.day && key !== 'start') return;
     filters.desc = key === filters.sort ? !filters.desc : false;
     filters.sort = key;
   }
@@ -223,8 +247,8 @@
     dialog.showModal();
   }
   async function download() {
-    if (!request || !visibleRows.length || busy || exporting) return;
-    const q = request,
+    if (!dayRequest || !visibleRows.length || busy || exporting) return;
+    const q = dayRequest,
       key = pageKey,
       name = filters.measure + '-' + filters.day + '.csv';
     const signal = controller.signal;
@@ -256,7 +280,11 @@
     <h2>Data explorer</h2>
     <div class="actions">
       <button onclick={reset}>Reset filters</button><button onclick={() => refresh++}>Refresh</button>
-      <button disabled={!visibleRows.length || busy || exporting || !!error} onclick={download}>
+      <button
+        disabled={!filters.day || !visibleRows.length || busy || exporting || !!error}
+        title={!filters.day ? 'Choose a date to export CSV' : undefined}
+        onclick={download}
+      >
         {exporting ? 'Exporting…' : 'Export CSV'}
       </button>
     </div>
@@ -272,8 +300,11 @@
     {#if notice}<p class="filter-notice" role="status">{notice}</p>{/if}
     <p class="active-filters" aria-live="polite">
       <strong>Active filters:</strong>
-      {measureLabel(filters.measure)} · {unitLabel} · {filters.day || 'Choose a date'} ·
-      {filters.start || '00:00'}–{filters.end || '24:00'} UTC · {chosen.length} series
+      {measureLabel(filters.measure)} · {unitLabel} · {filters.invalidDay
+        ? 'Invalid date'
+        : filters.day || 'All dates'} · {#if filters.day}{filters.start || '00:00'}–{filters.end || '24:00'} UTC
+        ·
+      {/if}{chosen.length} series
       {#if filters.quality}{' · '}{filters.quality}{/if}{#if filters.low !== undefined}{' · min '}{filters.low}{/if}{#if filters.high !== undefined}{' · max '}{filters.high}{/if}
       {#if filters.search.trim()}{' · Search: '}{filters.search.trim()}{/if}
     </p>
@@ -308,16 +339,21 @@
           bind:selected={filters.variants}
         />{/if}
       <label>
-        Date · UTC<input
+        Date · UTC (optional)<input
           type="date"
           min="1970-01-01"
           value={filters.day}
           oninput={(event) => {
-            filters.day = event.currentTarget.value;
-            filters.dayExplicit = true;
+            if (event.currentTarget.value) {
+              filters.day = event.currentTarget.value;
+              filters.invalidDay = false;
+            } else clearDay();
           }}
         />
       </label>
+      {#if filters.day || filters.invalidDay}<button class="latest-rate" onclick={clearDay}>
+          All dates
+        </button>{/if}
       {#if latestDay}<button
           class="latest-rate"
           disabled={filters.day === latestDay && !filters.start && !filters.end}
@@ -326,36 +362,39 @@
           Latest recorded date · {latestDay}
         </button>{/if}
     </div>
-    <section class="panel">
-      <div class="section-header">
-        <h2>{measureLabel(filters.measure)} · {unitLabel}</h2>
-        {#if visibleSummary}
-          <span>
-            {chosen.length} series · {visibleSummary.count.toLocaleString('en-US')} observations ·
-            <strong>
-              {((100 * visibleSummary.covered) / ((to - from) * chosen.length)).toFixed(1)}% time coverage
-              excluding unverified intervals
-            </strong>{#if visibleSummary.legacy_unverified}
-              · <strong>
-                {((100 * visibleSummary.legacy_unverified) / ((to - from) * chosen.length)).toFixed(1)}%
-                unverified legacy
-              </strong>{/if}
-          </span>
-        {/if}
-      </div>
-      {#if !chosen.length}<p>No matching series. Check your selections.</p>
-      {:else if !range}<p>Choose a valid date and end time after the start.</p>
-      {:else if chartError}<p role="alert">Could not load coverage. {chartError}</p>
-      {:else if !visibleSummary}<p>Reading intervals…</p>
-      {:else if !visibleSummary.count}<p>No stored observations overlap this window.</p>
-      {:else if chosenUnits.length > 1}<p>
-          Choose one unit to compare lines. All matching observations are available below.
-        </p>
-      {:else if !visibleSummary.points.length}<p>
-          Select up to 8 series and 5,000 observations to compare lines. All matches are available below.
-        </p>
-      {:else}<DataChart points={visibleSummary.points} series={chosen} {from} {to} {theme} {inspect} />{/if}
-    </section>
+    {#if filters.invalidDay}<p role="alert" class="filter-notice">
+        Invalid date in this link. Choose a valid UTC date or All dates to read observations.
+      </p>{/if}
+    {#if filters.day}<section class="panel">
+        <div class="section-header">
+          <h2>{measureLabel(filters.measure)} · {unitLabel}</h2>
+          {#if visibleSummary}
+            <span>
+              {chosen.length} series · {visibleSummary.count.toLocaleString('en-US')} observations ·
+              <strong>
+                {((100 * visibleSummary.covered) / ((to - from) * chosen.length)).toFixed(1)}% time coverage
+                excluding unverified intervals
+              </strong>{#if visibleSummary.legacy_unverified}
+                · <strong>
+                  {((100 * visibleSummary.legacy_unverified) / ((to - from) * chosen.length)).toFixed(1)}%
+                  unverified legacy
+                </strong>{/if}
+            </span>
+          {/if}
+        </div>
+        {#if !chosen.length}<p>No matching series. Check your selections.</p>
+        {:else if !range}<p>Choose a valid date and end time after the start.</p>
+        {:else if chartError}<p role="alert">Could not load coverage. {chartError}</p>
+        {:else if !visibleSummary}<p>Reading intervals…</p>
+        {:else if !visibleSummary.count}<p>No stored observations overlap this window.</p>
+        {:else if chosenUnits.length > 1}<p>
+            Choose one unit to compare lines. All matching observations are available below.
+          </p>
+        {:else if !visibleSummary.points.length}<p>
+            Select up to 8 series and 5,000 observations to compare lines. All matches are available below.
+          </p>
+        {:else}<DataChart points={visibleSummary.points} series={chosen} {from} {to} {theme} {inspect} />{/if}
+      </section>{/if}
     <section class="panel">
       <div class="section-header">
         <h2>Observations</h2>
@@ -363,44 +402,48 @@
           {visibleRows.length} loaded{busy ? ' · Loading…' : next ? ' · Scroll for more' : ''}
         </span>
       </div>
-      <div class="filters">
-        <label>
-          Status<select bind:value={filters.quality}>
-            <option value="">All statuses</option><option>Recorded</option><option>Estimated</option><option>
-              Unverified legacy
-            </option><option>Missing</option>
-          </select>
-        </label>
-        <label>From · UTC<input type="time" bind:value={filters.start} /></label>
-        <label>Until · UTC<input type="time" bind:value={filters.end} /></label>
-        <label>
-          Min value<input type="number" step="any" placeholder="No limit" bind:value={filters.low} />
-        </label>
-        <label>
-          Max value<input type="number" step="any" placeholder="No limit" bind:value={filters.high} />
-        </label>
-        <label>
-          Search<input
-            type="search"
-            maxlength="120"
-            placeholder="Area, source, value"
-            bind:value={filters.search}
-          />
-        </label>
-        <button
-          onclick={() => {
-            clear();
-            filters.low = filters.high = undefined;
-          }}
-        >
-          Clear observation filters
-        </button>
-      </div>
-      <p class="hint">
-        Coverage excludes unverified legacy Grid intervals. Their raw values are retained in the table and
-        export but are not drawn as measured values. Missing marks uncovered time, including future intervals.
-        Positive flows follow the arrow.
-      </p>
+      {#if filters.day}<div class="filters">
+          <label>
+            Status<select bind:value={filters.quality}>
+              <option value="">All statuses</option><option>Recorded</option><option>
+                Estimated
+              </option><option> Unverified legacy </option><option>Missing</option>
+            </select>
+          </label>
+          <label>From · UTC<input type="time" bind:value={filters.start} /></label>
+          <label>Until · UTC<input type="time" bind:value={filters.end} /></label>
+          <label>
+            Min value<input type="number" step="any" placeholder="No limit" bind:value={filters.low} />
+          </label>
+          <label>
+            Max value<input type="number" step="any" placeholder="No limit" bind:value={filters.high} />
+          </label>
+          <label>
+            Search<input
+              type="search"
+              maxlength="120"
+              placeholder="Area, source, value"
+              bind:value={filters.search}
+            />
+          </label>
+          <button
+            onclick={() => {
+              clear();
+              filters.low = filters.high = undefined;
+            }}
+          >
+            Clear observation filters
+          </button>
+        </div>
+        <p class="hint">
+          Coverage excludes unverified legacy Grid intervals. Their raw values are retained in the table and
+          export but are not drawn as measured values. Missing marks uncovered time, including future
+          intervals. Positive flows follow the arrow.
+        </p>{:else if !filters.invalidDay}<p class="hint">
+          All stored dates, {filters.desc ? 'newest' : 'oldest'} first. Choose a date to view coverage and missing
+          intervals, filter values, sort other columns or export CSV. Free-text searches are saved in this tab,
+          not in shared links.
+        </p>{/if}
       <ScrollRegion
         className="scroll"
         bind:element={scroller}
@@ -412,12 +455,12 @@
           <thead>
             <tr>
               {#each columns as [key, title]}
-                <SortHeader
-                  label={key === 'value' && chosenUnits.length > 1 ? 'Value (raw)' : title}
-                  direction={filters.sort === key ? (filters.desc ? 'descending' : 'ascending') : 'none'}
-                  sort={() => order(key)}
-                  variant="explorer"
-                />
+                {#if filters.day || key === 'start'}<SortHeader
+                    label={key === 'value' && chosenUnits.length > 1 ? 'Value (raw)' : title}
+                    direction={filters.sort === key ? (filters.desc ? 'descending' : 'ascending') : 'none'}
+                    sort={() => order(key)}
+                    variant="explorer"
+                  />{:else}<th scope="col">{title}</th>{/if}
                 {#if key === 'value'}<th scope="col">Unit</th>{/if}
               {/each}{#if filters.measure === 'exchange_rate'}<th scope="col">
                   Latest recorded date · UTC
@@ -436,7 +479,7 @@
                     }}
                   >
                     {stamp(row[1])} – {stamp(row[2]).slice(
-                      row[2] >= Date.parse(filters.day) / 1000 + 86400 ? 0 : 11,
+                      stamp(row[2]).slice(0, 10) !== stamp(row[1]).slice(0, 10) ? 0 : 11,
                     )}
                   </button>
                 </td>
@@ -473,7 +516,11 @@
           Could not load observations. {error} <button onclick={extend}>Retry</button>
         </p>
       {:else if next}<button disabled={busy} onclick={extend}>Load more</button>
-      {:else if !busy && !visibleRows.length}<p>No matching observations.</p>{/if}
+      {:else if !filters.invalidDay && !busy && !visibleRows.length}<p>
+          {chosen.length
+            ? 'No matching observations.'
+            : 'No matching series. Check your selections or Reset filters.'}
+        </p>{/if}
     </section>
   {/if}
   <dialog bind:this={dialog} aria-label="Interval details">

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 // Use the same on-origin client the view imports; no network or providers.
 import { client } from '../src/api/generated/client.gen.ts';
-import { readCatalog, readChart, readPage } from '../src/dashboard/explorer.ts';
+import { readCatalog, readChart, readHistory, readPage } from '../src/dashboard/explorer.ts';
 import { contextCapability } from '../src/dashboard/basemap-capability.ts';
 
 const origin = 'http://127.0.0.1:8080';
@@ -23,10 +23,13 @@ test('explorer GET and both POSTs use the same origin and send the intended JSON
   assert.deepEqual(await readCatalog(signal), []);
   assert.deepEqual(await readChart(signal, window), { points: [], count: 0, covered: 0 });
   const page = { ...window, sort: 'value', desc: false, min: 0, after: { key: null, series_id: 7, start_s: 0 } };
+  const history={ids:[7],desc:true,after:null};
+  assert.deepEqual(await readHistory(signal,history),{rows:[],next:null});
   assert.deepEqual(await readPage(signal, page), { rows: [], next: null });
   assert.deepEqual(calls, [
     ['GET','/api/v1/live/data',null,null],
     ['POST','/api/v1/live/data/chart',window,'application/json'],
+    ['POST','/api/v1/live/data/history',history,'application/json'],
     ['POST','/api/v1/live/data',page,'application/json'],
   ]);
 });

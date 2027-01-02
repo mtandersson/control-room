@@ -10,7 +10,7 @@ export type ExplorerFilters = {
   measure: string;
   unit: string;
   day: string;
-  dayExplicit: boolean;
+  invalidDay: boolean;
   // null means all available now and on future catalogue refreshes; [] is none.
   areas: string[] | null;
   sources: string[] | null;
@@ -25,13 +25,13 @@ export type ExplorerFilters = {
   desc: boolean;
 };
 
-export function defaultExplorerFilters(now = Date.now()): ExplorerFilters {
+export function defaultExplorerFilters(): ExplorerFilters {
   return {
     initialized: false,
     measure: 'physical_flow',
     unit: '',
-    day: stamp(now / 1000).slice(0, 10),
-    dayExplicit: false,
+    day: '',
+    invalidDay: false,
     areas: null,
     sources: null,
     variants: null,
@@ -78,21 +78,11 @@ export function chooseExplorerSeries(
 ): ExplorerFilters {
   const options = catalog.filter((s) => s.measure === measure);
   const unit = requestedUnit && options.some((s) => s.unit === requestedUnit) ? requestedUnit : '';
-  const defaultDay =
-    filters.measure === 'exchange_rate' && measure !== 'exchange_rate'
-      ? stamp(Date.now() / 1000).slice(0, 10)
-      : filters.day;
-  // The actual ECB reference date is a common starting point for the FX
-  // table. Other holiday calendars may have later rates; those dates remain
-  // navigable without dropping any series or fabricating observations.
-  const rateDay = latestRateDay(options.filter((s) => s.source === 'ecb')) ?? latestRateDay(options);
-  const day = filters.dayExplicit ? filters.day : (rateDay ?? defaultDay);
   return {
     ...filters,
     initialized: true,
     measure,
     unit,
-    day,
     areas: null,
     sources: null,
     variants: null,
@@ -107,19 +97,34 @@ export function chooseExplorerSeries(
   };
 }
 
-export function resetExplorerFilters(catalog: StoredSeries[], now = Date.now()): ExplorerFilters {
-  const filters = defaultExplorerFilters(now);
+export function clearExplorerDay(filters: ExplorerFilters): ExplorerFilters {
+  return {
+    ...filters,
+    day: '',
+    invalidDay: false,
+    start: '',
+    end: '',
+    quality: '',
+    search: '',
+    low: undefined,
+    high: undefined,
+    sort: 'start',
+    desc: filters.sort === 'start' ? filters.desc : true,
+  };
+}
+
+export function resetExplorerFilters(catalog: StoredSeries[]): ExplorerFilters {
+  const filters = defaultExplorerFilters();
   return catalog.length ? chooseExplorerSeries(filters, catalog, preferredMeasure(catalog)) : filters;
 }
 
 export function restoreExplorerFilters(
   filters: ExplorerFilters,
   catalog: StoredSeries[],
-  now = Date.now(),
 ): { filters: ExplorerFilters; notice: string } {
   // A transient empty result must not silently overwrite the user’s selection.
   if (!catalog.length) return { filters, notice: '' };
-  if (!filters.initialized) return { filters: resetExplorerFilters(catalog, now), notice: '' };
+  if (!filters.initialized) return { filters: resetExplorerFilters(catalog), notice: '' };
   // A retired measure/unit is not an implicit request for unrelated data.
   // Set a valid selector for display, but require a deliberate new selection.
   const measures = unique(catalog.map((s) => s.measure));

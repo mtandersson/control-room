@@ -17,6 +17,7 @@ static SPEC: LazyLock<Value> =
 
 const JSON: &str = "application/json";
 const PAGE: &str = "/api/v1/live/data";
+const HISTORY: &str = "/api/v1/live/data/history";
 const CHART: &str = "/api/v1/live/data/chart";
 const EVENTS: &str = "/api/v1/live/changes";
 const EUROPE: &str = "/api/v1/live/europe";
@@ -189,7 +190,12 @@ async fn dashboard_operations_agree_with_their_wire_contract() {
     let expected: BTreeSet<_> = GETS
         .iter()
         .map(|uri| (contract_path(uri), "get"))
-        .chain([(EVENTS, "get"), (PAGE, "post"), (CHART, "post")])
+        .chain([
+            (EVENTS, "get"),
+            (PAGE, "post"),
+            (CHART, "post"),
+            (HISTORY, "post"),
+        ])
         .collect();
     assert_eq!(
         actual, expected,
@@ -289,6 +295,57 @@ fn new_history_detail_schemas_distinguish_omission_from_null() {
     assert!(!day_schema.is_valid(&day));
     assert!(SPEC["components"]["schemas"]["PartialSeries"].is_null());
     assert!(SPEC["components"]["schemas"]["TrendDay"]["properties"]["seconds"].is_null());
+}
+
+#[tokio::test]
+async fn explorer_all_history_pages_are_actual_rows_across_dates() {
+    let f = Fixture::new().await;
+    sqlx::raw_sql("INSERT INTO series VALUES(3,'exchange_rate','currency','SEK','','','ecb','SEK/EUR'),(4,'physical_flow','border','AT','CH','','unknown','MW'),(5,'physical_flow','border','AT','CH','','svk','MW');
+       WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<101)
+       INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified)
+       SELECT s.id,i*86400,i*86400+60,CASE s.id WHEN 4 THEN 999 ELSE i END,i%2,1234,i%2 FROM n,series s WHERE s.id IN(3,4,5);").execute(&f.db).await.unwrap();
+    for desc in [false, true] {
+        let mut req = json!({"ids":[1,3,4,5,9876],"desc":desc});
+        let mut rows = Vec::new();
+        let mut legacy = Vec::new();
+        loop {
+            let page = success(&f.app, HISTORY, Some(&req)).await;
+            let part = page["rows"].as_array().unwrap();
+            assert!(part.len() <= 100);
+            rows.extend(part.iter().cloned());
+            legacy.extend(page["legacy_rows"].as_array().unwrap().iter().cloned());
+            if page["next"].is_null() {
+                break;
+            }
+            assert!(!part.is_empty());
+            req["after"] = page["next"].clone();
+            assert!(rows.len() < 400);
+        }
+        // SVK may expose only Swedish areas; AT/CH is denied. Compute expected
+        // for exact allowed series and preserve every stored row incl zero.
+        assert_eq!(rows.len(), 204);
+        assert!(
+            rows.iter()
+                .all(|r| r[3].is_number() && (r[0] == 1 || r[0] == 3))
+        );
+        assert_eq!(legacy.len(), 51);
+        let mut expected = rows.clone();
+        expected.sort_by(|a, b| {
+            let a_s = a[1].as_i64().unwrap();
+            let b_s = b[1].as_i64().unwrap();
+            let t = if desc { b_s.cmp(&a_s) } else { a_s.cmp(&b_s) };
+            t.then_with(|| a[0].as_i64().cmp(&b[0].as_i64()))
+        });
+        assert_eq!(rows, expected);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r[0].as_i64(), r[1].as_i64()))
+                .collect::<BTreeSet<_>>()
+                .len(),
+            204
+        );
+        assert!(rows.iter().any(|r| r[0] == 3 && r[1] == 101 * 86400));
+    }
 }
 
 #[tokio::test]
@@ -513,6 +570,7 @@ async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
     let local = Some("localhost");
     let chart = json!({"ids":[1],"from":0,"to":60});
     let page = json!({"ids":[1],"from":0,"to":60,"sort":"start","desc":false});
+    let history = json!({"ids":[1],"desc":true});
     let json_body = |body: &Value| Some((JSON, body.to_string()));
     let denied = (403, "access_denied");
     for host in [None, Some("remote.invalid")] {
@@ -523,7 +581,7 @@ async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
         {
             error(app, uri, host, None, denied).await;
         }
-        for (uri, body) in [(PAGE, &page), (CHART, &chart)] {
+        for (uri, body) in [(PAGE, &page), (CHART, &chart), (HISTORY, &history)] {
             error(app, uri, host, json_body(body), denied).await;
             // The host is checked before anything else is looked at.
             error(app, uri, host, Some((JSON, "{".into())), denied).await;
@@ -556,6 +614,31 @@ async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
             error(app, uri, local, json_body(&wrong), invalid(400)).await;
         }
     }
+    for body in [
+        json!({"ids":[],"desc":true}),
+        json!({"ids":[1],"desc":true,"after":{"key":99,"series_id":1,"start_s":1}}),
+        json!({"ids":[1],"desc":true,"after":{"key":"1","series_id":1,"start_s":1}}),
+    ] {
+        error(app, HISTORY, local, json_body(&body), invalid(400)).await;
+    }
+    error(
+        app,
+        HISTORY,
+        local,
+        Some((JSON, "{".to_owned())),
+        invalid(400),
+    )
+    .await;
+    error(app, HISTORY, local, json_body(&json!({})), invalid(422)).await;
+    // Day-only filters must never be silently ignored in all-history mode.
+    error(
+        app,
+        HISTORY,
+        local,
+        json_body(&json!({"ids":[1],"desc":true,"status":"Recorded"})),
+        invalid(422),
+    )
+    .await;
     let mut search = page.clone();
     search["search"] = json!("x".repeat(513));
     error(app, PAGE, local, json_body(&search), invalid(400)).await;
@@ -572,6 +655,7 @@ async fn errors_are_json_and_reveal_nothing_to_other_hosts() {
     for (uri, body) in [
         (CHART, json_body(&chart)),
         (PAGE, json_body(&page)),
+        (HISTORY, json_body(&history)),
         ("/api/v1/live/europe?at=2026-01-01T00:00:00Z", None),
         ("/api/v1/live/production?zone=SE4", None),
         ("/api/v1/live/trend?zone=SE4", None),
@@ -593,6 +677,7 @@ async fn unknown_addresses_and_methods_have_the_same_errors() {
         ("/api/v1/zones", true, 405, "method_not_allowed"),
         ("/api/v1/live/se", true, 405, "method_not_allowed"),
         (CHART, false, 405, "method_not_allowed"),
+        (HISTORY, false, 405, "method_not_allowed"),
     ] {
         let body = posted.then(|| (JSON, "{}".to_owned()));
         let response = send(&f.app, uri, Some("localhost"), body).await;

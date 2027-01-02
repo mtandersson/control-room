@@ -374,6 +374,105 @@
         }
       }
     },
+    "/api/v1/live/data/history": {
+      "post": {
+        "tags": [],
+        "summary": "Browse all stored observation dates",
+        "description": "At most 100 raw stored intervals. There are no synthetic gap rows, full\ncounts, coverage or all-history CSV exports. Sort by start date only. No\nsource is contacted and no data is changed.",
+        "operationId": "getStoredHistory",
+        "requestBody": {
+          "description": "The chosen series and chronological cursor.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoredHistoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`, or the right to show stored values has run out.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`invalid_request`: the body is over 2 MiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`invalid_request`: `Content-Type` is not `application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_request`: the body is JSON, but does not have the right fields.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/europe": {
       "get": {
         "tags": [],
@@ -3654,6 +3753,42 @@
           "none"
         ]
       },
+      "StoredHistoryRequest": {
+        "type": "object",
+        "description": "Browse actual stored intervals across all dates, without inferred gaps.",
+        "required": [
+          "ids",
+          "desc"
+        ],
+        "properties": {
+          "after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cursor",
+                "description": "`next` from the last history page, with the same IDs and direction.\nIts key must equal the interval start. Null or omitted begins browsing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desc": {
+            "type": "boolean",
+            "description": "Latest first when true; oldest first otherwise. Ties use series ID."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.",
+            "maxItems": 4096,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "StoredPage": {
         "type": "object",
         "description": "Some of the stored values in a window of time.",
@@ -3688,7 +3823,7 @@
             "items": {
               "$ref": "#/components/schemas/Observation"
             },
-            "description": "At most 100, or 50,000 with `export`. A span without a value is a row\ntoo."
+            "description": "At most 100, or 50,000 with `export` in a bounded window. Only\nbounded windows include spans without a value."
           }
         }
       },

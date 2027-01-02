@@ -16,6 +16,7 @@ pub(super) fn router(store: Store) -> Router {
     Router::new()
         .route("/api/v1/live/data", get(catalog).post(page))
         .route("/api/v1/live/data/chart", post(chart))
+        .route("/api/v1/live/data/history", post(history))
         .with_state(store)
 }
 
@@ -119,8 +120,8 @@ pub(super) struct Summary {
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredPage))]
 pub(super) struct Page {
-    /// At most 100, or 50,000 with `export`. A span without a value is a row
-    /// too.
+    /// At most 100, or 50,000 with `export` in a bounded window. Only
+    /// bounded windows include spans without a value.
     rows: Vec<Observation>,
     /// Native interval provenance for observations in this page, keyed by series ID and start.
     legacy_rows: Option<Vec<LegacyRow>>,
@@ -481,6 +482,136 @@ async fn page(
     Ok(uncached(observations(&store, &q).await?))
 }
 
+/// Browse actual stored intervals across all dates, without inferred gaps.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+#[cfg_attr(test, schema(as = StoredHistoryRequest))]
+#[serde(deny_unknown_fields)]
+struct HistoryRequest {
+    /// 1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.
+    #[cfg_attr(test, schema(min_items = 1, max_items = 4096))]
+    ids: Vec<i64>,
+    /// Latest first when true; oldest first otherwise. Ties use series ID.
+    desc: bool,
+    /// `next` from the last history page, with the same IDs and direction.
+    /// Its key must equal the interval start. Null or omitted begins browsing.
+    after: Option<Cursor>,
+}
+/// Browse all stored observation dates
+///
+/// At most 100 raw stored intervals. There are no synthetic gap rows, full
+/// counts, coverage or all-history CSV exports. Sort by start date only. No
+/// source is contacted and no data is changed.
+#[cfg_attr(test, utoipa::path(
+    post,
+    path = "/api/v1/live/data/history",
+    operation_id = "getStoredHistory",
+    request_body(content = HistoryRequest, description = "The chosen series and chronological cursor."),
+    responses(
+        (status = 200, description = "Successful response", body = Page, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
+        crate::error::responses::NoRights,
+        crate::error::responses::Invalid,
+        crate::error::responses::InvalidBody,
+        crate::error::responses::Database,
+    )
+))]
+async fn history(
+    _: Local,
+    State(store): State<Store>,
+    Body(q): Body<HistoryRequest>,
+) -> Result<Response, ApiError> {
+    check_rights()?;
+    if !(1..=4096).contains(&q.ids.len()) {
+        return Err(ApiError::invalid("Choose 1 to 4096 series."));
+    }
+    if let Some(after) = &q.after
+        && (!matches!(after.key, CursorKey::Integer(key) if key==after.start_s)
+            || !(0..=253402300799).contains(&after.start_s))
+    {
+        return Err(ApiError::invalid(
+            "The history cursor must contain its interval start.",
+        ));
+    }
+    Ok(uncached(history_page(&store, &q).await?))
+}
+
+type HistoryRow = (i64, i64, i64, f64, i64, i64, i64);
+async fn history_page(store: &Store, q: &HistoryRequest) -> Result<Page, sqlx::Error> {
+    const LIMIT: i64 = 101;
+    let mut tx = store.reader_pool().begin().await?;
+    let ids = permitted_ids(&mut tx, &q.ids).await?;
+    // Each series has a composite primary key (series_id,start_s). Seek its
+    // first eligible interval, not a global sort over millions of values.
+    // If a series' head is behind the first 101 heads, no row in that series
+    // can enter this page. Retrieve at most 101 rows from at most 101 series.
+    let (direction, op, offset, initial) = if q.desc {
+        ("DESC", "<=", -1_i64, i64::MAX)
+    } else {
+        ("ASC", ">=", 1_i64, i64::MIN)
+    };
+    let bound = q.after.as_ref().map_or(initial, |c| c.start_s);
+    let tied_id = q.after.as_ref().map_or(i64::MIN, |c| c.series_id);
+    let sql=format!("WITH heads AS MATERIALIZED (
+      SELECT id,(SELECT start_s FROM observations WHERE series_id=series.id
+          AND start_s {op} CASE WHEN ?2 AND series.id<=?3 THEN ?4 ELSE ?5 END
+          ORDER BY start_s {direction} LIMIT 1) AS head
+      FROM series WHERE id IN (SELECT value FROM json_each(?1)))
+      SELECT id,head FROM heads WHERE head IS NOT NULL ORDER BY head {direction},id ASC LIMIT {LIMIT}");
+    let heads = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(sql))
+        .bind(ids)
+        .bind(q.after.is_some())
+        .bind(tied_id)
+        .bind(bound.saturating_add(offset))
+        .bind(bound)
+        .fetch_all(&mut *tx)
+        .await?;
+    let rows_sql=format!("SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM observations
+       WHERE series_id=? AND start_s {op} ? ORDER BY start_s {direction} LIMIT {LIMIT}");
+    let mut rows: Vec<HistoryRow> = Vec::with_capacity(heads.len() * LIMIT as usize);
+    for (id, head) in heads {
+        rows.extend(
+            sqlx::query_as::<_, HistoryRow>(AssertSqlSafe(rows_sql.as_str()))
+                .bind(id)
+                .bind(head)
+                .fetch_all(&mut *tx)
+                .await?,
+        );
+    }
+    rows.sort_unstable_by(|a, b| {
+        let t = if q.desc { b.1.cmp(&a.1) } else { a.1.cmp(&b.1) };
+        t.then_with(|| a.0.cmp(&b.0))
+    });
+    let more = rows.len() >= LIMIT as usize;
+    rows.truncate((LIMIT - 1) as usize);
+    let next = if more {
+        rows.last().map(|r| Cursor {
+            key: CursorKey::Integer(r.1),
+            series_id: r.0,
+            start_s: r.1,
+        })
+    } else {
+        None
+    };
+    let mut legacy_rows = Vec::new();
+    let rows = rows
+        .into_iter()
+        .map(|(id, start, end, value, estimated, written, legacy)| {
+            if legacy == 1 {
+                legacy_rows.push(LegacyRow {
+                    series_id: id,
+                    start_s: start,
+                });
+            }
+            Observation(id, start, end, Some(value), Some(estimated), Some(written))
+        })
+        .collect();
+    Ok(Page {
+        rows,
+        legacy_rows: Some(legacy_rows),
+        next,
+    })
+}
+
 // The sentinel closes the last gap, including a completely empty window.
 // Only gap boundaries are clipped. Stored observations retain their raw times.
 const INTERVALS:&str=",
@@ -578,7 +709,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
 #[cfg(test)]
 pub(super) fn openapi() -> utoipa::openapi::OpenApi {
     #[derive(utoipa::OpenApi)]
-    #[openapi(paths(catalog, page, chart))]
+    #[openapi(paths(catalog, page, chart, history))]
     struct Api;
     <Api as utoipa::OpenApi>::openapi()
 }
