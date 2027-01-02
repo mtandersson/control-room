@@ -46,6 +46,10 @@ pub(super) struct Series {
     source: String,
     /// Unit of the values, such as `MW`, `GWh`, `EUR/MWh` or `EUR/GBP`.
     unit: String,
+    /// Latest recorded exchange-rate interval start, in Unix seconds (UTC).
+    /// Omitted for other measures or when no verified recorded rate exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_start_s: Option<i64>,
 }
 /// Series, start, end, value, whether it is estimated and when it was stored.
 /// The times are Unix seconds. The last three are null where nothing is stored.
@@ -140,24 +144,47 @@ pub(super) struct Page {
 ))]
 async fn catalog(_: Local, State(store): State<Store>) -> Result<Response, ApiError> {
     check_rights()?;
-    let rows=sqlx::query_as::<_,(i64,String,String,String,String,String,String,String)>(
-        "SELECT id,measure,area_kind,area,to_area,variant,source,unit FROM series ORDER BY measure,area,to_area,source,variant")
-        .fetch_all(store.reader_pool()).await;
+    let rows = sqlx::query_as::<
+        _,
+        (
+            i64,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<i64>,
+        ),
+    >(
+        "SELECT id,measure,area_kind,area,to_area,variant,source,unit,
+         CASE WHEN measure='exchange_rate' AND area_kind='currency' THEN
+           (SELECT start_s FROM observations WHERE series_id=series.id
+              AND start_s<=unixepoch() AND estimated=0 AND grid_interval_unverified=0
+            ORDER BY start_s DESC LIMIT 1) END
+         FROM series ORDER BY measure,area,to_area,source,variant",
+    )
+    .fetch_all(store.reader_pool())
+    .await;
     let series: Vec<_> = rows?
         .into_iter()
-        .filter(|(_, measure, kind, area, to, _, source, _)| {
+        .filter(|(_, measure, kind, area, to, _, source, _, _)| {
             metadata_allowed(measure, source, kind, area, to)
         })
         .map(
-            |(id, measure, area_kind, area, to_area, variant, source, unit)| Series {
-                id,
-                measure,
-                area_kind,
-                area,
-                to_area,
-                variant,
-                source,
-                unit,
+            |(id, measure, area_kind, area, to_area, variant, source, unit, latest_start_s)| {
+                Series {
+                    id,
+                    measure,
+                    area_kind,
+                    area,
+                    to_area,
+                    variant,
+                    source,
+                    unit,
+                    latest_start_s,
+                }
             },
         )
         .collect();
@@ -580,6 +607,68 @@ mod tests {
  INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s) VALUES(2,120,180,4.0,1,124);").execute(store.reader_pool()).await.unwrap();
         store
     }
+    #[tokio::test]
+    async fn rate_catalogue_reports_latest_recorded_date_without_creating_observations() {
+        let store = fixture().await;
+        sqlx::raw_sql("INSERT INTO series VALUES(3,'exchange_rate','currency','SEK','','','ecb','SEK/EUR'),(4,'exchange_rate','currency','GBP','','','ecb','EUR/GBP'),(5,'exchange_rate','currency','ISK','','','ecb','EUR/ISK'),(6,'exchange_rate','currency','OTHER','','','unknown','SEK/EUR');
+            INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified) VALUES
+            (3,unixepoch('2024-12-28'),unixepoch('2024-12-29'),11.3,0,123,0),
+            (3,unixepoch('2024-12-29'),unixepoch('2024-12-30'),11.4,0,124,0),
+            (3,unixepoch('2024-12-30'),unixepoch('2024-12-31'),11.5,1,125,0),
+            (3,unixepoch()+86400,unixepoch()+172800,999.0,0,126,0),
+            (4,unixepoch('2024-12-29'),unixepoch('2024-12-30'),1.2,0,127,0),
+            (5,unixepoch('2024-12-29'),unixepoch('2024-12-30'),0.01,0,128,1),
+            (6,unixepoch('2024-12-29'),unixepoch('2024-12-30'),77.0,0,129,0);").execute(store.reader_pool()).await.unwrap();
+        let res = router(store.clone())
+            .oneshot(
+                Http::builder()
+                    .uri("/api/v1/live/data")
+                    .header("host", "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let catalogue: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let get = |id| catalogue.iter().find(|row| row["id"] == id).unwrap();
+        let expected = 1735430400; // 2024-12-29T00:00:00Z
+        assert_eq!(get(3)["latest_start_s"], expected);
+        assert_eq!(get(4)["latest_start_s"], expected);
+        assert_eq!(get(3)["unit"], "SEK/EUR");
+        assert_eq!(get(4)["unit"], "EUR/GBP");
+        assert!(get(5).get("latest_start_s").is_none());
+        assert!(get(1).get("latest_start_s").is_none());
+        assert!(!catalogue.iter().any(|row| row["id"] == 6));
+        let req: Request = serde_json::from_value(
+            json!({"ids":[3,4],"from":expected,"to":expected+86400,"sort":"start","desc":false}),
+        )
+        .unwrap();
+        let page = observations(&store, &req).await.unwrap();
+        assert_eq!(
+            page["rows"],
+            json!([
+                [3, expected, expected + 86400, 11.4, 0, 124],
+                [4, expected, expected + 86400, 1.2, 0, 127]
+            ])
+        );
+        let gap: Request = serde_json::from_value(
+            json!({"ids":[3,4],"from":expected+3*86400,"to":expected+4*86400,"sort":"start","desc":false}),
+        )
+        .unwrap();
+        let page = observations(&store, &gap).await.unwrap();
+        assert!(
+            page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row[3].is_null())
+        );
+    }
+
     #[tokio::test]
     async fn denied_and_unknown_rows_never_leak_to_guessed_ids_or_export() {
         let store = fixture().await;

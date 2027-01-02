@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { chooseExplorerSeries, defaultExplorerFilters, resetExplorerFilters, restoreExplorerFilters } from '../src/dashboard/explorer-filters.ts';
+import { chooseExplorerSeries, defaultExplorerFilters, includesExplorerFilter, latestRateDay, resetExplorerFilters, restoreExplorerFilters } from '../src/dashboard/explorer-filters.ts';
 
 const row=(id,measure,area,source,variant='',unit='MW',to_area=null)=>({id,measure,area_kind:to_area?'border':'zone',area,to_area,source,variant,unit});
 const catalog=[
@@ -38,11 +38,26 @@ test('retired measure/unit explains fallback, preserves date/window and clears i
 });
 test('explicit reset returns to current-day defaults including measure and sort',()=>{
   const reset=resetExplorerFilters(catalog,now);
-  assert.deepEqual(reset,{...defaultExplorerFilters(now),initialized:true,areas:['SE3 → SE4'],sources:['a'],variants:['']});
+  assert.deepEqual(reset,{...defaultExplorerFilters(now),initialized:true,areas:null,sources:null,variants:null});
 });
 
 test('first opening a long-lived dashboard uses the UTC day at first catalogue load',()=>{
   const first=restoreExplorerFilters(defaultExplorerFilters(now-86400_000),catalog,now);
   assert.equal(first.filters.day,'2026-12-30');
   assert.equal(first.filters.measure,'physical_flow');
+});
+
+const rate=(id,area,unit,date,source='ecb')=>({...row(id,'exchange_rate',area,source,'',unit),area_kind:'currency',latest_start_s:date?Date.parse(date+'T00:00:00Z')/1000:undefined});
+const rates=[rate(10,'SEK','SEK/EUR','2026-12-29'),rate(11,'GBP','EUR/GBP','2026-12-30'),rate(12,'UAH','EUR/UAH','2026-12-31','nbu')];
+test('all-first measures include every unit, area, source and variant; latest date is real',()=>{
+  const all=chooseExplorerSeries(defaultExplorerFilters(Date.UTC(2027,0,2)),[...catalog,...rates],'exchange_rate');
+  assert.equal(all.unit,'');assert.equal(all.areas,null);assert.equal(all.sources,null);assert.equal(all.variants,null);
+  assert.equal(all.day,'2026-12-30');assert.equal(latestRateDay([rates[0]]),'2026-12-29');assert.equal(latestRateDay([rates[2]]),'2026-12-31');assert.equal(latestRateDay([rate(14,'MDL','EUR/MDL',undefined,'bnm')]),undefined);
+  const later=rate(13,'ISK','EUR/ISK','2026-12-30');
+  const restored=restoreExplorerFilters(all,[...rates,later]);
+  assert.equal(restored.filters.areas,null);assert.ok(includesExplorerFilter(restored.filters.areas,later.area));
+  assert.equal(includesExplorerFilter([],later.area),false);
+  const narrowed={...all,areas:['SEK']};assert.deepEqual(restoreExplorerFilters(narrowed,[...rates,later]).filters,narrowed);
+  const explicit={...all,day:'2027-01-02',dayExplicit:true};assert.equal(chooseExplorerSeries(explicit,rates,'exchange_rate').day,explicit.day);
+  assert.equal(chooseExplorerSeries(defaultExplorerFilters(now),catalog,'generation').unit,'');
 });
