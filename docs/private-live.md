@@ -1092,7 +1092,12 @@ coverage, missing intervals, value filters, other sort columns and CSV export.
 Clearing that date restores all history without fabricating missing rows or
 calculating unbounded coverage. The history endpoint returns at most 100
 actual raw intervals using a composite chronological cursor and primary-key
-seeks, including original estimates and legacy flags. Latest recorded exchange
+seeks, including original estimates and legacy flags. For a common native unit
+and at most eight selected series the all-dates chart plots the first 500
+loaded raw intervals in the current table order, with an explicit observed
+UTC span and counts; paging extends it up to that cap without more chart
+requests. Legacy intervals and uncovered time break lines, and the graph is
+not a coverage summary. Latest recorded exchange
 rate dates are optional navigation links. Structured filters are encoded in
 the Data view URL, omitting defaults; free-text search is tab-session-only.
 A collector/backfill configuration indicator describes settings, not progress.

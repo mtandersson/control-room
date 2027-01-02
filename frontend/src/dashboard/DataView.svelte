@@ -2,6 +2,7 @@
   import { reasonOf } from '../api/client';
   import DataSelect from './DataSelect.svelte';
   import DataChart from './DataChart.svelte';
+  import { historyPreview, HISTORY_PREVIEW_LIMIT } from './explorer-preview';
   import ScrollRegion from './ScrollRegion.svelte';
   import SortHeader from './SortHeader.svelte';
   import {
@@ -118,12 +119,49 @@
     next = $state.raw<Cursor | null>(null);
   let visibleRows = $derived(pageKey && resultKey === pageKey ? rows : []);
   let visibleSummary = $derived(chartKey && summaryKey === chartKey ? summary : undefined);
+  let preview = $derived(
+    !filters.day && !filters.invalidDay && request?.kind === 'history'
+      ? historyPreview(visibleRows, chosen)
+      : null,
+  );
   let busy = $state(false),
     error = $state(''),
     exportError = $state(''),
     exporting = $state(false);
   let scroller = $state<HTMLDivElement>(),
     dialog: HTMLDialogElement;
+  let tableMaxHeight = $state('58vh');
+  $effect(() => {
+    const element = scroller;
+    if (!element) return;
+    const main = element.closest('main');
+    const panel = element.closest('section');
+    const explorer = element.closest('.explorer');
+    if (!main || !panel || !explorer) return;
+    let frame = 0;
+    function measure() {
+      frame = 0;
+      const box = element!.getBoundingClientRect();
+      // Work in document coordinates so scrolling the page does not expand
+      // or shrink the table. Include the actual remaining controls/padding,
+      // including mobile navigation clearance, instead of guessing pixels.
+      const top = box.top + window.scrollY;
+      const tail = Math.max(0, main!.getBoundingClientRect().bottom - box.bottom);
+      tableMaxHeight = Math.max(240, Math.floor(window.innerHeight - top - tail)) + 'px';
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(measure);
+    }
+    const observer = new ResizeObserver(schedule);
+    for (const node of [element, panel, explorer, main]) observer.observe(node);
+    window.addEventListener('resize', schedule);
+    schedule();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', schedule);
+      if (frame) cancelAnimationFrame(frame);
+    };
+  });
   let selected = $state.raw<Observation>();
   let controller: AbortController;
   function clear() {
@@ -394,6 +432,47 @@
             Select up to 8 series and 5,000 observations to compare lines. All matches are available below.
           </p>
         {:else}<DataChart points={visibleSummary.points} series={chosen} {from} {to} {theme} {inspect} />{/if}
+      </section>{:else if !filters.invalidDay}<section
+        class="panel history-preview"
+        aria-label="Loaded history chart"
+      >
+        <div class="section-header">
+          <h2>{measureLabel(filters.measure)} · {chosenUnits.length === 1 ? chosenUnits[0] : unitLabel}</h2>
+          {#if preview}<span>
+              {preview.observed} plotted {preview.observed === 1 ? 'interval' : 'intervals'} · {preview.series
+                .length} series · {stamp(preview.from)}–{stamp(preview.to)} UTC
+            </span>{/if}
+        </div>
+        {#if !chosen.length}<p>No matching series. Check your selections.</p>
+        {:else if chosenUnits.length > 1}<p>
+            Choose one unit to compare lines. All matching observations are available below.
+          </p>
+        {:else if chosen.length > 8}<p>
+            Select up to 8 series to compare lines. All matching observations are available below.
+          </p>
+        {:else if preview}
+          {#if preview.observed}<DataChart
+              points={preview.points}
+              series={preview.series}
+              from={preview.from}
+              to={preview.to}
+              {theme}
+              {inspect}
+              history={true}
+            />
+          {:else}<p>No verified intervals to plot in these loaded rows.</p>{/if}
+          <p class="hint">
+            Graph uses {preview.points.length} loaded {preview.points.length === 1
+              ? 'observation'
+              : 'observations'}{#if preview.capped}
+              {' '}(first {HISTORY_PREVIEW_LIMIT} of {visibleRows.length} loaded in current order){:else if next}
+              {' · '}Load more to extend the graph{/if}. Not coverage of all history.{#if preview.estimated}
+              {' '}{preview.estimated} estimated intervals plotted.{/if}{#if preview.legacy}
+              {' '}{preview.legacy} unverified legacy intervals excluded from the line.{/if} Uncovered intervals
+            remain gaps.
+          </p>
+        {:else if busy}<p>Reading stored intervals…</p>
+        {:else}<p>No loaded observations to plot.</p>{/if}
       </section>{/if}
     <section class="panel">
       <div class="section-header">
@@ -448,7 +527,8 @@
         className="scroll"
         bind:element={scroller}
         onscroll={more}
-        maxHeight="58vh"
+        maxHeight={tableMaxHeight}
+        label="Observations"
         marginBottom="10px"
       >
         <table>
