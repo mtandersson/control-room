@@ -614,7 +614,7 @@ export type EuropeZone = {
 };
 
 /**
- * The latest exchange rate of a currency that prices are converted from.
+ * A currency's euro reference rate, including currencies used for future display conversions.
  */
 export type ExchangeRate = {
     /**

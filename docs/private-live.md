@@ -352,11 +352,29 @@ source.
 
 | Currency | Source | History |
 | --- | --- | --- |
-| GBP, ISK, TRY | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), from its data API | From 1 January 2025. Set on working days around 16:00 Central European time |
+| GBP, ISK, TRY, SEK | [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), from its data API | From 1 January 2025. Set on working days around 16:00 Central European time (TARGET holidays excluded) |
 | UAH | [National Bank of Ukraine](https://bank.gov.ua/en/markets/exchangerates) | From a week before the first start |
 | MDL | [National Bank of Moldova](https://www.bnm.md/en/official_exchange_rates) | From a week before the first start |
 
-A currency is read only when a price in it is. No key is needed.
+The SEK reference series (`EXR/D.SEK.EUR.SP00.A`) is collected independently of
+the price sources, for future display conversions, and keeps the original ECB
+quote in **SEK per EUR** (`SEK/EUR`). The other stored rates are EUR per unit of
+the foreign currency, so they can be used to convert the original auction price.
+In Sources, every rate is shown as foreign currency per euro, with its bank date
+and attribution. The collector reads historical SEK rates from January 2025 on
+its first run, then refreshes them on the existing hourly rate schedule. Missing
+weekend or holiday rates are not fabricated; use the last published rate less
+than seven days old. The [TARGET closing days](https://www.ecb.europa.eu/paym/target/t2/html/index.en.html)
+calendar distinguishes holidays from missing completed working dates: a partial
+response does not establish a full historical coverage receipt. Today's missing
+quote is not counted as a historic gap until its bank date passes; subsequent
+hourly requests still look for it. For historical instant lookups, the ECB series supplies
+the reference date but not an exact publication timestamp, so SEK uses only a
+previous bank date (never a later or the selected day's rate). The live view
+can use the current day's actual rate once received. This is an informational
+reference, not a transaction rate or a change to the current EUR price display.
+Other currencies are collected when the corresponding price source is used.
+No key is needed.
 
 ## Great Britain
 
