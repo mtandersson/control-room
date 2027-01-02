@@ -104,11 +104,12 @@
   });
   let normal = $derived(normalState.key === normalKey ? normalState.answer : null);
   let normalBands = $derived(linkNormalBands(normal, link, normalSource, normalAt, normalPartial));
+  let innerHours = $derived(normalBands.filter((b) => b.q25 !== undefined && b.q75 !== undefined).length);
   let normalCredit = $derived(normalBands.length ? normal?.source : null);
   let preliminaryHours = $derived(normalBands.filter((b) => b.confidence === 'preliminary').length);
   let normalCaption = $derived(
     normalBands.length
-      ? `${preliminaryHours === normalBands.length ? 'Preliminary normal' : 'Normal'} 5th–95th percentile · median dashed · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${comparableDays(normalBands.map((b) => b.days))}${preliminaryHours > 0 && preliminaryHours < normalBands.length ? ` · ${preliminaryHours} preliminary hours` : ''} · ${normal?.timezone ?? ''}${normalHistorical ? ' · centered on selected date' : ''}`
+      ? `${preliminaryHours === normalBands.length ? 'Preliminary normal' : 'Normal'} · ${innerHours ? 'middle 50% (25th–75th), shaded' : 'middle 50% unavailable'} · outer 5th–95th, faint · median dashed${innerHours && innerHours < normalBands.length ? ` · middle 50% for ${innerHours} hours` : ''} · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${comparableDays(normalBands.map((b) => b.days))}${preliminaryHours > 0 && preliminaryHours < normalBands.length ? ` · ${preliminaryHours} preliminary hours` : ''} · ${normal?.timezone ?? ''}${normalHistorical ? ' · centered on selected date' : ''}`
       : !normalSource
         ? 'Normal unavailable: no single comparable source.'
         : normalState.key !== normalKey || normalState.loading
@@ -174,6 +175,41 @@
           <p class="notice">Measured intervals. Gaps are unknown, not zero.</p>
         {/snippet}
       </SeriesChart>
+      {#if normalBands.length}
+        <details class="normal-values">
+          <summary>Normal percentiles by hour</summary>
+          <table>
+            <caption>Signed MW · comparable complete hours</caption>
+            <thead>
+              <tr>
+                <th scope="col">Hour</th><th scope="col">Middle 50%</th><th scope="col">Median</th><th
+                  scope="col"
+                >
+                  Outer 5–95%
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each normalBands as band (band.start)}
+                <tr>
+                  <th scope="row">
+                    {formatInstant(band.start)}<small>
+                      {band.days} days{band.confidence === 'preliminary' ? ' · preliminary' : ''}
+                    </small>
+                  </th>
+                  <td>
+                    {band.q25 === undefined || band.q75 === undefined
+                      ? '—'
+                      : `${formatValue(band.q25)} to ${formatValue(band.q75)}`}
+                  </td>
+                  <td>{formatValue(band.normal)}</td>
+                  <td>{formatValue(band.low)} to {formatValue(band.high)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </details>
+      {/if}
     {:else if pending}
       <p class="empty" role="status">Reading connection history…</p>
     {:else}
@@ -304,8 +340,43 @@
     width: 12px;
     height: 8px;
     margin-right: 4px;
-    background: color-mix(in srgb, var(--muted) 14%, transparent);
+    background: color-mix(in srgb, var(--muted) 28%, transparent);
     border-bottom: 1px dashed var(--muted);
+  }
+  .normal-values {
+    font-size: 11px;
+    color: var(--muted);
+    margin: 4px 0;
+  }
+  .normal-values summary {
+    cursor: pointer;
+    min-height: 28px;
+    display: list-item;
+    align-content: center;
+  }
+  .normal-values table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .normal-values caption {
+    text-align: left;
+  }
+  .normal-values th,
+  .normal-values td {
+    padding: 4px 2px;
+    border-bottom: 1px solid var(--line);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .normal-values tr > :first-child {
+    text-align: left;
+  }
+  .normal-values small {
+    display: block;
+    font-size: inherit;
+    font-weight: normal;
   }
   .warn {
     color: var(--map-warn);

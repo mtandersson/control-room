@@ -54,7 +54,7 @@ struct HistoricalUsualType {
     /// Production type as named by the historical frame.
     #[serde(rename = "type")]
     kind: String,
-    /// Median and 5th/95th percentiles in MW; null without sufficient comparable history.
+    /// Median, quartiles and 5th/95th percentiles in MW; null without sufficient comparable history.
     #[cfg_attr(test, schema(required = true))]
     range: Option<Usual>,
     /// Source of the comparable stored baseline, null if unavailable.
@@ -654,7 +654,9 @@ mod tests {
             r.range,
             Some(Usual {
                 low: -10.0,
+                q25: -10.0,
                 normal: 0.0,
+                q75: 0.0,
                 high: 0.0,
                 days: 46,
                 confidence: super::super::usual::NormalConfidence::Established
@@ -953,7 +955,9 @@ mod tests {
             row.range,
             Some(Usual {
                 low: 40.0,
+                q25: 40.0,
                 normal: 40.0,
+                q75: 40.0,
                 high: 40.0,
                 days: 30,
                 confidence: super::super::usual::NormalConfidence::Established

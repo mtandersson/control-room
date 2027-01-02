@@ -1960,6 +1960,14 @@ export type UsualRange = {
      * MW. The median: half of the days were lower.
      */
     normal: number;
+    /**
+     * MW. 25th percentile, the lower edge of the central half of comparable days.
+     */
+    q25?: number;
+    /**
+     * MW. 75th percentile, the upper edge of the central half of comparable days.
+     */
+    q75?: number;
 };
 
 /**

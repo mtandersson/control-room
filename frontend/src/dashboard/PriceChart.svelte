@@ -160,6 +160,9 @@
                         r.normal,
                         r.high,
                         r.confidence === 'preliminary' ? 1 : 0,
+                        r.q25 ?? r.normal,
+                        r.q75 ?? r.normal,
+                        r.q25 !== undefined && r.q75 !== undefined ? 1 : 0,
                       ]),
                       encode: { x: [0, 1], y: [2, 3, 4], tooltip: [] },
                       renderItem: ((_, api) => {
@@ -169,6 +172,9 @@
                           median = api.value(3),
                           high = api.value(4);
                         const preliminary = api.value(5) === 1;
+                        const q25 = api.value(6),
+                          q75 = api.value(7);
+                        const hasInner = api.value(8) === 1;
                         if (
                           !finite(start) ||
                           !finite(end) ||
@@ -183,6 +189,8 @@
                           [x1, yLow] = api.coord([Math.min(end, toInstant), low]),
                           [, yMedian] = api.coord([start, median]);
                         if (![x0, x1, yHigh, yLow, yMedian].every(finite)) return;
+                        const [, yQ25] = api.coord([start, q25]),
+                          [, yQ75] = api.coord([start, q75]);
                         const color = ink?.axis ?? '#a3bbc9';
                         return {
                           type: 'group',
@@ -195,8 +203,22 @@
                                 width: Math.max(0, x1 - x0),
                                 height: Math.max(0, yLow - yHigh),
                               },
-                              style: { fill: color, opacity: preliminary ? 0.08 : 0.14 },
+                              style: { fill: color, opacity: preliminary ? 0.035 : 0.06 },
                             },
+                            ...(hasInner && finite(yQ25) && finite(yQ75)
+                              ? [
+                                  {
+                                    type: 'rect' as const,
+                                    shape: {
+                                      x: x0,
+                                      y: yQ75,
+                                      width: Math.max(0, x1 - x0),
+                                      height: Math.max(0, yQ25 - yQ75),
+                                    },
+                                    style: { fill: color, opacity: preliminary ? 0.12 : 0.24 },
+                                  },
+                                ]
+                              : []),
                             {
                               type: 'line',
                               shape: { x1: x0, y1: yMedian, x2: x1, y2: yMedian },

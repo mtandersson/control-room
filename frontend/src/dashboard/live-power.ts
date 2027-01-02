@@ -1,6 +1,6 @@
 /** The values of the production and frequency routes, as the panels show them. */
 import type { Credit, Production, Usual } from '../api/generated/types.gen';
-import { confidenceOf, preliminary, type NormalRange } from './normal-range.ts';
+import { confidenceOf, preliminary, typicalRange, type NormalRange } from './normal-range.ts';
 
 const NAMES: Record<string, string> = {
   offshore_wind: 'Offshore wind',
@@ -64,10 +64,20 @@ function usualAt(hours: Usual['types'][number]['hours'], ms: number): Range | nu
   const used = part === 0 ? [a] : [a, b];
   const counts = used.map((r) => r.days).filter((n): n is number => n !== undefined);
   const confidence = used.some(preliminary) ? 'preliminary' : 'established';
+  const innerA = typicalRange(a),
+    innerB = part === 0 ? innerA : typicalRange(b);
+  const inner =
+    innerA && innerB
+      ? {
+          q25: innerA.q25 + (innerB.q25 - innerA.q25) * part,
+          q75: innerA.q75 + (innerB.q75 - innerA.q75) * part,
+        }
+      : {};
   return {
     low: mid('low'),
     normal: mid('normal'),
     high: mid('high'),
+    ...inner,
     ...(counts.length ? { days: Math.min(...counts), confidence } : {}),
   };
 }

@@ -15,6 +15,25 @@ export function confidenceOf(range: NormalRange, days = range.days): NormalConfi
 export const preliminary = (range: NormalRange | null | undefined) =>
   range != null && confidenceOf(range) === 'preliminary';
 
+/** Older servers omit quartiles. Never infer them from the outer percentiles;
+ * malformed or incomplete quartiles also mean that the inner band is absent. */
+export function typicalRange(range: NormalRange | null | undefined): { q25: number; q75: number } | null {
+  if (
+    !range ||
+    typeof range.q25 !== 'number' ||
+    typeof range.q75 !== 'number' ||
+    ![range.low, range.q25, range.normal, range.q75, range.high].every(Number.isFinite) ||
+    !(
+      range.low <= range.q25 &&
+      range.q25 <= range.normal &&
+      range.normal <= range.q75 &&
+      range.q75 <= range.high
+    )
+  )
+    return null;
+  return { q25: range.q25, q75: range.q75 };
+}
+
 /** Compact honest count (the range of counts, not a pooled sample size). */
 export function comparableDays(counts: (number | undefined)[]): string {
   const values = counts.filter((n): n is number => n !== undefined && Number.isInteger(n) && n >= 0);

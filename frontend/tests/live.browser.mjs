@@ -60,8 +60,8 @@ const partialMap = zone => { const all = europe(zone); return { ...all, next_cha
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
 const production = zone => ({ next_change_ms: 900_000, zone, generation_name: 'Invented source', generation_note: null, sources: [], generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(90) }, { type: 'battery', points: measured(10) }], generation: [{ type: 'solar', points: measured(108.71009) }] } : { consumption: [], generation: [{ type: 'wind_offshore', partial: { from: iso(quarter), missing: ['TenneT'] }, points: [{ start: iso(quarter), value: 512 }] }, { type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
-  { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100, days:35, confidence:'established' }] },
-  { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000, days:8, confidence:'preliminary' }] }] });
+  { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, q25: 6800, normal: 6900, q75: 7000, high: 7100, days:35, confidence:'established' }] },
+  { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, q25: 400, normal: 800, q75: 1200, high: 2000, days:8, confidence:'preliminary' }] }] });
 const frequency = { next_change_ms: 60_000, areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
 // Ordinary synthetic refreshes represent a fresh answer, independently of
 // total suite runtime. Explicit stale/unavailable cases set their own status.
@@ -100,7 +100,7 @@ const normalFlow = query => {
   const partial=query.get('partial')==='true';
   return {a:'SE3',b:'SE4',at:iso(at),partial,source_id:query.get('source'),source:credit('svk','Invented normal flow'),timezone:'Europe/Stockholm',
     hours:Array.from({length:24+Number(partial)},(_,i)=>({start:iso(at+(i-24)*HOUR),end:iso(at+(i-23)*HOUR),
-      range:i===20?null:{low:-800+i*10,normal:0+i*10,high:800+i*20,days:i<2?8:32,confidence:i<2?'preliminary':'established'},days:i===20?6:i<2?8:32,seasons:i===20||i<2?1:2}))};
+      range:i===20?null:{low:-800+i*10,q25:-200+i*10,normal:0+i*10,q75:200+i*10,high:800+i*20,days:i<2?8:32,confidence:i<2?'preliminary':'established'},days:i===20?6:i<2?8:32,seasons:i===20||i<2?1:2}))};
 };
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
@@ -245,14 +245,21 @@ try {
   assert.match(await text('.link-panel .market'), /\+15 €\/MWh.*\+57,000 €\/h/);
   const panelRect = selector => evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height,getComputedStyle(e).backgroundColor]})()`);
   await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
-  assert.match(await text('.link-panel .normal-caption'), /Normal 5th–95th percentile.*median dashed.*8–32 comparable days.*2 preliminary hours.*Europe\/Stockholm/);
+  assert.match(await text('.link-panel .normal-caption'), /Normal.*middle 50% \(25th–75th\).*outer 5th–95th, faint.*median dashed.*8–32 comparable days.*2 preliminary hours.*Europe\/Stockholm/);
   assert.match(await text('.link-panel'), /Normal flow source: Invented normal flow/);
+  // The actual SVG shades the narrow inner band more strongly than the outer
+  // band, retaining separate confidence styles and the median.
+  await until(`['0.24','0.06','0.12','0.035'].every(op=>[...document.querySelectorAll('.link-panel .history svg path, .link-panel .history svg rect')].some(p=>p.getAttribute('fill-opacity')===op || p.getAttribute('opacity')===op))`);
+
   assert.ok(requests.some(r=>r.startsWith('/api/v1/live/links/SE3-SE4/normal?') && new URL(r,app).searchParams.get('historical')==='false'));
   await until(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3') && [...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='1,3')`);
   const linkDesktop = await panelRect('.link-panel');
   await click('.link-panel summary', 'Flow values as a table');
   assert.match(await text('.link-panel table'), /-250.*0.*No value.*2,000/s);
   await click('.link-panel summary', 'Flow values as a table');
+  await click('.link-panel summary', 'Normal percentiles by hour');
+  assert.match(await text('.link-panel .normal-values table'),/Middle 50%.*Median.*Outer 5–95%.*-200 to 200.*0.*-800 to 800/s);
+  await click('.link-panel summary', 'Normal percentiles by hour');
 
   // The scrubber changes the measured hour, not just the caption; a missing
   // historical flow preserves the drawer without substituting the latest value.
@@ -373,6 +380,8 @@ try {
   // actual production heading; values still use their original actual MW.
   await until(`/Nuclear.*below normal, 6,400/s.test(document.querySelector('.zone-panel').textContent)`);
   assert.ok(await evaluate(`Array.from(document.querySelectorAll('.zone-panel .production-bars li')).some(li=>li.textContent.includes('Nuclear')&&li.querySelector('.track b')&&li.title.includes('Normal for the hour: 6,900 MW'))`));
+  assert.ok(await evaluate(`Array.from(document.querySelectorAll('.zone-panel .production-bars li')).some(li=>li.textContent.includes('Nuclear') && li.title.includes('Middle 50%: 6,800 to 7,000 MW') && Number.parseFloat(li.querySelector('.typical-band').style.width)<Number.parseFloat(li.querySelector('.outer-band').style.width) && li.querySelector('.track i').style.width!==li.querySelector('.typical-band').style.width)`));
+
   assert.match(await text('.zone-panel .key'),/Preliminary normal.*8 comparable days/);
   assert.ok(await evaluate(`document.querySelector('.zone-panel .production-bars .track b.preliminary')!==null`));
   assert.equal(await evaluate(`document.querySelector('${normalIndicator}').classList.contains('waiting')`),false);
@@ -874,10 +883,10 @@ try {
   const storedFrame = (zone,at,off) => ({
     mode:'private-live-zone-history',zone,at,
     usual:{timezone:'Europe/Stockholm',local_start:'2025-01-15 13:00 +01:00',unavailable:null,
-      types:off===3?[{type:'solar',range:{low:-10,normal:0,high:20},source:storedCredit,days:44,
+      types:off===3?[{type:'solar',range:{low:-10,q25:-5,normal:0,q75:5,high:20},source:storedCredit,days:44,
         seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true},{year:2022,eligible_days:31,comparable_days:0,used:false},{year:2025,eligible_days:30,comparable_days:14,used:true}],unavailable:null},
         {type:'wind',range:null,source:null,days:0,seasons:[],unavailable:'No complete selected-hour production reading.'}]:
-        off===6?[{type:'solar',range:{low:150,normal:200,high:250},source:storedCredit,days:30,
+        off===6?[{type:'solar',range:{low:150,q25:175,normal:200,q75:225,high:250},source:storedCredit,days:30,
           seasons:[{year:2024,eligible_days:31,comparable_days:15,used:true},{year:2023,eligible_days:31,comparable_days:15,used:true}],unavailable:null}]:
         [{type:'solar',range:null,source:null,days:0,seasons:[],unavailable:'Selected-hour production is flagged as estimated or provisional.'}]},
 
@@ -999,7 +1008,7 @@ try {
   assert.match(await text(powerSlot+' .production-head'),/0 MW, incomplete/);
   assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Normal for the hour: 0 MW.*44 days from 3 seasons.*Wind.*—.*No stored wind interval/s);
   assert.match(await text(powerSlot),/22 days on either side of the selected date/);
-  assert.ok(await evaluate("document.querySelector('.power-slot .production-bars li:first-child .track b')?.style.left==='0%'"));
+  assert.ok(await evaluate("Math.abs(parseFloat(document.querySelector('.power-slot .production-bars li:first-child .track b')?.style.left)-100/3)<0.001"));
   assert.equal(await evaluate("document.querySelector('.power-slot .production-bars li:last-child .track i')===null"),true);
   assert.equal(requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length,usualBeforeHistory,'no live baseline reads while inspecting history');
   assert.match(await text(energy),/No reported storage series/);
@@ -1049,8 +1058,9 @@ try {
   await earlier();
   await until("document.querySelector('.power-slot .exchange')?.dataset.direction==='balanced' && !document.querySelector('.power-slot .retained')");
   await exchangeVisual(historicExchange,'balanced',/^0\s*MW$/,'Balanced exchange');
-  assert.match(await text(powerSlot+' .production-bars'),/Solar.*below normal.*120.*Normal for the hour: 200 MW/s);
-  assert.ok(await evaluate("document.querySelector('.power-slot .production-bars .track b')?.style.left==='100%'"));
+  assert.match(await text(powerSlot+' .production-bars'),/Solar.*below normal.*120.*Normal for the hour: 200 MW.*Middle 50%: 175 to 225 MW/s);
+  assert.ok(await evaluate(`document.querySelector(${JSON.stringify(powerSlot+' .production-bars .typical-band')})!==null`));
+  assert.ok(await evaluate("document.querySelector('.power-slot .production-bars .track b')?.style.left==='80%'"));
   await screen(375,812,true);
   await until("document.querySelector('.zone-panel').getBoundingClientRect().width<375");
   assert.ok(await noExtras());

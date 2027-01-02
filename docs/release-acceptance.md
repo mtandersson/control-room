@@ -118,7 +118,7 @@ Expected outcomes, checked against actual values on each successful run:
 | First production timeline request | All 168 historical slider positions checked for solar and load, including missing intervals and revised values |
 | Oldest completed-hour selection, then seven daily boundaries | 8 × 24 = 192 exact contiguous hours, including preceding 24h; no cross-hour substitution |
 | Complete comparable balance | 111 of 192; 28 of those flagged estimated; zero and signed directional import/export remain real, incomplete comparisons are null |
-| Same-source seasonal normal | 45 comparable days, 3 seasons; 5th/median/95th fixture percentiles 0/20/1000 MW; estimated selected wind has no normal |
+| Same-source seasonal normal | 45 comparable days, 3 seasons; 5th/25th/median/75th/95th fixture percentiles 0/0/20/1000/1000 MW; estimated selected wind has no normal |
 | Stockholm fall-back 2025-10-26 | Distinct 02:00 +02:00 and 02:00 +01:00 hours, distinct production and prices; no ambiguous civil-hour normal |
 | Frequency point selections | 4 valid / 4 missing at eight selected instants in each of NSA, CESA, GBSA and ISA; actual timestamps and exact registered credits; stale/future/wrong-source rejected. **Not** an interval cadence or continuous coverage claim |
 | Rights and data quality | Direct withheld prices/capacity not returned or counted; true zero vs missing/legacy/partial, unsupported and unconfigured stay distinct; a fresh write of old delivery is not fresh coverage |

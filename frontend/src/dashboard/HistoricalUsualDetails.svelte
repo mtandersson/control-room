@@ -2,7 +2,7 @@
   import type { HistoricalUsual, HistoricalUsualType } from '../api/generated/types.gen';
   import { formatValue } from './model';
   import { typeName } from './live-power';
-  import { confidenceOf } from './normal-range';
+  import { confidenceOf, typicalRange } from './normal-range';
   let { usual, absent }: { usual: HistoricalUsual | null; absent: string } = $props();
   const seasonCount = (row: HistoricalUsualType) => row.seasons.filter((s) => s.used).length;
 </script>
@@ -25,7 +25,11 @@
                 {confidenceOf(row.range, row.days) === 'preliminary' ? 'preliminary median' : 'median'}
               </span>
               <p>
-                5–95% range: {formatValue(row.range.low)} to {formatValue(row.range.high)} MW · {row.days} days
+                {#if typicalRange(row.range)}Middle 50%: {formatValue(row.range.q25!)} to {formatValue(
+                    row.range.q75!,
+                  )} MW ·
+                {/if}
+                Outer 5th–95th: {formatValue(row.range.low)} to {formatValue(row.range.high)} MW · {row.days} days
                 from {seasonCount(row)} seasons
               </p>
               {#if row.source}<span class="sr-only">Source: {row.source.attribution}</span>{/if}

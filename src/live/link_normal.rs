@@ -51,7 +51,7 @@ struct LinkNormalHour {
     start: DateTime<Utc>,
     /// Exclusive end of the displayed UTC hour.
     end: DateTime<Utc>,
-    /// 5th, 50th and 95th percentiles of other comparable complete hours.
+    /// 5th, 25th, 50th, 75th and 95th percentiles of other comparable complete hours.
     /// Null for inadequate history or an ambiguous/skipped civil hour.
     #[cfg_attr(test, schema(required = true))]
     range: Option<Usual>,
@@ -517,6 +517,8 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(body["hours"][0]["range"]["normal"], -100.);
+                assert_eq!(body["hours"][0]["range"]["q25"], -100.);
+                assert_eq!(body["hours"][0]["range"]["q75"], -100.);
                 assert_eq!(body["hours"][4]["range"]["confidence"], "preliminary");
                 assert_eq!(body["hours"][5]["range"], serde_json::Value::Null);
                 assert_eq!(body["source_id"], "rebase-entsoe");
@@ -588,7 +590,9 @@ mod tests {
             selected.range,
             Some(Usual {
                 low: -20.,
+                q25: -20.,
                 normal: -20.,
+                q75: 20.,
                 high: 20.,
                 days: 30,
                 confidence: super::super::usual::NormalConfidence::Established
