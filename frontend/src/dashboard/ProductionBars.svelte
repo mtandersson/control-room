@@ -5,6 +5,7 @@
   import NedCredit from './NedCredit.svelte';
   import type { MixRow } from './live-power';
   import { historicalMix } from './history-model';
+  import { comparableDays, preliminary } from './normal-range';
   import type { NormalStatus } from './live-data.svelte';
   let {
     production,
@@ -35,6 +36,8 @@
   let ranges = $derived(mix ? [...mix.rows, ...mix.silent].flatMap((r) => (r.usual ? [r.usual] : [])) : []);
   // Retained historical/live frames already have a labelled loading overlay;
   // never suggest that their earlier values belong to the requested instant.
+  let provisionalRanges = $derived(ranges.filter(preliminary));
+  let establishedRanges = $derived(ranges.filter((r) => !preliminary(r)));
   let pending = $derived(historical ? historical.pending : normalStatus === 'loading');
   let waiting = $derived(!retained && pending);
   let notice = $derived(
@@ -44,14 +47,14 @@
         : ''
       : pending
         ? usual?.reading
-          ? 'Reading earlier years to show what is normal…'
+          ? 'Reading earlier years and recent days to show what is normal…'
           : 'Reading normal production data…'
         : normalStatus === 'error'
           ? ranges.length
             ? 'Normal refresh unavailable; showing the previous comparison.'
             : 'Normal production data unavailable.'
           : normalStatus === 'ready' && !ranges.length && !!(mix?.rows.length || mix?.silent.length)
-            ? 'No comparable normal production data.'
+            ? 'No comparable normal production data yet (needs 7 complete days).'
             : '',
   );
   // The normal level of a type that produces little now must fit too.
@@ -61,7 +64,9 @@
   const place = (mw: number) => `${(Math.max(0, mw) / largest) * 100}%`;
   const whole = (mw: number) => formatValue(Math.round(mw));
   const explain = (u: MixRow['usual']) =>
-    u ? `Normal for the hour: ${whole(u.normal)} MW, usually ${whole(u.low)} to ${whole(u.high)}` : undefined;
+    u
+      ? `${preliminary(u) ? 'Preliminary normal' : 'Normal'} for the hour: ${whole(u.normal)} MW, usually ${whole(u.low)} to ${whole(u.high)}${u.days === undefined ? '' : ` · ${u.days} comparable days`}`
+      : undefined;
 </script>
 
 <div class="head production-head">
@@ -108,7 +113,10 @@
           {#if row.mw !== null}<i
               class={[row.level, row.missing.length && 'partial']}
               style:width={place(row.mw)}
-            ></i>{/if}{#if row.usual}<b style:left={place(row.usual.normal)}></b>{/if}
+            ></i>{/if}{#if row.usual}<b
+              class={preliminary(row.usual) ? 'preliminary' : ''}
+              style:left={place(row.usual.normal)}
+            ></b>{/if}
         </span>
         <strong class={row.level}>
           {#if row.level}<span aria-hidden="true">{row.level === 'above' ? '▲' : '▼'}</span><span
@@ -144,7 +152,10 @@
       <li title={explain(row.usual)}>
         <span class="name">{row.name}</span>
         <span class="track">
-          {#if row.usual}<b style:left={place(row.usual.normal)}></b>{/if}
+          {#if row.usual}<b
+              class={preliminary(row.usual) ? 'preliminary' : ''}
+              style:left={place(row.usual.normal)}
+            ></b>{/if}
         </span><strong>—</strong>
         <small class="silent">Not reported since {formatInstant(row.since)}</small>
       </li>
@@ -152,13 +163,21 @@
   </ul>
   {#if ranges.length}
     <p class="key">
-      <span><b></b> Normal for the hour</span><span class="above">▲ above</span><span class="below">
-        ▼ below normal
-      </span>
+      {#if establishedRanges.length}<span>
+          <b></b> Normal for the hour{comparableDays(establishedRanges.map((r) => r.days))
+            ? ` · ${comparableDays(establishedRanges.map((r) => r.days))}`
+            : ''}
+        </span><span class="above">▲ above</span><span class="below">▼ below normal</span>{/if}
+      {#if provisionalRanges.length}<span>
+          <b class="preliminary"></b> Preliminary normal · {comparableDays(
+            provisionalRanges.map((r) => r.days),
+          )}
+        </span>{/if}
     </p>
     <p>
-      Normal is the median for the same hour on nearby days (±15 days, excluding the day shown) and around the
-      same date in the previous three years. Above and below mark values outside the 5–95% range.
+      The median and 5th–95th percentiles use the same local hour on the preceding 45 days and around the same
+      date in the previous three years. 7–29 comparable days are preliminary; above/below markers require at
+      least 30.
     </p>
   {:else if historical?.frame?.usual.unavailable}<p>{historical.frame.usual.unavailable}</p>
   {:else if !historical && notice}<p class="normal-notice">{notice}</p>{/if}
@@ -317,6 +336,10 @@
     flex-wrap: wrap;
     gap: 2px 12px;
     margin-top: 8px;
+  }
+  .track b.preliminary,
+  .key b.preliminary {
+    background: repeating-linear-gradient(to bottom, var(--normal) 0 2px, transparent 2px 4px);
   }
   .key b {
     display: inline-block;

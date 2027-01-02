@@ -675,16 +675,24 @@ failure), and those that report are added up for the intervals they all have.
 
 `GET /api/v1/live/usual?zone=SE3` tells what each type usually produces, for the
 line and the colours in "Production now". For each hour that the production
-route covers, `normal` is the median of the same hour of the Swedish day, within
-15 days of today's date in up to three earlier years. It also includes completed,
-non-estimated readings at that hour up to 15 days before or after the displayed
-day, excluding that day itself. Nine days in ten were between
-`low` and `high`. The page marks a value outside them, if it differs from normal
-by at least 1 % of the zone's production. Capacity that has been built or closed
-in those years is not adjusted for.
+route covers, `normal` is the median of the same local market-clock hour on
+the preceding 45 civil days and within ±15 days of the corresponding date in
+up to three earlier years. The selected day and later days never contribute.
+Complete measured elapsed hours have equal weight; gaps, estimates, unverified
+legacy and ambiguous clock-change hours are excluded. Nine days in ten were
+between `low` and `high`. Capacity built or closed in those years is not
+adjusted for.
 
-- Each day counts once. With fewer than 30 days, or a single season, nothing is
-  given for the hour.
+- Each day counts once. Fewer than 7 comparable days yield no range; 7–29
+  give a preliminary normal and 30 or more an established normal. No minimum
+  number of annual seasons is required. `days` and `confidence` are carried
+  with every available range; preliminary describes the sample size, not the
+  quality label of the underlying measurements. The page marks above/below
+  only for established normal, if outside the percentile range and differing
+  from normal by at least 1% of the zone's production.
+- The recent comparison reads already retained production, independent of
+  normal-specific fetch receipts. The existing background recent and annual
+  collection cadence is unchanged.
 - A type that reported at least three quarters of the time in the last month, but
   has no value for those hours, has `silent_since`. The page names it and
   shows no value. After a month without values it is no longer mentioned.
@@ -879,9 +887,8 @@ missing hours. No network request is made by this endpoint.
 The `usual` object compares each selected-hour production type with the same
 source, type, whole-zone scope and **local start hour** in a 31-day window
 (±15 calendar days) around each of the three preceding yearly anniversaries.
-The selected season adds up to 30 other days within ±15 days of the selected
-date. Days after the selection count once the corresponding hour is complete
-and stored. The selected day itself never contributes. Weekends and holidays
+The recent window adds up to 45 days preceding the selected local date. The
+selected day and all later days never contribute. Weekends and holidays
 are pooled with other days.
 The zone's civil/market clock is explicit. February 29 anniversaries clamp to
 February 28 when necessary. Repeated, nonexistent and clock-jumping hours are
@@ -891,9 +898,10 @@ consumption, modeled NED generation and partial operator sums are not
 substituted; reported zero and negative generation retain their sign.
 Measurements from a source explicitly described as preliminary (such as
 Energinet) are allowed with that source credit, but any interval flagged as
-estimated or provisional is excluded. The median and 5th/95th percentiles require at least
-30 comparable days across at least two seasons, just like live Normal.
-All qualifying days contribute once that threshold is met.
+estimated or provisional is excluded. The median and 5th/95th percentiles are preliminary at 7–29 comparable days
+and established at 30 or more, just like live Normal. No minimum number of
+seasons is required. All qualifying days contribute; counts and confidence
+are explicit even when only recent records are available.
 
 The selected hour determines the comparison windows. Both the actual readings
 and Normal use the latest stored values, including later imports and revisions.
@@ -1032,11 +1040,11 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   As with production, each day's complete local hour has equal weight,
   regardless of 5-, 15- or 60-minute input resolution; the civil market
   clock of side a is stated (Europe/Madrid for ES-FR). The normal median and
-  5th/95th percentiles use other dates within ±15 days of the hour's civil
-  date and its three previous annual anniversaries, only intervals completed
-  by the selected end. Ambiguous or clock-change hours, estimates, unverified
-  legacy intervals, overlapping or incomplete readings are excluded. At
-  least 30 comparable days from two seasons are needed for each hour.
+  5th/95th percentiles use up to 45 preceding local days and dates within ±15 days of the hour's
+  three previous annual anniversaries, only intervals completed by the
+  selected end. Never use the selected day or later days. Ambiguous or clock-change hours, estimates, unverified
+  legacy intervals, overlapping or incomplete readings are excluded. At least 7 comparable days are needed for each hour, with 7–29 labelled
+  preliminary and 30+ established; no minimum annual seasons.
   The source must be the one exact authorized stored source identified by
   `flow_series.source`; there is no band for mixed/unknown source history.
   This calculation fetches nothing upstream and needs only bounded indexed

@@ -7,7 +7,7 @@ use super::{
     historical_usual::{self, Calendar},
     history::hourly,
     net::{Local, stored_allowed, uncached},
-    usual::{Usual, quantile, sufficient_history},
+    usual::{Usual, normal_range},
 };
 use crate::{
     error::{ApiError, Query},
@@ -82,7 +82,7 @@ struct LinkNormal {
     hours: Vec<LinkNormalHour>,
 }
 
-// One query, up to 25 × 123 distinct hour windows, using the existing
+// One query, up to 25 × 138 distinct hour windows, using the existing
 // (series_id,start_s) index. The predecessor permits partial overlap, but
 // hourly() rejects incomplete/overlapping rows, legacy and estimates.
 // Do not scan decades of intervening observations or load other sources.
@@ -182,17 +182,13 @@ async fn normal(
                     }
                 }
             }
-            days.sort_by(f64::total_cmp);
-            let range = sufficient_history(days.len(), seasons.len()).then(|| Usual {
-                low: quantile(&days, 0.05),
-                normal: quantile(&days, 0.5),
-                high: quantile(&days, 0.95),
-            });
+            let count = days.len();
+            let range = normal_range(days);
             LinkNormalHour {
                 start,
                 end: start + Duration::hours(1),
                 range,
-                days: days.len(),
+                days: count,
                 seasons: seasons.len(),
             }
         })
@@ -336,7 +332,13 @@ mod tests {
                     .windows
                     .iter()
                     .filter(|w| w.season == season)
-                    .take(if h == 4 { 14 } else { 19 })
+                    .take(if h == 4 {
+                        14
+                    } else if h == 5 {
+                        5
+                    } else {
+                        19
+                    })
                     .enumerate()
                 {
                     match i {
@@ -391,27 +393,22 @@ mod tests {
         for (h, row) in got.hours.iter().enumerate() {
             assert_eq!(row.start, first + Duration::hours(h as i64));
             assert_eq!(row.seasons, 2);
-            if h == 4 {
-                assert_eq!(row.days, 22);
-                assert!(row.range.is_none());
+            let expected_days = if h == 4 {
+                22
+            } else if h == 5 {
+                4
             } else {
-                assert_eq!(row.days, 32);
-                let mw = if h % 3 == 0 {
-                    -100.
-                } else if h % 3 == 1 {
-                    0.
-                } else {
-                    200.
-                };
-                assert_eq!(
-                    row.range,
-                    Some(Usual {
-                        low: mw,
-                        normal: mw,
-                        high: mw
-                    })
-                );
-            }
+                32
+            };
+            assert_eq!(row.days, expected_days);
+            let mw = if h % 3 == 0 {
+                -100.
+            } else if h % 3 == 1 {
+                0.
+            } else {
+                200.
+            };
+            assert_eq!(row.range, normal_range(vec![mw; expected_days]));
         }
         // Valid route uses same exact source and at; reverse/denied/partial time rejected.
         let app = router(store);
@@ -468,7 +465,8 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(body["hours"][0]["range"]["normal"], -100.);
-                assert_eq!(body["hours"][4]["range"], serde_json::Value::Null);
+                assert_eq!(body["hours"][4]["range"]["confidence"], "preliminary");
+                assert_eq!(body["hours"][5]["range"], serde_json::Value::Null);
                 assert_eq!(body["source_id"], "rebase-entsoe");
             }
         }
@@ -489,6 +487,7 @@ mod tests {
                 .windows
                 .iter()
                 .filter(|w| w.season == season)
+                .rev()
                 .take(if season == 2 { 16 } else { 14 })
             {
                 row(
@@ -527,7 +526,9 @@ mod tests {
             Some(Usual {
                 low: -20.,
                 normal: -20.,
-                high: 20.
+                high: 20.,
+                days: 30,
+                confidence: super::super::usual::NormalConfidence::Established
             })
         );
         let partial = normal(&store, "ES", "FR", target, "rebase-entsoe", source, true)
@@ -550,7 +551,72 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(earlier.hours.last().unwrap().range.is_none());
+        assert_eq!(
+            earlier.hours.last().unwrap().range.unwrap().confidence,
+            super::super::usual::NormalConfidence::Preliminary
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_only_link_ranges_progress_after_seven_and_thirty_days() {
+        use super::super::usual::NormalConfidence;
+        let store = Store::in_memory().await.unwrap();
+        sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','ES','FR','','rebase-entsoe','MW')")
+            .execute(store.reader_pool()).await.unwrap();
+        let at = instant("2026-01-20T13:00:00Z");
+        let tz = historical_usual::timezone("ES").unwrap();
+        let source = allowed("rebase-entsoe", "physical-flow").unwrap();
+        for (h, days) in [6, 7, 29, 30].into_iter().enumerate() {
+            let target = at - Duration::hours(4 - h as i64);
+            let cal = historical_usual::calendar(tz, target + Duration::hours(1), at).unwrap();
+            for w in cal
+                .windows
+                .iter()
+                .filter(|w| w.season == 3)
+                .rev()
+                .take(days)
+            {
+                row(
+                    &store,
+                    1,
+                    w.start,
+                    60,
+                    if h % 2 == 0 { 0. } else { -50. },
+                    false,
+                    false,
+                )
+                .await;
+            }
+            row(
+                &store,
+                1,
+                target + Duration::days(1),
+                60,
+                99999.,
+                false,
+                false,
+            )
+            .await;
+        }
+        let answer = normal(&store, "ES", "FR", at, "rebase-entsoe", source, false)
+            .await
+            .unwrap();
+        for (h, days) in [6, 7, 29, 30].into_iter().enumerate() {
+            let hour = &answer.hours[20 + h];
+            assert_eq!((hour.days, hour.seasons), (days, 1));
+            assert_eq!(
+                hour.range.map(|r| (r.normal, r.days, r.confidence)),
+                (days >= 7).then_some((
+                    if h % 2 == 0 { 0. } else { -50. },
+                    days,
+                    if days < 30 {
+                        NormalConfidence::Preliminary
+                    } else {
+                        NormalConfidence::Established
+                    }
+                ))
+            );
+        }
     }
 
     #[tokio::test]
@@ -572,7 +638,7 @@ mod tests {
                     .flatten()
                     .map(|c| c.windows.len())
                     .sum::<usize>()
-                    <= 24 * 123
+                    <= 24 * 138
             );
             let got = normal(
                 &store,

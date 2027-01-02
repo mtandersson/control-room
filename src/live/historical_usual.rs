@@ -3,7 +3,7 @@
 use super::{
     history::{HistoryReading, hourly},
     origins::{self, Kind},
-    usual::{Usual, quantile, sufficient_history},
+    usual::{Usual, normal_range},
 };
 use crate::{
     rights::{
@@ -19,8 +19,10 @@ use chrono_tz::Tz;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-const YEARS: u32 = 3;
-const SIDE_DAYS: i64 = 15;
+pub(super) const YEARS: u32 = 3;
+pub(super) const SIDE_DAYS: i64 = 15;
+/// The recent-only window is long enough to reach 30 complete days despite gaps.
+pub(super) const RECENT_NORMAL_DAYS: i64 = 45;
 
 /// Counts for one comparison season.
 #[derive(Clone, Debug, Serialize)]
@@ -28,7 +30,7 @@ const SIDE_DAYS: i64 = 15;
 struct HistoricalUsualSeason {
     /// Year of the anniversary (a window may cross New Year).
     year: i32,
-    /// Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).
+    /// Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).
     eligible_days: usize,
     /// Complete retained day-hours not flagged as estimated.
     /// A source may label its measured readings preliminary; see its credit.
@@ -50,9 +52,9 @@ struct HistoricalUsualType {
     /// Source of the comparable stored baseline, null if unavailable.
     #[cfg_attr(test, schema(required = true))]
     source: Option<Credit>,
-    /// Days actually used across all included seasons (one full hour each).
+    /// Comparable measured days, even if too few for a normal range.
     days: usize,
-    /// Coverage of the three prior seasons and the selected season, including unused ones.
+    /// Coverage of the three prior seasons and the recent window, including unused ones.
     seasons: Vec<HistoricalUsualSeason>,
     /// Why the selected type has no comparable baseline; null when available.
     #[cfg_attr(test, schema(required = true))]
@@ -130,7 +132,7 @@ pub(super) fn timezone(zone: &str) -> Option<Tz> {
 // One unambiguous civil-clock hour of elapsed duration 60 minutes.
 // Never double-weight the repeated autumn hour, nor artificially insert a
 // spring-forward hour; a start whose end jumps is also excluded.
-fn civil_hour(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
+pub(super) fn civil_hour(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     let start = date.and_hms_opt(hour, 0, 0)?;
     let LocalResult::Single(local) = tz.from_local_datetime(&start) else {
         return None;
@@ -140,22 +142,20 @@ fn civil_hour(tz: Tz, date: NaiveDate, hour: u32) -> Option<DateTime<Utc>> {
     (next.with_timezone(&tz).naive_local() == start + Duration::hours(1)).then_some(utc)
 }
 
-/// Other completed days in the selected season, excluding the target itself.
+/// Previous completed local-day hours, excluding the target day and all later days.
 pub(super) fn adjacent_hours(
     tz: Tz,
     target: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> impl Iterator<Item = DateTime<Utc>> {
     let local = target.with_timezone(&tz);
-    (-SIDE_DAYS..=SIDE_DAYS)
-        .filter(|&shift| shift != 0)
-        .filter_map(move |shift| {
-            let date = local
-                .date_naive()
-                .checked_add_signed(Duration::days(shift))?;
-            let start = civil_hour(tz, date, local.hour())?;
-            (start + Duration::hours(1) <= now).then_some(start)
-        })
+    (-RECENT_NORMAL_DAYS..0).filter_map(move |shift| {
+        let date = local
+            .date_naive()
+            .checked_add_signed(Duration::days(shift))?;
+        let start = civil_hour(tz, date, local.hour())?;
+        (start + Duration::hours(1) <= now).then_some(start)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -255,7 +255,7 @@ fn matching_source(
     Ok(found)
 }
 
-// Read only the approved (source,type) pairs and up to 123 candidate windows.
+// Read only the approved (source,type) pairs and up to 138 candidate windows.
 // The predecessor may overlap the start; the per-series primary-key range
 // avoids scanning the intervening years.
 const SAMPLES:&str="
@@ -270,11 +270,11 @@ selected AS (
  ON s.measure='generation' AND s.area_kind='zone' AND s.area=?3 AND s.to_area=''
  AND s.variant=w.variant AND s.source=w.source AND s.unit='MW'
 )
-SELECT s.source,s.variant,h.start_s,o.start_s,o.end_s,o.value,o.estimated
+SELECT s.source,s.variant,h.start_s,o.start_s,o.end_s,o.value,o.estimated,o.grid_interval_unverified
 FROM selected s CROSS JOIN hours h CROSS JOIN observations o ON o.series_id=s.id
  AND o.start_s>=coalesce((SELECT max(start_s) FROM observations WHERE series_id=s.id AND start_s<h.start_s),h.start_s)
  AND o.start_s<h.start_s+3600 AND o.end_s>h.start_s
- AND o.end_s<=?4 AND o.grid_interval_unverified=0
+ AND o.end_s<=?4
 ORDER BY s.id,h.start_s,o.start_s";
 
 type Samples = BTreeMap<(String, String, i64), Vec<Value>>;
@@ -297,7 +297,7 @@ async fn samples(
             .collect::<Vec<_>>()
     )
     .to_string();
-    type Row = (String, String, i64, i64, i64, f64, bool);
+    type Row = (String, String, i64, i64, i64, f64, bool, bool);
     let rows: Vec<Row> = sqlx::query_as(SAMPLES)
         .bind(types)
         .bind(hours)
@@ -306,7 +306,7 @@ async fn samples(
         .fetch_all(store.reader_pool())
         .await?;
     let mut out = Samples::new();
-    for (source, kind, h, start, end, mw, estimated) in rows {
+    for (source, kind, h, start, end, mw, estimated, legacy_unverified) in rows {
         // Corrupt/out-of-range dates are not usable observations.
         let Some(start) = DateTime::from_timestamp(start, 0) else {
             continue;
@@ -319,7 +319,7 @@ async fn samples(
             end,
             value: mw,
             estimated,
-            legacy_unverified: false,
+            legacy_unverified,
         });
     }
     Ok(out)
@@ -357,7 +357,8 @@ fn summarize(
     for window in &calendar.windows {
         seasons[window.season].eligible_days += 1;
         if let Some(points) = values.get(&(source.into(), kind.into(), window.start.timestamp()))
-            && let Some(mean) = hourly(points, window.start, now).filter(|m| !m.estimated)
+            && let Some(mean) =
+                hourly(points, window.start, now).filter(|m| !m.estimated && m.mw.is_finite())
         {
             // Preserve sign (including genuine negative net generation) and zero.
             by_season[window.season].push(mean.mw);
@@ -366,34 +367,22 @@ fn summarize(
     for (s, days) in seasons.iter_mut().zip(&by_season) {
         s.comparable_days = days.len();
     }
-    let enough = sufficient_history(
-        by_season.iter().map(Vec::len).sum(),
-        by_season.iter().filter(|days| !days.is_empty()).count(),
-    );
-    let mut included = Vec::new();
-    if enough {
-        for (s, days) in seasons.iter_mut().zip(by_season) {
-            if !days.is_empty() {
-                s.used = true;
-                included.extend(days);
-            }
+    let days = by_season.iter().map(Vec::len).sum();
+    let range = normal_range(by_season.into_iter().flatten().collect());
+    if range.is_some() {
+        for s in &mut seasons {
+            s.used = s.comparable_days > 0;
         }
     }
-    included.sort_by(f64::total_cmp);
-    let range = enough.then(|| Usual {
-        low: quantile(&included, 0.05),
-        normal: quantile(&included, 0.5),
-        high: quantile(&included, 0.95),
-    });
     HistoricalUsualType {
         kind: kind.into(),
         range,
         source: range.map(|_| credit),
-        days: included.len(),
+        days,
         seasons,
-        unavailable: (!enough).then(|| {
-            "Normal requires at least 30 comparable days across at least two seasons.".into()
-        }),
+        unavailable: range
+            .is_none()
+            .then(|| format!("Normal requires at least 7 comparable days; {days} available.")),
     }
 }
 
@@ -425,7 +414,9 @@ pub(super) async fn baseline(
             .collect();
         return Ok(result);
     };
-    let now = Utc::now();
+    // The historical comparison cannot see later-day observations. Retained
+    // revisions of observations delivered before this boundary still count.
+    let now = at;
     let Some(calendar) = calendar(tz, at, now) else {
         let reason =
             "This local hour is ambiguous or crosses a clock change; no comparable ordinary hour.";
@@ -482,7 +473,7 @@ mod tests {
         let at = instant("2024-02-29T13:00:00Z");
         let cal = test_calendar(se, at).unwrap();
         assert_eq!(cal.years, [2023, 2022, 2021, 2024]);
-        assert_eq!(cal.windows.len(), 123);
+        assert_eq!(cal.windows.len(), 138);
         assert!(
             cal.windows
                 .iter()
@@ -499,7 +490,7 @@ mod tests {
             assert!(test_calendar(se, instant(at)).is_none(), "{at}");
         }
         let cal = test_calendar(se, instant("2025-03-29T01:00:00Z")).unwrap();
-        assert!(cal.windows.len() < 123);
+        assert!(cal.windows.len() < 138);
         assert!(
             cal.windows
                 .iter()
@@ -620,7 +611,9 @@ mod tests {
             Some(Usual {
                 low: -10.0,
                 normal: 0.0,
-                high: 0.0
+                high: 0.0,
+                days: 46,
+                confidence: super::super::usual::NormalConfidence::Established
             })
         );
         assert_eq!(r.days, 46);
@@ -649,7 +642,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn moving_back_includes_later_days_in_the_selected_season() {
+    async fn moving_back_excludes_later_days_in_the_selected_season() {
         let store = Store::in_memory().await.unwrap();
         let at = instant("2025-06-20T13:00:00Z");
         let shifted = at - Duration::hours(101);
@@ -694,9 +687,60 @@ mod tests {
                 .await
                 .unwrap();
             let row = &frame.types[0];
-            assert_eq!(row.days, 32);
-            assert_eq!(row.seasons.last().unwrap().comparable_days, 2);
+            assert_eq!(row.days, 30);
+            assert_eq!(row.seasons.last().unwrap().comparable_days, 0);
             assert_eq!(row.range.unwrap().normal, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn historical_recent_only_progresses_without_later_day_leakage() {
+        use super::super::usual::NormalConfidence;
+        for days in [6, 7, 29, 30] {
+            let store = Store::in_memory().await.unwrap();
+            let at = instant("2026-01-20T13:00:00Z");
+            let cal = calendar(timezone("SE4").unwrap(), at, at).unwrap();
+            let kind = "solar";
+            let mut points: Vec<_> = cal
+                .windows
+                .iter()
+                .filter(|w| w.season == 3)
+                .rev()
+                .take(days)
+                .map(|w| value(w.start, 0., false))
+                .collect();
+            // No later delivery or selected day may enter the comparison.
+            points.extend(
+                (0..10).map(|d| value(at - Duration::hours(1) + Duration::days(d), 99999., false)),
+            );
+            store
+                .save(
+                    Answer::new(
+                        "fixture",
+                        vec![(key(Measure::Generation, "rebase-entsoe", kind), points)],
+                    ),
+                    at + Duration::days(10),
+                )
+                .await;
+            let result = baseline(&store, "SE4", at, &[reading(kind)]).await.unwrap();
+            let row = &result.types[0];
+            assert_eq!(row.days, days);
+            assert_eq!(
+                row.seasons.iter().filter(|s| s.used).count(),
+                usize::from(days >= 7)
+            );
+            assert_eq!(
+                row.range.map(|r| (r.normal, r.days, r.confidence)),
+                (days >= 7).then_some((
+                    0.,
+                    days,
+                    if days < 30 {
+                        NormalConfidence::Preliminary
+                    } else {
+                        NormalConfidence::Established
+                    }
+                ))
+            );
         }
     }
 
@@ -756,7 +800,9 @@ mod tests {
             Some(Usual {
                 low: 40.0,
                 normal: 40.0,
-                high: 40.0
+                high: 40.0,
+                days: 30,
+                confidence: super::super::usual::NormalConfidence::Established
             })
         );
         assert!(

@@ -4,6 +4,7 @@
   import SeriesChart from './SeriesChart.svelte';
   import SourceCredit from './SourceCredit.svelte';
   import { dashboardData } from '../api/client';
+  import { comparableDays } from './normal-range';
   import { getLinkNormal } from '../api/generated/sdk.gen';
   import type { EuropeSnapshot, LinkNormal } from '../api/generated/types.gen';
   import type { LinkIdentity } from './link-model';
@@ -92,16 +93,17 @@
   let normal = $derived(normalState.key === normalKey ? normalState.answer : null);
   let normalBands = $derived(linkNormalBands(normal, link, normalSource, normalAt, normalPartial));
   let normalCredit = $derived(normalBands.length ? normal?.source : null);
+  let preliminaryHours = $derived(normalBands.filter((b) => b.confidence === 'preliminary').length);
   let normalCaption = $derived(
     normalBands.length
-      ? `Normal 5–95% · median dashed · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${normal?.timezone ?? ''}`
+      ? `${preliminaryHours === normalBands.length ? 'Preliminary normal' : 'Normal'} 5th–95th percentile · median dashed · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${comparableDays(normalBands.map((b) => b.days))}${preliminaryHours > 0 && preliminaryHours < normalBands.length ? ` · ${preliminaryHours} preliminary hours` : ''} · ${normal?.timezone ?? ''}`
       : !normalSource
         ? 'Normal unavailable: no single comparable source.'
         : normalState.key !== normalKey || normalState.loading
           ? 'Reading comparable hours…'
           : normalState.error
             ? 'Normal range unavailable.'
-            : 'Normal requires 30 comparable days from at least two seasons.',
+            : `Normal requires 7 comparable days${normal?.hours.length ? `; ${comparableDays(normal.hours.map((h) => h.days))} available` : ''}.`,
   );
   let pending = $derived(!error && (loading || history === null || border?.flow_status === 'pending'));
   const signed = (value: number | null) =>

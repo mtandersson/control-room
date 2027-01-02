@@ -66,3 +66,19 @@ test('NED is recognised by its credit', () => {
   assert.equal(fromNed([credit('https://a.example/'), credit('https://ned.nl/')]), true);
   assert.equal(fromNed([credit('https://a.example/ned.nl')]), false);
 });
+
+test('preliminary range shows median and honest count without below/above alarm or false blamed silence', () => {
+  const hour = (days,normal) => ({start:iso(T0),low:normal-10,normal,high:normal+10,days,confidence:days<30?'preliminary':'established'});
+  for(const days of [6,7,29,30]) {
+    const compare=usual({type:'nuclear',silent_since:null,hours:[hour(days,100)]});
+    const row=latestMix(production(made('nuclear',20)),compare).rows[0];
+    assert.equal(row.usual?.days,days>=7?days:undefined);
+    assert.equal(row.level,days>=30?'below':null);
+  }
+  const mixed={type:'nuclear',silent_since:null,hours:[hour(30,100),{...hour(7,150),start:iso(T0+HOUR)}]};
+  const row=latestMix(production(made('nuclear',20,T0+HOUR/2)),usual(mixed)).rows[0];
+  assert.equal(row.usual.confidence,'preliminary');
+  assert.equal(row.usual.days,7);
+  assert.equal(row.level,null);
+  assert.equal(blamed([{name:'Nuclear',since:'x',usual:hour(7,100)}],20),null);
+});
