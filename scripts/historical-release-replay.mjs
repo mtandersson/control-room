@@ -17,6 +17,7 @@ const now=Math.floor(Date.now()/1000/H)*H,oldest=now-7*DAY,from=oldest-DAY;
 const iso=s=>new Date(s*1000).toISOString();
 const utc=s=>Date.parse(s)/1000;
 const normalAt=utc('2025-01-15T13:00:00Z');
+const recentNormalAt=utc('2025-02-20T13:00:00Z');
 const dstAt=utc('2025-10-26T01:00:00Z');
 const fromHour=i=>from+i*H;
 const caseOf=i=>i%7;
@@ -114,6 +115,14 @@ function seed(db){
       add(wind,start+d*DAY,mw,H,false,false,normalAt+1);
     }
   }
+  // Fixed same-season comparison: 6 preceding plus 1 subsequent
+  // day for preliminary solar, 15 on each side for established wind.
+  // This is independent of the wall-clock hour of the seven-day replay.
+  const recentStart=recentNormalAt-H;
+  add(solar,recentStart,9999);add(wind,recentStart,9999);
+  for(let d=-6;d<0;d++)add(solar,recentStart+d*DAY,10);
+  add(solar,recentStart+DAY,110);
+  for(let d=-15;d<=15;d++)if(d!==0)add(wind,recentStart+d*DAY,20);
   // Repeated Swedish fall-back hour: two distinct UTC intervals, not a
   // doubled comparison hour. Neither can claim a normal civil-hour baseline.
   add(solar,dstAt-H,10);add(solar,dstAt,20);
@@ -144,6 +153,58 @@ function seed(db){
     if(k===2)addHz(area,'unreviewed',t-3,60); // wrong publisher must not substitute
   }
   return {before:snapshot(db),revI};
+}
+// Independent expected normal for this fixture's exact whole-hour rows.
+// Derive civil date/time via Intl, rather than copying the Rust SQL/calendar
+// enumeration. Count only complete measured intervals of the actual series,
+// in the centered recent window or one of the prior annual windows.
+const civilClock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Stockholm',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const localEpoch=s=>{
+  const parts=Object.fromEntries(civilClock.formatToParts(new Date(s*1000)).map(p=>[p.type,p.value]));
+  return Date.UTC(+parts.year,+parts.month-1,+parts.day,+parts.hour,+parts.minute)/1000;
+};
+const ordinary=s=>localEpoch(s+H)===localEpoch(s)+H&&localEpoch(s-H)!==localEpoch(s);
+const civilDay=s=>Math.floor(localEpoch(s)/DAY)*DAY;
+function expectedNormal(before,kind,at,actual){
+  if(actual.mw===null||actual.estimated||!ordinary(at-H))return {days:0,counts:[0,0,0,0],range:null};
+  const [series,observations]=JSON.parse(before);
+  const own=series.find(s=>s.measure==='generation'&&s.area===zone&&s.variant===kind&&s.source==='rebase-entsoe'&&s.unit==='MW');
+  assert.ok(own,kind+' fixture series');
+  const start=at-H,day=civilDay(start),hour=localEpoch(start)-day,target=new Date(day*1000);
+  const anniversaries=[1,2,3].map(years=>{
+    const year=target.getUTCFullYear()-years,month=target.getUTCMonth();
+    const date=Math.min(target.getUTCDate(),new Date(Date.UTC(year,month+1,0)).getUTCDate());
+    return Date.UTC(year,month,date)/1000;
+  });
+  const values=[],counts=[0,0,0,0];
+  for(const p of observations){
+    if(p.series_id!==own.id||p.estimated||p.grid_interval_unverified||p.end_s-p.start_s!==H||p.end_s>now||!Number.isFinite(p.value)||!ordinary(p.start_s))continue;
+    const candidateDay=civilDay(p.start_s);
+    if(candidateDay===day||localEpoch(p.start_s)-candidateDay!==hour)continue;
+    const annual=anniversaries.findIndex(centre=>Math.abs(candidateDay-centre)<=15*DAY);
+    const season=annual!==-1?annual:Math.abs(candidateDay-day)<=22*DAY?3:-1;
+    if(season<0)continue;
+    counts[season]++;values.push(p.value);
+  }
+  values.sort((a,b)=>a-b);
+  const quantile=q=>{const x=(values.length-1)*q,i=Math.floor(x);return values[i]+(values[Math.min(i+1,values.length-1)]-values[i])*(x-i);};
+  const days=values.length;
+  return {days,counts,range:days<7?null:{low:quantile(.05),normal:quantile(.5),high:quantile(.95),days,confidence:days<30?'preliminary':'established'}};
+}
+function assertNormal(base,row,expected,context){
+  assert.ok(base,context+' baseline row');
+  assert.equal(base.days,expected.days,context+' comparable day count');
+  if(base.seasons.length)assert.deepEqual(base.seasons.map(s=>s.comparable_days),expected.counts,context+' season counts');
+  assert.deepEqual(base.range,expected.range,context+' range and confidence');
+  assert.deepEqual(row.usual,expected.range,context+' matching dashboard range');
+  if(expected.range){
+    assert.equal(base.seasons.filter(s=>s.used).length,expected.counts.filter(n=>n>0).length,context+' used seasons');
+    assert.deepEqual(base.source,row.source,context+' exact baseline source');
+    assert.deepEqual(row.normalSource,row.source,context+' dashboard source');
+  }else{
+    assert.equal(base.source,null,context+' unavailable baseline source');
+    assert.equal(row.normalSource,null,context+' unavailable dashboard baseline source');
+  }
 }
 function revisedExpected(i,revI){
   const e=expected(i);
@@ -238,12 +299,8 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
     assert.equal(utc(mix.at),at-H);assert.equal(mix.total,last.production);
     for(const row of mix.rows){
       assert.equal(row.mw,row.type==='solar'?last.solar:last.wind);
-      if(row.mw===null||row.estimated)assert.equal(row.usual,null);
-      if(row.usual){
-        const base=frame.usual.types.find(r=>r.type===row.type);
-        assert.ok(base.days>=30&&base.seasons.filter(s=>s.used).length>=2);
-        assert.deepEqual(row.normalSource,row.source);
-      }
+      const base=frame.usual.types.find(r=>r.type===row.type);
+      assertNormal(base,row,expectedNormal(before,row.type,at,row),iso(at)+' '+row.type);
     }
     const snapshot=await map(at);assertMap(snapshot,i);
     assert.equal(utc(snapshot.historical_frequency.at),at);
@@ -294,6 +351,13 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
   assert.equal(wind.range,null);assert.match(wind.unavailable,/estimated|provisional/i);
   const normalMix=historicalMix(normal);assert.deepEqual(normalMix.rows.find(r=>r.type==='solar').usual,solar.range);
   assert.equal(normalMix.rows.find(r=>r.type==='wind_onshore').usual,null);
+  const recent=await history(recentNormalAt),recentMix=historicalMix(recent);
+  for(const [kind,days,confidence] of [['solar',7,'preliminary'],['wind_onshore',30,'established']]){
+    const row=recentMix.rows.find(r=>r.type===kind),base=recent.usual.types.find(r=>r.type===kind);
+    const expected=expectedNormal(before,kind,recentNormalAt,row);
+    assert.deepEqual([expected.days,expected.range?.confidence,expected.counts],[days,confidence,[0,0,0,days]]);
+    assertNormal(base,row,expected,'fixed centered '+kind);
+  }
   // Audit eligible source/duration denominators independently of visible map
   // values. No entire-world coverage is inferred from this representative
   // fixture; the separate exhaustive Rust matrix verifies all eligible plans.
@@ -343,5 +407,5 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
   console.log(`PASS: synthetic SE4 seven-day historical panels replay: oldest ${iso(oldest)}, preceding 24h starts ${iso(from)}, 8 contiguous windows / ${coveredHours} actual expected completed hours, ${comparableHours} comparable (${estimatedHours} flagged estimates).`);
   console.log('Frequency point selections (expected 4 samples / 4 gaps per area; not continuous cadence):',JSON.stringify(counts));
   console.log(`Backfill progress (offline durable synthetic): ${progress.counts.pending}/${progress.counts.total} pending canonical chunks, 0 completed marks; actual retained interval durations independently verified.`);
-  console.log('PASS: exact revised price/flow/production, signed balance + 24h denominators, normal 45 days/3 seasons, repeated DST hours, partial scope, legacy and missing, unsupported/unconfigured/withheld, fresh-write vs delivery age, unchanged scratch observations and fetch markers.');
+  console.log('PASS: exact revised price/flow/production, signed balance + 24h denominators, normal 45 days/3 seasons and centered 7/30 days/1 season, repeated DST hours, partial scope, legacy and missing, unsupported/unconfigured/withheld, fresh-write vs delivery age, unchanged scratch observations and fetch markers.');
 });
