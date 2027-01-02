@@ -80,7 +80,7 @@ pub(super) struct HistoricalUsual {
 // Use each bidding zone's own civil/market clock. The German-Luxembourg
 // and Irish single-market clocks have the same offsets in both constituents.
 // Mainland Spain/Portugal zones do not include the islands in other time zones.
-fn timezone(zone: &str) -> Option<Tz> {
+pub(super) fn timezone(zone: &str) -> Option<Tz> {
     let name = match zone {
         "AL" => "Europe/Tirane",
         "AT" => "Europe/Vienna",
@@ -159,15 +159,15 @@ pub(super) fn adjacent_hours(
 }
 
 #[derive(Clone, Copy)]
-struct Window {
-    season: usize,
-    start: DateTime<Utc>,
+pub(super) struct Window {
+    pub(super) season: usize,
+    pub(super) start: DateTime<Utc>,
 }
-struct Calendar {
-    years: Vec<i32>,
-    windows: Vec<Window>,
+pub(super) struct Calendar {
+    pub(super) years: Vec<i32>,
+    pub(super) windows: Vec<Window>,
 }
-fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<Calendar> {
+pub(super) fn calendar(tz: Tz, at: DateTime<Utc>, now: DateTime<Utc>) -> Option<Calendar> {
     let start = at - Duration::hours(1);
     let local = start.with_timezone(&tz);
     let date = local.date_naive();

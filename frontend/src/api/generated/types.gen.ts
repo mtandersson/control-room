@@ -676,6 +676,11 @@ export type FlowSeries = {
      * time, or 60 in zones that report late. Empty when there are none.
      */
     points: Array<Interval>;
+    /**
+     * Exact registry source if the stored series has a single publisher/route.
+     * Omitted for mixed or unknown origins.
+     */
+    source?: string;
 };
 
 /**
@@ -965,6 +970,69 @@ export type LegacyRow = {
      * Beginning of the raw stored interval in Unix seconds.
      */
     start_s: number;
+};
+
+/**
+ * Seasonal distribution for the 24 completed hours and optional partial
+ * hour overlapping the shown window.
+ * Positive MW follows the canonical border direction; not a capacity limit.
+ */
+export type LinkNormal = {
+    /**
+     * Canonical origin of positive flow.
+     */
+    a: string;
+    /**
+     * Exclusive completed UTC boundary used for all comparison samples.
+     */
+    at: string;
+    /**
+     * Canonical destination of positive flow.
+     */
+    b: string;
+    /**
+     * 24 ordinary UTC-hour records, plus one if partial, with explicit unavailable ranges.
+     */
+    hours: Array<LinkNormalHour>;
+    /**
+     * Whether a reference for the partially displayed next hour is included.
+     */
+    partial: boolean;
+    /**
+     * Attribution and terms of that source.
+     */
+    source: Credit;
+    /**
+     * Exact registry source of all samples (no source blending).
+     */
+    source_id: string;
+    /**
+     * The civil market clock of side a; null where no calendar is known.
+     */
+    timezone: string | null;
+};
+
+/**
+ * Expected signed MW for one complete ordinary civil hour of the link.
+ */
+export type LinkNormalHour = {
+    /**
+     * Count of complete comparable measured day-hours, even if insufficient.
+     */
+    days: number;
+    /**
+     * Exclusive end of the displayed UTC hour.
+     */
+    end: string;
+    range: UsualRange | null;
+    /**
+     * Number of distinct comparison seasons with complete measured samples.
+     */
+    seasons: number;
+    /**
+     * Beginning of the displayed UTC hour.
+     */
+    start: string;
 };
 
 /**
@@ -2340,6 +2408,61 @@ export type GetLinkResponses = {
 };
 
 export type GetLinkResponse = GetLinkResponses[keyof GetLinkResponses];
+
+export type GetLinkNormalData = {
+    body?: never;
+    path: {
+        /**
+         * Canonical link ID from the Europe map.
+         */
+        id: string;
+    };
+    query: {
+        /**
+         * Completed UTC hour boundary, exclusive end of the comparison window.
+         */
+        at: string;
+        /**
+         * Exact retained physical-flow registry source of the displayed series.
+         */
+        source: string;
+        /**
+         * Also compute a reference for the partially displayed next hour.
+         */
+        partial?: boolean;
+    };
+    url: '/api/v1/live/links/{id}/normal';
+};
+
+export type GetLinkNormalErrors = {
+    /**
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
+     */
+    400: ApiError;
+    /**
+     * `access_denied`: not a request to `localhost`.
+     */
+    403: ApiError;
+    /**
+     * Unknown link ID
+     */
+    404: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetLinkNormalError = GetLinkNormalErrors[keyof GetLinkNormalErrors];
+
+export type GetLinkNormalResponses = {
+    /**
+     * Stored normal link flow; no upstream requests
+     */
+    200: LinkNormal;
+};
+
+export type GetLinkNormalResponse = GetLinkNormalResponses[keyof GetLinkNormalResponses];
 
 export type GetMixData = {
     body?: never;

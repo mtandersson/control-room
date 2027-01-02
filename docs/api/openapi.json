@@ -698,6 +698,113 @@
         }
       }
     },
+    "/api/v1/live/links/{id}/normal": {
+      "get": {
+        "tags": [],
+        "summary": "Get a link's stored seasonal normal flow",
+        "description": "24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using\ncomplete measured hours of the same civil hour around other days and\nseasons, only before the selected boundary. No provider requests.",
+        "operationId": "getLinkNormal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Canonical link ID from the Europe map.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "description": "Completed UTC hour boundary, exclusive end of the comparison window.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Exact retained physical-flow registry source of the displayed series.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "partial",
+            "in": "query",
+            "description": "Also compute a reference for the partially displayed next hour.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored normal link flow; no upstream requests",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkNormal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_request`: a parameter or the body is missing, malformed or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`access_denied`: not a request to `localhost`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown link ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`database_unavailable`: the database could not be read. It is worth trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/live/mix": {
       "get": {
         "tags": [],
@@ -2339,6 +2446,10 @@
               "$ref": "#/components/schemas/Interval"
             },
             "description": "Average power in MW, oldest first, for the 30 hours up to the shown\ntime, or 60 in zones that report late. Empty when there are none."
+          },
+          "source": {
+            "type": "string",
+            "description": "Exact registry source if the stored series has a single publisher/route.\nOmitted for mixed or unknown origins."
           }
         }
       },
@@ -2849,6 +2960,105 @@
             "type": "integer",
             "format": "int64",
             "description": "Beginning of the raw stored interval in Unix seconds."
+          }
+        }
+      },
+      "LinkNormal": {
+        "type": "object",
+        "description": "Seasonal distribution for the 24 completed hours and optional partial\nhour overlapping the shown window.\nPositive MW follows the canonical border direction; not a capacity limit.",
+        "required": [
+          "a",
+          "b",
+          "at",
+          "partial",
+          "timezone",
+          "source_id",
+          "source",
+          "hours"
+        ],
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "Canonical origin of positive flow."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive completed UTC boundary used for all comparison samples."
+          },
+          "b": {
+            "type": "string",
+            "description": "Canonical destination of positive flow."
+          },
+          "hours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkNormalHour"
+            },
+            "description": "24 ordinary UTC-hour records, plus one if partial, with explicit unavailable ranges."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Whether a reference for the partially displayed next hour is included."
+          },
+          "source": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Attribution and terms of that source."
+          },
+          "source_id": {
+            "type": "string",
+            "description": "Exact registry source of all samples (no source blending)."
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The civil market clock of side a; null where no calendar is known."
+          }
+        }
+      },
+      "LinkNormalHour": {
+        "type": "object",
+        "description": "Expected signed MW for one complete ordinary civil hour of the link.",
+        "required": [
+          "start",
+          "end",
+          "range",
+          "days",
+          "seasons"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "description": "Count of complete comparable measured day-hours, even if insufficient.",
+            "minimum": 0
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the displayed UTC hour."
+          },
+          "range": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsualRange",
+                "description": "5th, 50th and 95th percentiles of other comparable complete hours.\nNull for inadequate history or an ambiguous/skipped civil hour."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seasons": {
+            "type": "integer",
+            "description": "Number of distinct comparison seasons with complete measured samples.",
+            "minimum": 0
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Beginning of the displayed UTC hour."
           }
         }
       },

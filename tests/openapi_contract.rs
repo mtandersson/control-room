@@ -28,6 +28,7 @@ const GETS: &[&str] = &[
     "/api/v1/live/se",
     "/api/v1/live/europe?zone=SE4",
     "/api/v1/live/links/SE3-SE4",
+    "/api/v1/live/links/SE3-SE4/normal?source=svk&at=2024-01-02T00%3A00%3A00Z&partial=true",
     "/api/v1/live/frequency",
     "/api/v1/live/production?zone=SE4&timeline=true",
     "/api/v1/live/mix?zone=SE4",
@@ -42,6 +43,7 @@ const GETS: &[&str] = &[
 fn contract_path(uri: &str) -> &str {
     match uri.split('?').next().unwrap() {
         "/api/v1/live/links/SE3-SE4" => "/api/v1/live/links/{id}",
+        "/api/v1/live/links/SE3-SE4/normal" => "/api/v1/live/links/{id}/normal",
         path => path,
     }
 }
@@ -243,6 +245,24 @@ async fn dashboard_operations_agree_with_their_wire_contract() {
             assert!(!schema.is_valid(&broken), "at may be null but not omitted");
             broken["at"] = json!("not a timestamp");
             assert!(!schema.is_valid(&broken), "at must be RFC 3339");
+        } else if uri.starts_with("/api/v1/live/links/SE3-SE4/normal") {
+            assert_eq!(value["source_id"], "svk");
+            assert_eq!(value["partial"], true);
+            assert_eq!(value["hours"].as_array().unwrap().len(), 25);
+            assert!(
+                value["hours"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|h| h["range"].is_null())
+            );
+            let schema = schema_at(op(uri, "get"), 200, JSON);
+            let mut broken = value;
+            broken["hours"][0].as_object_mut().unwrap().remove("range");
+            assert!(
+                !schema.is_valid(&broken),
+                "unavailable normal range must be explicit null"
+            );
         } else if uri.starts_with("/api/v1/live/production") {
             let schema = schema_at(op(uri, "get"), 200, JSON);
             let mut broken = value;
