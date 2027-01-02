@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetLinkData, GetLinkErrors, GetLinkResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
+import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetLinkData, GetLinkErrors, GetLinkResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredHistoryData, GetStoredHistoryErrors, GetStoredHistoryResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -78,6 +78,22 @@ export const getStoredPage = <ThrowOnError extends boolean = false>(options: Opt
  */
 export const getStoredSummary = <ThrowOnError extends boolean = false>(options: Options<GetStoredSummaryData, ThrowOnError>): RequestResult<GetStoredSummaryResponses, GetStoredSummaryErrors, ThrowOnError> => (options.client ?? client).post<GetStoredSummaryResponses, GetStoredSummaryErrors, ThrowOnError>({
     url: '/api/v1/live/data/chart',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Browse all stored observation dates
+ *
+ * At most 100 raw stored intervals. There are no synthetic gap rows, full
+ * counts, coverage or all-history CSV exports. Sort by start date only. No
+ * source is contacted and no data is changed.
+ */
+export const getStoredHistory = <ThrowOnError extends boolean = false>(options: Options<GetStoredHistoryData, ThrowOnError>): RequestResult<GetStoredHistoryResponses, GetStoredHistoryErrors, ThrowOnError> => (options.client ?? client).post<GetStoredHistoryResponses, GetStoredHistoryErrors, ThrowOnError>({
+    url: '/api/v1/live/data/history',
     ...options,
     headers: {
         'Content-Type': 'application/json',

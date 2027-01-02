@@ -1539,6 +1539,21 @@ export type Settlement = {
 export type Status = 'ok' | 'stale' | 'pending' | 'unavailable' | 'none';
 
 /**
+ * Browse actual stored intervals across all dates, without inferred gaps.
+ */
+export type StoredHistoryRequest = {
+    after?: Cursor | null;
+    /**
+     * Latest first when true; oldest first otherwise. Ties use series ID.
+     */
+    desc: boolean;
+    /**
+     * 1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.
+     */
+    ids: Array<number>;
+};
+
+/**
  * Some of the stored values in a window of time.
  */
 export type StoredPage = {
@@ -1548,8 +1563,8 @@ export type StoredPage = {
     legacy_rows?: Array<LegacyRow> | null;
     next: Cursor | null;
     /**
-     * At most 100, or 50,000 with `export`. A span without a value is a row
-     * too.
+     * At most 100, or 50,000 with `export` in a bounded window. Only
+     * bounded windows include spans without a value.
      */
     rows: Array<Observation>;
 };
@@ -2146,6 +2161,54 @@ export type GetStoredSummaryResponses = {
 };
 
 export type GetStoredSummaryResponse = GetStoredSummaryResponses[keyof GetStoredSummaryResponses];
+
+export type GetStoredHistoryData = {
+    /**
+     * The chosen series and chronological cursor.
+     */
+    body: StoredHistoryRequest;
+    path?: never;
+    query?: never;
+    url: '/api/v1/live/data/history';
+};
+
+export type GetStoredHistoryErrors = {
+    /**
+     * `invalid_request`: a parameter or the body is missing, malformed or out of range.
+     */
+    400: ApiError;
+    /**
+     * `access_denied`: not a request to `localhost`, or the right to show stored values has run out.
+     */
+    403: ApiError;
+    /**
+     * `invalid_request`: the body is over 2 MiB.
+     */
+    413: ApiError;
+    /**
+     * `invalid_request`: `Content-Type` is not `application/json`.
+     */
+    415: ApiError;
+    /**
+     * `invalid_request`: the body is JSON, but does not have the right fields.
+     */
+    422: ApiError;
+    /**
+     * `database_unavailable`: the database could not be read. It is worth trying again.
+     */
+    503: ApiError;
+};
+
+export type GetStoredHistoryError = GetStoredHistoryErrors[keyof GetStoredHistoryErrors];
+
+export type GetStoredHistoryResponses = {
+    /**
+     * Successful response
+     */
+    200: StoredPage;
+};
+
+export type GetStoredHistoryResponse = GetStoredHistoryResponses[keyof GetStoredHistoryResponses];
 
 export type GetEuropeData = {
     body?: never;

@@ -1316,6 +1316,11 @@ try {
     },
   };
   await click('nav button','Data');
+  // Day-bounded chart, filters and exports are now opt-in. The raw all-history
+  // entry is covered independently by explorer.browser.mjs.
+  await until("document.querySelector('.explorer input[type=date]')!==null");
+  assert.equal(await evaluate("document.querySelector('.explorer input[type=date]').value"),'');
+  await evaluate("(()=>{const e=document.querySelector('.explorer input[type=date]');e.value='2026-12-29';e.dispatchEvent(new Event('input',{bubbles:true}));})()");
   await until("document.querySelectorAll('.explorer tbody tr').length===100");
   assert.deepEqual(calls.at(-1).ids,[1,2]);
   assert.deepEqual(chartCalls.at(-1),{ids:[1,2],from:calls.at(-1).from,to:calls.at(-1).to});

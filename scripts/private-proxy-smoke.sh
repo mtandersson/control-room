@@ -132,6 +132,10 @@ private_headers
 check_status 200 "${auth[@]}" -H 'Content-Type: application/json' \
   --data '{"ids":[1],"from":0,"to":1,"sort":"start","desc":false,"export":true}' "$url/api/v1/live/data"
 private_headers
+# All-history pages use the same owner-only guard, without provider reads.
+check_status 401 -H 'Content-Type: application/json' --data '{"ids":[1],"desc":true}' "$url/api/v1/live/data/history"
+check_status 200 "${auth[@]}" -H 'Content-Type: application/json' --data '{"ids":[1],"desc":true}' "$url/api/v1/live/data/history"
+private_headers
 # An SSE response is not buffered: await the first data event, then time out.
 set +e
 fetch "${auth[@]}" --max-time 2 --no-buffer "$url/api/v1/live/changes" > "$work/status" 2>/dev/null

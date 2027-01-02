@@ -12,6 +12,12 @@
   import HistoryView from './HistoryView.svelte';
   import DataView from './DataView.svelte';
   import { defaultExplorerFilters, type ExplorerFilters } from './explorer-filters';
+  import {
+    readExplorerRoute,
+    writeExplorerRoute,
+    readExplorerSearch,
+    rememberExplorerSearch,
+  } from './explorer-route';
   import CoverageView from './CoverageView.svelte';
   import LinksView from './LinksView.svelte';
   import type { ConnectionScale } from './connection-capacity';
@@ -44,7 +50,7 @@
   let navElement = $state<HTMLElement>();
   let menuToggle = $state<HTMLButtonElement>();
   let activeViewName = $derived(VIEWS.find(([id]) => id === view)?.[1] ?? 'Map');
-  // View navigation remounts DataView; keep only its query controls in this document session.
+  // View navigation remounts DataView. Keep query controls and encode shareable Data filters in its URL.
   let explorerFilters = $state<ExplorerFilters>(defaultExplorerFilters());
   let chosenLink = $state<string | null>(null);
   let panel = $state(false);
@@ -92,6 +98,11 @@
   function restoreRoute(fallbackZone: string) {
     const route = readDashboardRoute(new URL(location.href), data.now, fallbackZone);
     view = route.view;
+    if (view === 'data') {
+      const url = new URL(location.href);
+      explorerFilters = readExplorerRoute(url);
+      if (explorerFilters.day) explorerFilters.search = readExplorerSearch(url);
+    }
     panel = route.panel;
     data.zone = route.zone;
     // Keep the map instant when visiting a view without time controls.
@@ -109,6 +120,15 @@
   restoreRoute(
     recall('zone', data.zone, (value) => typeof value === 'string' && /^[A-Za-z0-9_]{2,12}$/.test(value)),
   );
+  // Filters edit the current Data history entry, rather than producing a new
+  // Back entry for every checkbox/keystroke. View navigation still pushes.
+  $effect(() => {
+    if (view !== 'data') return;
+    const url = new URL(location.href);
+    writeExplorerRoute(url, explorerFilters);
+    if (url.href !== location.href) history.replaceState(null, '', url);
+    rememberExplorerSearch(url, explorerFilters.day ? explorerFilters.search : '');
+  });
   function pinChartDay(state: AreaChartState) {
     return state.anchor === null ? { ...state, anchor: dayStart(data.now) } : state;
   }
@@ -147,6 +167,7 @@
     else url.searchParams.delete('zone');
     const at = next === 'area' ? (data.areaFuture ?? data.chosen) : next === 'map' ? data.chosen : null;
     writeTimeRoute(url, next, at, data.historyDays, chartState, data.now);
+    writeExplorerRoute(url, next === 'data' ? explorerFilters : null);
     if (url.href !== location.href) history.pushState(null, '', url);
   }
   function commitMapTime() {

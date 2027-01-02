@@ -8,7 +8,7 @@ const target=(await(await fetch(new URL('/json',debug))).json()).find(p=>p.type=
 const ws=new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true});});
 let id=0;
-const replies=new Map(), errors=[], foreign=[], pages=[], charts=[], held=[];
+const replies=new Map(), errors=[], foreign=[], pages=[], charts=[], histories=[], held=[];
 let hold=()=>false, holdCatalog=false;
 async function call(method,params={}){
   const key=++id;
@@ -43,12 +43,17 @@ ws.addEventListener('message',event=>{
       if(holdCatalog){held.push({kind:'catalog',requestId,result:catalog});return;}
       await answer(requestId,catalog);return;
     }
-    const kind=url.pathname==='/api/v1/live/data/chart'?'chart':url.pathname==='/api/v1/live/data'?'page':null;
+    const kind=url.pathname==='/api/v1/live/data/chart'?'chart':url.pathname==='/api/v1/live/data'?'page':url.pathname==='/api/v1/live/data/history'?'history':null;
     if(kind){
       const q=JSON.parse(request.postData);
-      (kind==='chart'?charts:pages).push(q);
+      (kind==='chart'?charts:kind==='history'?histories:pages).push(q);
       const value=valueFor(q), observation=[q.ids[0],q.from,Math.min(q.to,q.from+900),value,0,q.from];
       let result=kind==='chart'?{covered:900,legacy_unverified:0,count:value===777?2:1,points:[observation]}:{rows:[observation],legacy_rows:[],next:null};
+      if(kind==='history'){
+        const rates=q.ids.every(id=>[8,9,11,12].includes(id));
+        const rows=rates?q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const start=series.latest_start_s;return [id,start,start+86400,id===8?11.33:id===9?1.19:0.007,0,start];}).sort((a,b)=>(q.desc?b[1]-a[1]:a[1]-b[1])||a[0]-b[0]):[[q.ids[0],at(day),at(day)+900,17,0,at(day)]];
+        await answer(requestId,{rows,legacy_rows:[],next:null});return;
+      }
       if(q.ids.every(id=>[8,9,11,12].includes(id))){
         const rates=q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const recorded=q.from===series.latest_start_s;return [id,q.from,q.to,recorded?(id===8?11.33:id===9?1.19:0.007):null,recorded?0:null,recorded?q.from:null];});
         const points=rates.filter(r=>r[3]!==null);
@@ -105,7 +110,8 @@ async function assertSaved(date=day){
   assert.equal(await evaluate(`${field('time',1)}.value`),'18:00');
   assert.match(await text('.active-filters'),/Generation · MW/);
   assert.match(await text('.active-filters'),/min 0\s*· max 100\s*· Search: sample/);
-  assert.equal(await evaluate('location.search'),'?view=data','filters never become URL observation/request payload');
+  const params=new URLSearchParams(await evaluate('location.search'));
+  assert.equal(params.get('view'),'data');assert.equal(params.get('measure'),'generation');assert.equal(params.get('unit'),'MW');assert.deepEqual(params.getAll('dataArea'),['SE4']);assert.deepEqual(params.getAll('source'),['b']);assert.deepEqual(params.getAll('variant'),['solar']);assert.equal(params.get('date'),date);assert.equal(params.get('dataFrom'),'06:00');assert.equal(params.get('dataUntil'),'18:00');assert.equal(params.get('min'),'0');assert.equal(params.get('max'),'100');assert.equal(params.get('status'),'Recorded');assert.equal(params.get('sort'),'value');assert.ok(!params.toString().includes('sample'),'search stays in tab, not shared URL');
   assert.equal(await evaluate(`JSON.stringify(history.state)?.includes('sample')??false`),false);
 }
 try{
@@ -124,16 +130,19 @@ try{
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:new URL('?view=data',app).href});
   await rowReady(17);
-  assert.deepEqual(pages.at(-1).ids,[1,2,10],'initial physical flows includes all connections');
+  assert.deepEqual(histories.at(-1),{ids:[1,2,10],desc:true,after:null},'default all flows, no date');
+  assert.equal(charts.length,0);assert.equal(pages.length,0);
+  assert.equal(await evaluate('location.search'),'?view=data');
   await set('.explorer .filters select','exchange_rate','change');
   await until(`document.querySelector('.active-filters')?.textContent.includes('All units') && document.querySelectorAll('.explorer tbody tr').length===3`);
-  assert.deepEqual(pages.at(-1).ids,[8,9,11]);
-  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),newDay,'default actual ECB date, despite later national bank date');
+  assert.deepEqual(histories.at(-1),{ids:[8,9,11],desc:true,after:null});
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),'','no implicit date even for rates');
+  assert.equal(charts.length,0);assert.equal(pages.length,0);
   assert.match(await text('.explorer details:first-of-type summary'),/CurrenciesAll/);
-  assert.match(await text('.explorer section:first-of-type'),/Choose one unit to compare lines/);
-  assert.match(await text('.explorer tbody tr:first-child'),/SEK.*11\.33.*SEK\/EUR.*Recorded/);
-  assert.match(await text('.explorer tbody tr:nth-child(2)'),/GBP.*1\.19.*EUR\/GBP.*Recorded/);
-  assert.match(await text('.explorer tbody tr:last-child'),/UAH.*—.*EUR\/UAH.*Missing/);
+  assert.match(await text('.explorer tbody tr:first-child'),/UAH.*0\.007.*EUR\/UAH.*Recorded/);
+  assert.match(await text('.explorer tbody tr:nth-child(2)'),/SEK.*11\.33.*SEK\/EUR.*Recorded/);
+  assert.match(await text('.explorer tbody tr:last-child'),/GBP.*1\.19.*EUR\/GBP.*Recorded/);
+  assert.equal(new URLSearchParams(await evaluate('location.search')).get('measure'),'exchange_rate');
   await click(`document.querySelector('.explorer button[aria-label="Show UAH on ${day}"]')`);
   await until(`document.querySelector('.explorer tbody tr:last-child')?.textContent.includes('0.007')`);
   assert.deepEqual(pages.at(-1).ids,[8,9,11],'jumping to a rate date does not narrow other currencies');
@@ -151,8 +160,18 @@ try{
   await until(`document.querySelectorAll('.explorer tbody tr').length===4`);
   assert.deepEqual(pages.at(-1).ids,[8,9,11,12],'all selection includes newly discovered currencies on refresh');
   assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),newDay,'explicit chosen day is retained on refresh');
+  // Clearing via native date input always restores raw all-history with no chart request.
+  const chartCount=charts.length;
+  await set(dateSelector,'');
+  await until(`document.querySelector('.active-filters')?.textContent.includes('All dates') && document.querySelectorAll('.explorer tbody tr').length===4`);
+  assert.deepEqual(histories.at(-1),{ids:[8,9,11,12],desc:true,after:null});
+  assert.equal(charts.length,chartCount);assert.equal(new URLSearchParams(await evaluate('location.search')).has('date'),false);
+  await call('Page.reload',{ignoreCache:true});
+  await until(`document.querySelector('.active-filters')?.textContent.includes('All dates') && document.querySelectorAll('.explorer tbody tr').length===4`);
+  assert.deepEqual(histories.at(-1).ids,[8,9,11,12]);
   catalog=original;
   await set('.explorer .filters select','generation','change');
+  await set(dateSelector,day);
   await until(`document.querySelectorAll('.explorer .filters select').length===3 && document.querySelector('.active-filters')?.textContent.includes('All units') && document.querySelector('.active-filters')?.textContent.includes('5 series')`);
   await waitFor(()=>pages.at(-1).ids.join(',')==='3,4,5,6,7','all mixed-unit generation rows requested');
   await evaluate(`(()=>{const e=document.querySelectorAll('.explorer .filters select')[1];e.value='MW';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -164,6 +183,8 @@ try{
   await set('.explorer section:nth-of-type(2) select','Recorded','change');
   await click(`[...document.querySelectorAll('.explorer th button')].find(e=>e.textContent.trim().startsWith('Value'))`);
   await click(`[...document.querySelectorAll('.explorer th button')].find(e=>e.textContent.trim().startsWith('Value'))`);
+  await assertSaved();
+  await call('Page.reload',{ignoreCache:true});
   await assertSaved();
   // Four full remounts: browser Back and menu routing from both destinations.
   for(const destination of ['Sources','Coverage']){
@@ -203,6 +224,23 @@ try{
   await click(btn('Export CSV'));await until('window.downloads.length===1');
   assert.equal(await evaluate('window.downloads[0].name'),'generation-'+day+'.csv');
   assert.match(await evaluate('window.downloads[0].text'),/,42,"Recorded",/);
+  // Clear a real narrowed date selection: preserve series controls, remove
+  // only incompatible day controls and prevent an abandoned day response.
+  const savedLink=await evaluate('location.href');
+  hold=(_,q)=>q.from===at(oldDay);
+  await set(dateSelector,oldDay);
+  await waitFor(()=>held.some(r=>r.kind==='chart')&&held.some(r=>r.kind==='page'),'held day before clear');
+  await click(btn('All dates'));
+  await rowReady(17);
+  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,after:null});
+  let clearedParams=new URLSearchParams(await evaluate('location.search'));
+  assert.equal(clearedParams.get('measure'),'generation');assert.equal(clearedParams.get('unit'),'MW');assert.equal(clearedParams.get('dataArea'),'SE4');assert.equal(clearedParams.get('source'),'b');assert.equal(clearedParams.get('variant'),'solar');
+  for(const key of ['date','dataFrom','dataUntil','status','min','max','sort'])assert.equal(clearedParams.has(key),false);
+  hold=()=>false;await releaseHeld();await delay(200);assert.equal(await valueText(),'17');
+  await call('Page.reload',{ignoreCache:true});await rowReady(17);
+  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,after:null});
+  await call('Page.navigate',{url:savedLink});await until(`document.querySelector('${dateSelector}')?.value===${JSON.stringify(day)}`);
+  await set('.explorer input[type=search]','sample');await assertSaved();
   // The selected source disappears while another view is open. Do not broaden
   // the query automatically or expose old rows.
   await nav('Sources');await until('document.querySelector(".sources-view")!==null');
@@ -238,17 +276,31 @@ try{
   assert.ok(geometry.w>=44&&geometry.h>=44&&geometry.x>=0&&geometry.right<=320&&geometry.hit,JSON.stringify(geometry));
   assert.ok(geometry.activeRight<=320);assert.equal(geometry.scroll,geometry.client);
   await evaluate(`${btn('Reset filters')}.focus()`);await key('Enter','Enter',13);await rowReady(17);
-  const reset=pages.at(-1), today=new Date().toISOString().slice(0,10);
-  assert.deepEqual(reset,{ids:[1,2,10],from:at(today,'00:00'),to:at(today,'00:00')+86400,sort:'start',desc:true,status:null,search:'',after:null});
-  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),today);
+  const reset=histories.at(-1);
+  assert.deepEqual(reset,{ids:[1,2,10],desc:true,after:null});
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),'');
   assert.equal(await evaluate('document.querySelector(".filter-notice")===null'),true);
   assert.match(await text('.active-filters'),/Physical flows · MW/);
   // Return using the actual mobile Views disclosure and ensure Reset persists.
   await click('document.querySelector(".nav-toggle")');await nav('Coverage');
   await until('document.querySelector(".coverage-view")!==null');
   await click('document.querySelector(".nav-toggle")');await nav('Data');await rowReady(17);
-  assert.deepEqual(pages.at(-1),reset);
+  assert.deepEqual(histories.at(-1),reset);
   assert.equal(await evaluate('location.search'),'?view=data');
+  // A malformed explicit shared date is not a request for all history. It
+  // preserves selected measure/unit/source across canonical reload and lets
+  // the user intentionally select All dates to recover.
+  const beforeInvalid=histories.length, beforeDay=pages.length, beforeCharts=charts.length;
+  await call('Page.navigate',{url:new URL('?view=data&measure=exchange_rate&unit=SEK%2FEUR&source=ecb&date=2026-02-31',app).href});
+  await until(`document.querySelector('.explorer [role=alert]')?.textContent.includes('Invalid date')`);
+  await delay(250);assert.equal(histories.length,beforeInvalid);assert.equal(pages.length,beforeDay);assert.equal(charts.length,beforeCharts);
+  let invalidParams=new URLSearchParams(await evaluate('location.search'));
+  assert.equal(invalidParams.get('date'),'~invalid');assert.equal(invalidParams.get('unit'),'SEK/EUR');assert.equal(invalidParams.get('source'),'ecb');
+  await call('Page.reload',{ignoreCache:true});await until(`document.querySelector('.explorer [role=alert]')?.textContent.includes('Invalid date')`);
+  await delay(250);assert.equal(histories.length,beforeInvalid);
+  await click(btn('All dates'));await rowReady(11.33);
+  assert.deepEqual(histories.at(-1),{ids:[8],desc:true,after:null});
+  invalidParams=new URLSearchParams(await evaluate('location.search'));assert.equal(invalidParams.has('date'),false);assert.equal(invalidParams.get('unit'),'SEK/EUR');assert.equal(invalidParams.get('source'),'ecb');
   assert.deepEqual(foreign,[]);assert.deepEqual(errors,[]);
-  console.log('NOTE Explorer restores measure/unit/series/date/window/value/status/search/sort on Back and Views navigation, rejects obsolete catalog selections and delayed results/exports, has reachable 320px Reset operated by keyboard.');
+  console.log('NOTE Explorer starts all dates without chart calls, clears and reloads all history, restores structured URL and tab-local search on Reload/Back/Views, rejects stale selections/responses/exports and has reachable 320px Reset.');
 }finally{ws.close();}
