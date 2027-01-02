@@ -24,9 +24,11 @@ const original=[
   row(3,'generation','SE1','b','solar'),row(4,'generation','SE4','a','solar'),
   row(5,'generation','SE4','b','wind'),row(6,'generation','SE4','b','solar'),row(7,'generation','SE4','b','solar','GW'),
 ];
-let catalog=original;
 const day='2026-12-29', oldDay='2026-12-27', newDay='2026-12-28';
 const at=(d,time='06:00')=>Date.parse(d+'T'+time+'Z')/1000;
+const rate=(id,area,unit,date,source='ecb')=>({...row(id,'exchange_rate',area,source,'',unit),area_kind:'currency',latest_start_s:at(date,'00:00')});
+original.push(row(10,'physical_flow','AT','a','','MW','CH'),rate(8,'SEK','SEK/EUR',newDay),rate(9,'GBP','EUR/GBP',newDay),rate(11,'UAH','EUR/UAH',day,'nbu'));
+let catalog=original;
 const valueFor=q=>q.from===at(oldDay)?777:q.from===at(newDay)?888:q.from===at(day)?42:17;
 const answer=(requestId,value)=>call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(value)).toString('base64')});
 ws.addEventListener('message',event=>{
@@ -46,7 +48,12 @@ ws.addEventListener('message',event=>{
       const q=JSON.parse(request.postData);
       (kind==='chart'?charts:pages).push(q);
       const value=valueFor(q), observation=[q.ids[0],q.from,Math.min(q.to,q.from+900),value,0,q.from];
-      const result=kind==='chart'?{covered:900,legacy_unverified:0,count:value===777?2:1,points:[observation]}:{rows:[observation],legacy_rows:[],next:null};
+      let result=kind==='chart'?{covered:900,legacy_unverified:0,count:value===777?2:1,points:[observation]}:{rows:[observation],legacy_rows:[],next:null};
+      if(q.ids.every(id=>[8,9,11,12].includes(id))){
+        const rates=q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const recorded=q.from===series.latest_start_s;return [id,q.from,q.to,recorded?(id===8?11.33:id===9?1.19:0.007):null,recorded?0:null,recorded?q.from:null];});
+        const points=rates.filter(r=>r[3]!==null);
+        result=kind==='chart'?{covered:points.length*86400,legacy_unverified:0,count:points.length,points}:{rows:rates,next:null};
+      }
       if(hold(kind,q)){held.push({kind,q,requestId,result});return;}
       await answer(requestId,result);return;
     }
@@ -117,8 +124,37 @@ try{
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:new URL('?view=data',app).href});
   await rowReady(17);
+  assert.deepEqual(pages.at(-1).ids,[1,2,10],'initial physical flows includes all connections');
+  await set('.explorer .filters select','exchange_rate','change');
+  await until(`document.querySelector('.active-filters')?.textContent.includes('All units') && document.querySelectorAll('.explorer tbody tr').length===3`);
+  assert.deepEqual(pages.at(-1).ids,[8,9,11]);
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),newDay,'default actual ECB date, despite later national bank date');
+  assert.match(await text('.explorer details:first-of-type summary'),/CurrenciesAll/);
+  assert.match(await text('.explorer section:first-of-type'),/Choose one unit to compare lines/);
+  assert.match(await text('.explorer tbody tr:first-child'),/SEK.*11\.33.*SEK\/EUR.*Recorded/);
+  assert.match(await text('.explorer tbody tr:nth-child(2)'),/GBP.*1\.19.*EUR\/GBP.*Recorded/);
+  assert.match(await text('.explorer tbody tr:last-child'),/UAH.*—.*EUR\/UAH.*Missing/);
+  await click(`document.querySelector('.explorer button[aria-label="Show UAH on ${day}"]')`);
+  await until(`document.querySelector('.explorer tbody tr:last-child')?.textContent.includes('0.007')`);
+  assert.deepEqual(pages.at(-1).ids,[8,9,11],'jumping to a rate date does not narrow other currencies');
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),day);
+  assert.match(await text('.explorer tbody tr:first-child'),/SEK.*—.*SEK\/EUR.*Missing/);
+  await click(`document.querySelector('.explorer button[aria-label="Show SEK on ${newDay}"]')`);
+  await until(`document.querySelector('.explorer tbody tr:first-child')?.textContent.includes('11.33')`);
+  await evaluate(`(()=>{const e=document.querySelectorAll('.explorer .filters select')[1];e.value='SEK/EUR';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===1 && document.querySelector('.explorer tbody')?.textContent.includes('11.33')`);
+  assert.deepEqual(pages.at(-1).ids,[8]);
+  await evaluate(`(()=>{const e=document.querySelectorAll('.explorer .filters select')[1];e.value='';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===3`);
+  catalog=[...original,rate(12,'ISK','EUR/ISK',day)];
+  await click(btn('Refresh'));
+  await until(`document.querySelectorAll('.explorer tbody tr').length===4`);
+  assert.deepEqual(pages.at(-1).ids,[8,9,11,12],'all selection includes newly discovered currencies on refresh');
+  assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),newDay,'explicit chosen day is retained on refresh');
+  catalog=original;
   await set('.explorer .filters select','generation','change');
-  await until(`document.querySelectorAll('.explorer .filters select').length===3`);
+  await until(`document.querySelectorAll('.explorer .filters select').length===3 && document.querySelector('.active-filters')?.textContent.includes('All units') && document.querySelector('.active-filters')?.textContent.includes('5 series')`);
+  await waitFor(()=>pages.at(-1).ids.join(',')==='3,4,5,6,7','all mixed-unit generation rows requested');
   await evaluate(`(()=>{const e=document.querySelectorAll('.explorer .filters select')[1];e.value='MW';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until(`document.querySelectorAll('.explorer details').length===3 && document.querySelectorAll('.explorer .filters select')[1].value==='MW'`);
   await seriesOnly('Areas','SE4');await seriesOnly('Sources','b');await seriesOnly('Variants','solar');
@@ -203,7 +239,7 @@ try{
   assert.ok(geometry.activeRight<=320);assert.equal(geometry.scroll,geometry.client);
   await evaluate(`${btn('Reset filters')}.focus()`);await key('Enter','Enter',13);await rowReady(17);
   const reset=pages.at(-1), today=new Date().toISOString().slice(0,10);
-  assert.deepEqual(reset,{ids:[1,2],from:at(today,'00:00'),to:at(today,'00:00')+86400,sort:'start',desc:true,status:null,search:'',after:null});
+  assert.deepEqual(reset,{ids:[1,2,10],from:at(today,'00:00'),to:at(today,'00:00')+86400,sort:'start',desc:true,status:null,search:'',after:null});
   assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),today);
   assert.equal(await evaluate('document.querySelector(".filter-notice")===null'),true);
   assert.match(await text('.active-filters'),/Physical flows · MW/);

@@ -1084,4 +1084,12 @@ Migration 5 retains them as unverified, excludes them from measured coverage
 and counts the legacy seconds separately. Data explorer and CSV retain the
 raw value and label; plots leave its interval blank. This classification is
 conservative rather than evidence of upstream completeness.
+The Data explorer starts with all series for the chosen measure. Unit, area
+(or currency), source and variant are optional narrowing filters; table values
+and CSV retain native units, and charts compare lines only in a common unit.
+Exchange rates initially open on the latest stored ECB reference date when
+available, or the latest recorded date from another source. Explicit date
+choices are retained. The catalogue exposes the verified recorded interval
+start for each currency series, with links to those actual UTC dates: a day
+without an interval remains missing, not a carried-forward observation.
 A collector/backfill configuration indicator describes settings, not progress.

@@ -1611,6 +1611,11 @@ export type StoredSeries = {
      */
     id: number;
     /**
+     * Latest recorded exchange-rate interval start, in Unix seconds (UTC).
+     * Omitted for other measures or when no verified recorded rate exists.
+     */
+    latest_start_s?: number | null;
+    /**
      * What is measured, such as `physical_flow`, `load`, `generation` or
      * `day_ahead_price`.
      */

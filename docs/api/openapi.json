@@ -3789,6 +3789,14 @@
             "format": "int64",
             "description": "Names the series in the other requests. It can differ in another\ndatabase."
           },
+          "latest_start_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest recorded exchange-rate interval start, in Unix seconds (UTC).\nOmitted for other measures or when no verified recorded rate exists."
+          },
           "measure": {
             "type": "string",
             "description": "What is measured, such as `physical_flow`, `load`, `generation` or\n`day_ahead_price`."
