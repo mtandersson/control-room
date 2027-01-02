@@ -10,7 +10,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, Row};
+use sqlx::{AssertSqlSafe, QueryBuilder, Row, Sqlite};
+use std::cmp::Ordering;
 
 pub(super) fn router(store: Store) -> Router {
     Router::new()
@@ -335,21 +336,26 @@ async fn summary(store: &Store, w: &Window) -> Result<Summary, sqlx::Error> {
 /// - `area`: the area, or both zones of a border.
 /// - `source`: the provider.
 /// - `variant`: type of production or measure of capacity.
-/// - `value`: the value.
+/// - `value`: raw numeric value in the unit of its series.
+/// - `unit`: the unit of the series.
+/// - `latest`: the latest recorded exchange-rate interval start, if any.
 /// - `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.
 /// - `written`: when the value was stored.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = StoredSort))]
 #[serde(rename_all = "snake_case")]
 enum Sort {
+    #[default]
     Start,
     Area,
     Source,
     Variant,
     Value,
+    Unit,
     Status,
     Written,
+    Latest,
 }
 impl Sort {
     fn column(&self) -> &'static str {
@@ -359,6 +365,8 @@ impl Sort {
             Self::Source => "source",
             Self::Variant => "variant",
             Self::Value => "value",
+            Self::Unit => "unit",
+            Self::Latest => "latest_start_s",
             Self::Status => "status",
             Self::Written => "written_s",
         }
@@ -391,17 +399,21 @@ impl Sort {
         use BoundKey::{Integer, Number, Text};
         use CursorKey as K;
         match (self, cursor.map(|c| &c.key)) {
-            (Self::Start | Self::Written, None) | (Self::Written, Some(K::Null)) => {
-                Ok(Integer(None))
+            (Self::Start | Self::Written | Self::Latest, None)
+            | (Self::Written | Self::Latest, Some(K::Null)) => Ok(Integer(None)),
+            (Self::Start | Self::Written | Self::Latest, Some(K::Integer(value))) => {
+                Ok(Integer(Some(*value)))
             }
-            (Self::Start | Self::Written, Some(K::Integer(value))) => Ok(Integer(Some(*value))),
             (Self::Value, None | Some(K::Null)) => Ok(Number(None)),
             (Self::Value, Some(K::Integer(value))) => Ok(Number(Some(*value as f64))),
             (Self::Value, Some(K::Number(value))) if value.is_finite() => Ok(Number(Some(*value))),
-            (Self::Area | Self::Source | Self::Variant | Self::Status, None) => Ok(Text(None)),
-            (Self::Area | Self::Source | Self::Variant | Self::Status, Some(K::Text(value))) => {
-                Ok(Text(Some(value)))
+            (Self::Area | Self::Source | Self::Variant | Self::Unit | Self::Status, None) => {
+                Ok(Text(None))
             }
+            (
+                Self::Area | Self::Source | Self::Variant | Self::Unit | Self::Status,
+                Some(K::Text(value)),
+            ) => Ok(Text(Some(value))),
             _ => Err(ApiError::invalid(
                 "The pagination cursor key does not match the selected sort.",
             )),
@@ -491,22 +503,26 @@ struct HistoryRequest {
     /// 1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.
     #[cfg_attr(test, schema(min_items = 1, max_items = 4096))]
     ids: Vec<i64>,
-    /// Latest first when true; oldest first otherwise. Ties use series ID.
+    /// Sort column. Omitted retains the original chronological order.
+    #[serde(default)]
+    sort: Sort,
+    /// Largest or latest first. Nulls last; ties by series ID and interval start.
     desc: bool,
-    /// `next` from the last history page, with the same IDs and direction.
-    /// Its key must equal the interval start. Null or omitted begins browsing.
+    /// `next` from the last history page, with the same IDs and sort/direction.
+    /// Null or omitted begins browsing.
     after: Option<Cursor>,
 }
 /// Browse all stored observation dates
 ///
 /// At most 100 raw stored intervals. There are no synthetic gap rows, full
-/// counts, coverage or all-history CSV exports. Sort by start date only. No
-/// source is contacted and no data is changed.
+/// counts, coverage or all-history CSV exports. Sort any column; every row
+/// has a stored value and write time, including estimated and legacy rows.
+/// No source is contacted and no data is changed.
 #[cfg_attr(test, utoipa::path(
     post,
     path = "/api/v1/live/data/history",
     operation_id = "getStoredHistory",
-    request_body(content = HistoryRequest, description = "The chosen series and chronological cursor."),
+    request_body(content = HistoryRequest, description = "The chosen series, sort and pagination cursor."),
     responses(
         (status = 200, description = "Successful response", body = Page, content_type = "application/json", headers(("Cache-Control" = String, description = "no-store"))),
         crate::error::responses::NoRights,
@@ -524,68 +540,399 @@ async fn history(
     if !(1..=4096).contains(&q.ids.len()) {
         return Err(ApiError::invalid("Choose 1 to 4096 series."));
     }
-    if let Some(after) = &q.after
-        && (!matches!(after.key, CursorKey::Integer(key) if key==after.start_s)
-            || !(0..=253402300799).contains(&after.start_s))
-    {
-        return Err(ApiError::invalid(
-            "The history cursor must contain its interval start.",
-        ));
-    }
+    q.validate_cursor()?;
     Ok(uncached(history_page(&store, &q).await?))
 }
 
+const PAGE_CANDIDATES: usize = 101;
 type HistoryRow = (i64, i64, i64, f64, i64, i64, i64);
+// Numeric quality ranks preserve the same alphabetical order as bounded-day
+// labels, with no synthetic Missing rows in all-date browsing. The exact
+// expression is also the expression index in migration 0007.
+const QUALITY_RANK: &str =
+    "CASE WHEN grid_interval_unverified=1 THEN 3 WHEN estimated=0 THEN 2 ELSE 0 END";
+const LATEST_RATE: &str = "CASE WHEN measure='exchange_rate' AND area_kind='currency' THEN
+   (SELECT start_s FROM observations WHERE series_id=series.id
+      AND start_s<=unixepoch() AND estimated=0 AND grid_interval_unverified=0
+    ORDER BY start_s DESC LIMIT 1) END";
+const HISTORY_COLUMNS: &str =
+    "series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified";
+
+fn quality_rank(label: &str) -> Option<i64> {
+    match label {
+        "Estimated" => Some(0),
+        "Recorded" => Some(2),
+        "Unverified legacy" => Some(3),
+        _ => None,
+    }
+}
+fn quality_label(rank: i64) -> &'static str {
+    match rank {
+        0 => "Estimated",
+        2 => "Recorded",
+        _ => "Unverified legacy",
+    }
+}
+impl HistoryRequest {
+    fn validate_cursor(&self) -> Result<(), ApiError> {
+        self.sort.bind_key(self.after.as_ref())?;
+        let Some(after) = &self.after else {
+            return Ok(());
+        };
+        let valid = (0..=253402300799).contains(&after.start_s)
+            && match (&self.sort, &after.key) {
+                (Sort::Start, CursorKey::Integer(key)) => *key == after.start_s,
+                (Sort::Value | Sort::Written, CursorKey::Null) => false,
+                (Sort::Status, CursorKey::Text(label)) => quality_rank(label).is_some(),
+                _ => true,
+            };
+        valid.then_some(()).ok_or(ApiError::invalid(
+            "The history cursor key does not match the selected sort.",
+        ))
+    }
+    fn direction(&self) -> (&'static str, &'static str) {
+        if self.desc {
+            ("DESC", "<")
+        } else {
+            ("ASC", ">")
+        }
+    }
+}
+impl Sort {
+    /// A key shared by every row of one metadata series, or None for an
+    /// observation-specific key that needs an indexed seek.
+    fn metadata_expression(self) -> Option<&'static str> {
+        match self {
+            Self::Area => Some("area||CASE WHEN to_area='' THEN '' ELSE ' → '||to_area END"),
+            Self::Source => Some("source"),
+            Self::Variant => Some("variant"),
+            Self::Unit => Some("unit"),
+            Self::Latest => Some(LATEST_RATE),
+            _ => None,
+        }
+    }
+    fn observation_expression(self) -> &'static str {
+        match self {
+            Self::Start => "start_s",
+            Self::Value => "value",
+            Self::Written => "written_s",
+            Self::Status => QUALITY_RANK,
+            _ => unreachable!("metadata sort"),
+        }
+    }
+    fn history_row_key(self, r: &HistoryRow) -> CursorKey {
+        match self {
+            Self::Start => CursorKey::Integer(r.1),
+            Self::Value => CursorKey::Number(r.3),
+            Self::Written => CursorKey::Integer(r.5),
+            Self::Status => CursorKey::Text(
+                quality_label(if r.6 == 1 {
+                    3
+                } else if r.4 == 0 {
+                    2
+                } else {
+                    0
+                })
+                .into(),
+            ),
+            _ => unreachable!("metadata sort"),
+        }
+    }
+    fn read_history_key(
+        self,
+        r: &sqlx::sqlite::SqliteRow,
+        col: usize,
+    ) -> Result<CursorKey, sqlx::Error> {
+        Ok(match self {
+            Self::Start | Self::Written | Self::Latest => r
+                .try_get::<Option<i64>, _>(col)?
+                .map_or(CursorKey::Null, CursorKey::Integer),
+            Self::Value => CursorKey::Number(r.try_get::<f64, _>(col)?),
+            Self::Status => CursorKey::Text(quality_label(r.try_get::<i64, _>(col)?).into()),
+            _ => CursorKey::Text(r.try_get::<String, _>(col)?),
+        })
+    }
+    fn push_history_key(self, sql: &mut QueryBuilder<Sqlite>, key: &CursorKey) {
+        match (self, key) {
+            (Self::Value, CursorKey::Integer(i)) => {
+                sql.push_bind(*i as f64);
+            }
+            (_, CursorKey::Integer(i)) => {
+                sql.push_bind(*i);
+            }
+            (_, CursorKey::Number(n)) => {
+                sql.push_bind(*n);
+            }
+            (Self::Status, CursorKey::Text(label)) => {
+                sql.push_bind(quality_rank(label).expect("validated quality rank"));
+            }
+            (_, CursorKey::Text(s)) => {
+                sql.push_bind(s.clone());
+            }
+            (_, CursorKey::Null) => {
+                sql.push_bind(Option::<i64>::None);
+            }
+            (_, CursorKey::Invalid(_)) => unreachable!("validated cursor"),
+        }
+    }
+}
+fn history_key_cmp(a: &CursorKey, b: &CursorKey, desc: bool) -> Ordering {
+    // SQLite treats -0 and 0 as equal. Null remains last in either direction.
+    let order = match (a, b) {
+        (CursorKey::Null, CursorKey::Null) => return Ordering::Equal,
+        (CursorKey::Null, _) => return Ordering::Greater,
+        (_, CursorKey::Null) => return Ordering::Less,
+        (CursorKey::Integer(a), CursorKey::Integer(b)) => a.cmp(b),
+        (CursorKey::Number(a), CursorKey::Number(b)) => {
+            a.partial_cmp(b).expect("finite SQLite value")
+        }
+        (CursorKey::Integer(a), CursorKey::Number(b)) => {
+            (*a as f64).partial_cmp(b).expect("finite cursor")
+        }
+        (CursorKey::Number(a), CursorKey::Integer(b)) => {
+            a.partial_cmp(&(*b as f64)).expect("finite cursor")
+        }
+        (CursorKey::Text(a), CursorKey::Text(b)) => a.cmp(b),
+        _ => unreachable!("matching sort types"),
+    };
+    if desc { order.reverse() } else { order }
+}
+
+/// Metadata keys order whole series; only seek their primary-key rows in
+/// (series,start) order until the page is full. The catalogue itself is small.
+async fn history_metadata(
+    conn: &mut sqlx::SqliteConnection,
+    ids: String,
+    q: &HistoryRequest,
+    expression: &str,
+) -> Result<Vec<(HistoryRow, CursorKey)>, sqlx::Error> {
+    let (dir, op) = q.direction();
+    let mut sql = QueryBuilder::<Sqlite>::new(format!(
+        "WITH selected AS MATERIALIZED (SELECT id,{expression} AS key FROM series WHERE id IN (SELECT value FROM json_each("
+    ));
+    sql.push_bind(ids).push("))) SELECT id,key FROM selected");
+    if let Some(after) = &q.after {
+        sql.push(" WHERE (key IS NULL AND ");
+        q.sort.push_history_key(&mut sql, &after.key);
+        sql.push(format!(" IS NOT NULL) OR key {op} "));
+        q.sort.push_history_key(&mut sql, &after.key);
+        sql.push(" OR (key IS ");
+        q.sort.push_history_key(&mut sql, &after.key);
+        sql.push(" AND id>=").push_bind(after.series_id).push(")");
+    }
+    sql.push(format!(" ORDER BY key {dir} NULLS LAST,id"));
+    let series = sql.build().fetch_all(&mut *conn).await?;
+    let mut result = Vec::new();
+    for s in series {
+        let id: i64 = s.try_get(0)?;
+        let key = q.sort.read_history_key(&s, 1)?;
+        let mut read = QueryBuilder::<Sqlite>::new(format!(
+            "SELECT {HISTORY_COLUMNS} FROM observations WHERE series_id="
+        ));
+        read.push_bind(id);
+        if let Some(after) = &q.after
+            && after.series_id == id
+            && history_key_cmp(&key, &after.key, false) == Ordering::Equal
+        {
+            read.push(" AND start_s>").push_bind(after.start_s);
+        }
+        read.push(" ORDER BY start_s LIMIT ")
+            .push_bind((PAGE_CANDIDATES - result.len()) as i64);
+        let rows = read
+            .build_query_as::<HistoryRow>()
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in rows {
+            // Decode from the same authorized catalogue snapshot. Key is
+            // duplicated only for the at-most-101 page candidates.
+            result.push((row, q.sort.read_history_key(&s, 1)?));
+        }
+        if result.len() >= PAGE_CANDIDATES {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+/// Seek the first eligible key in each series. Only the first 101 heads
+/// matter: each of the earlier heads supplies at least one candidate row.
+async fn history_heads(
+    conn: &mut sqlx::SqliteConnection,
+    ids: String,
+    q: &HistoryRequest,
+    key: &str,
+) -> Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error> {
+    let (dir, op) = q.direction();
+    let mut sql = QueryBuilder::<Sqlite>::new("WITH heads AS MATERIALIZED (SELECT id,");
+    if let Some(after) = &q.after {
+        // For all keys ties are id/start ASC, regardless of key direction.
+        // The equal-key probe seeks directly to the permitted tie suffix.
+        sql.push(format!(
+            "coalesce((SELECT {key} FROM observations WHERE series_id=series.id AND series.id>="
+        ));
+        sql.push_bind(after.series_id).push(format!(" AND {key}="));
+        q.sort.push_history_key(&mut sql, &after.key);
+        sql.push(" AND start_s>CASE WHEN series.id=")
+            .push_bind(after.series_id)
+            .push(" THEN ")
+            .push_bind(after.start_s)
+            .push(" ELSE ")
+            .push_bind(i64::MIN)
+            .push(" END LIMIT 1),");
+    }
+    sql.push(format!(
+        "(SELECT {key} FROM observations WHERE series_id=series.id"
+    ));
+    if let Some(after) = &q.after {
+        sql.push(format!(" AND {key} {op} "));
+        q.sort.push_history_key(&mut sql, &after.key);
+    }
+    sql.push(format!(" ORDER BY {key} {dir} LIMIT 1)"));
+    if q.after.is_some() {
+        sql.push(")");
+    }
+    sql.push(" AS head FROM series WHERE id IN (SELECT value FROM json_each(").push_bind(ids)
+        .push(format!("))) SELECT id,head FROM heads WHERE head IS NOT NULL ORDER BY head {dir},id LIMIT {PAGE_CANDIDATES}"));
+    sql.build().fetch_all(conn).await
+}
+
+async fn history_group(
+    conn: &mut sqlx::SqliteConnection,
+    sort: Sort,
+    id: i64,
+    key: &str,
+    value: &CursorKey,
+    after_start: Option<i64>,
+    limit: usize,
+) -> Result<Vec<HistoryRow>, sqlx::Error> {
+    let mut sql = QueryBuilder::<Sqlite>::new(format!(
+        "SELECT {HISTORY_COLUMNS} FROM observations WHERE series_id="
+    ));
+    sql.push_bind(id).push(format!(" AND {key}="));
+    sort.push_history_key(&mut sql, value);
+    if let Some(start) = after_start {
+        sql.push(" AND start_s>").push_bind(start);
+    }
+    sql.push(" ORDER BY start_s LIMIT ").push_bind(limit as i64);
+    sql.build_query_as().fetch_all(conn).await
+}
+
+async fn history_candidates(
+    conn: &mut sqlx::SqliteConnection,
+    q: &HistoryRequest,
+    id: i64,
+    head: &CursorKey,
+    key: &str,
+) -> Result<Vec<HistoryRow>, sqlx::Error> {
+    let (dir, op) = q.direction();
+    if q.sort == Sort::Start {
+        let inclusive = if q.desc { "<=" } else { ">=" };
+        let mut sql = QueryBuilder::<Sqlite>::new(format!(
+            "SELECT {HISTORY_COLUMNS} FROM observations WHERE series_id="
+        ));
+        sql.push_bind(id).push(format!(" AND start_s {inclusive} "));
+        q.sort.push_history_key(&mut sql, head);
+        sql.push(format!(" ORDER BY start_s {dir} LIMIT {PAGE_CANDIDATES}"));
+        return sql.build_query_as().fetch_all(conn).await;
+    }
+    let after_start = q
+        .after
+        .as_ref()
+        .filter(|a| a.series_id == id && history_key_cmp(head, &a.key, false) == Ordering::Equal)
+        .map(|a| a.start_s);
+    // First group in ASC start order (including a possibly partial cursor tie).
+    let mut rows = history_group(conn, q.sort, id, key, head, after_start, PAGE_CANDIDATES).await?;
+    let remaining = PAGE_CANDIDATES - rows.len();
+    if remaining == 0 {
+        return Ok(rows);
+    }
+    // Same-direction key/start lets SQLite use the single composite index in
+    // either direction without sorting an arbitrarily large repeated value.
+    let mut sql = QueryBuilder::<Sqlite>::new(format!(
+        "SELECT {HISTORY_COLUMNS} FROM observations WHERE series_id="
+    ));
+    sql.push_bind(id).push(format!(" AND {key} {op} "));
+    q.sort.push_history_key(&mut sql, head);
+    sql.push(format!(" ORDER BY {key} {dir},start_s {dir} LIMIT "))
+        .push_bind(remaining as i64);
+    let mut tail: Vec<HistoryRow> = sql.build_query_as().fetch_all(&mut *conn).await?;
+    if q.desc && tail.len() == remaining {
+        // Every earlier group was retrieved in full. Only the final group's
+        // cut may be arbitrary; replace it with its first ASC-start suffix.
+        // This is a bounded indexed seek even when millions have equal keys.
+        let boundary = q.sort.history_row_key(tail.last().unwrap());
+        let count = tail
+            .iter()
+            .rev()
+            .take_while(|r| {
+                history_key_cmp(&q.sort.history_row_key(r), &boundary, false) == Ordering::Equal
+            })
+            .count();
+        tail.truncate(tail.len() - count);
+        tail.extend(history_group(conn, q.sort, id, key, &boundary, None, count).await?);
+    }
+    rows.extend(tail);
+    Ok(rows)
+}
+
+fn compare_history(
+    a: &(HistoryRow, CursorKey),
+    b: &(HistoryRow, CursorKey),
+    desc: bool,
+) -> Ordering {
+    history_key_cmp(&a.1, &b.1, desc).then_with(|| (a.0.0, a.0.1).cmp(&(b.0.0, b.0.1)))
+}
+
 async fn history_page(store: &Store, q: &HistoryRequest) -> Result<Page, sqlx::Error> {
-    const LIMIT: i64 = 101;
     let mut tx = store.reader_pool().begin().await?;
     let ids = permitted_ids(&mut tx, &q.ids).await?;
-    // Each series has a composite primary key (series_id,start_s). Seek its
-    // first eligible interval, not a global sort over millions of values.
-    // If a series' head is behind the first 101 heads, no row in that series
-    // can enter this page. Retrieve at most 101 rows from at most 101 series.
-    let (direction, op, offset, initial) = if q.desc {
-        ("DESC", "<=", -1_i64, i64::MAX)
+    let mut rows = if let Some(expression) = q.sort.metadata_expression() {
+        history_metadata(&mut tx, ids, q, expression).await?
     } else {
-        ("ASC", ">=", 1_i64, i64::MIN)
+        let key = q.sort.observation_expression();
+        let heads = history_heads(&mut tx, ids, q, key).await?;
+        let mut rows: Vec<(HistoryRow, CursorKey)> = Vec::with_capacity(2 * PAGE_CANDIDATES);
+        for h in heads {
+            let id: i64 = h.try_get(0)?;
+            let head = q.sort.read_history_key(&h, 1)?;
+            // Heads are already sorted. Once this head cannot precede the
+            // current last candidate, no later series can contribute. In
+            // particular a large common status/value group needs only one
+            // series page, not 101 equal-key pages.
+            if rows.len() == PAGE_CANDIDATES
+                && let Some((last, last_key)) = rows.last()
+                && history_key_cmp(&head, last_key, q.desc).then_with(|| id.cmp(&last.0))
+                    == Ordering::Greater
+            {
+                break;
+            }
+            rows.extend(
+                history_candidates(&mut tx, q, id, &head, key)
+                    .await?
+                    .into_iter()
+                    .map(|r| {
+                        let key = q.sort.history_row_key(&r);
+                        (r, key)
+                    }),
+            );
+            rows.sort_unstable_by(|a, b| compare_history(a, b, q.desc));
+            rows.truncate(PAGE_CANDIDATES);
+        }
+        rows
     };
-    let bound = q.after.as_ref().map_or(initial, |c| c.start_s);
-    let tied_id = q.after.as_ref().map_or(i64::MIN, |c| c.series_id);
-    let sql=format!("WITH heads AS MATERIALIZED (
-      SELECT id,(SELECT start_s FROM observations WHERE series_id=series.id
-          AND start_s {op} CASE WHEN ?2 AND series.id<=?3 THEN ?4 ELSE ?5 END
-          ORDER BY start_s {direction} LIMIT 1) AS head
-      FROM series WHERE id IN (SELECT value FROM json_each(?1)))
-      SELECT id,head FROM heads WHERE head IS NOT NULL ORDER BY head {direction},id ASC LIMIT {LIMIT}");
-    let heads = sqlx::query_as::<_, (i64, i64)>(AssertSqlSafe(sql))
-        .bind(ids)
-        .bind(q.after.is_some())
-        .bind(tied_id)
-        .bind(bound.saturating_add(offset))
-        .bind(bound)
-        .fetch_all(&mut *tx)
-        .await?;
-    let rows_sql=format!("SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM observations
-       WHERE series_id=? AND start_s {op} ? ORDER BY start_s {direction} LIMIT {LIMIT}");
-    let mut rows: Vec<HistoryRow> = Vec::with_capacity(heads.len() * LIMIT as usize);
-    for (id, head) in heads {
-        rows.extend(
-            sqlx::query_as::<_, HistoryRow>(AssertSqlSafe(rows_sql.as_str()))
-                .bind(id)
-                .bind(head)
-                .fetch_all(&mut *tx)
-                .await?,
-        );
-    }
-    rows.sort_unstable_by(|a, b| {
-        let t = if q.desc { b.1.cmp(&a.1) } else { a.1.cmp(&b.1) };
-        t.then_with(|| a.0.cmp(&b.0))
-    });
-    let more = rows.len() >= LIMIT as usize;
-    rows.truncate((LIMIT - 1) as usize);
+    rows.sort_unstable_by(|a, b| compare_history(a, b, q.desc));
+    let more = rows.len() >= PAGE_CANDIDATES;
+    rows.truncate(PAGE_CANDIDATES - 1);
     let next = if more {
-        rows.last().map(|r| Cursor {
-            key: CursorKey::Integer(r.1),
+        let (r, key) = rows.last().expect("full page");
+        Some(Cursor {
+            key: match key {
+                CursorKey::Integer(i) => CursorKey::Integer(*i),
+                CursorKey::Number(n) => CursorKey::Number(*n),
+                CursorKey::Text(s) => CursorKey::Text(s.clone()),
+                CursorKey::Null => CursorKey::Null,
+                CursorKey::Invalid(_) => unreachable!("stored key"),
+            },
             series_id: r.0,
             start_s: r.1,
         })
@@ -595,7 +942,7 @@ async fn history_page(store: &Store, q: &HistoryRequest) -> Result<Page, sqlx::E
     let mut legacy_rows = Vec::new();
     let rows = rows
         .into_iter()
-        .map(|(id, start, end, value, estimated, written, legacy)| {
+        .map(|((id, start, end, value, estimated, written, legacy), _)| {
             if legacy == 1 {
                 legacy_rows.push(LegacyRow {
                     series_id: id,
@@ -624,8 +971,12 @@ edges AS (
  SELECT series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified FROM stored
  UNION ALL SELECT series_id,lo,hi,NULL,NULL,NULL,NULL FROM gaps WHERE lo<hi
 ), labeled AS (
- SELECT spans.*,area||CASE WHEN to_area='' THEN '' ELSE ' → '||to_area END AS place,source,variant,
- CASE WHEN grid_interval_unverified=1 THEN 'Unverified legacy' WHEN estimated=0 THEN 'Recorded' WHEN estimated=1 THEN 'Estimated' ELSE 'Missing' END AS status
+ SELECT spans.*,area||CASE WHEN to_area='' THEN '' ELSE ' → '||to_area END AS place,source,variant,unit,
+ CASE WHEN grid_interval_unverified=1 THEN 'Unverified legacy' WHEN estimated=0 THEN 'Recorded' WHEN estimated=1 THEN 'Estimated' ELSE 'Missing' END AS status,
+ CASE WHEN measure='exchange_rate' AND area_kind='currency' THEN
+   (SELECT start_s FROM observations WHERE series_id=selected.id
+      AND start_s<=unixepoch() AND estimated=0 AND grid_interval_unverified=0
+    ORDER BY start_s DESC LIMIT 1) END AS latest_start_s
  FROM spans JOIN selected ON selected.id=series_id
 )";
 async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
@@ -684,7 +1035,7 @@ async fn observations(store: &Store, q: &Request) -> Result<Page, ApiError> {
         ));
         if items.len() == limit && rows.len() > limit {
             let key = match q.sort {
-                Sort::Start | Sort::Written => r
+                Sort::Start | Sort::Written | Sort::Latest => r
                     .try_get::<Option<i64>, _>(7)?
                     .map_or(CursorKey::Null, CursorKey::Integer),
                 Sort::Value => r
@@ -905,6 +1256,54 @@ mod tests {
             }
         }
     }
+    #[tokio::test]
+    async fn history_every_sort_matches_bounded_actual_rows_across_tie_boundaries() {
+        let store = fixture().await;
+        sqlx::raw_sql("INSERT INTO series VALUES(3,'exchange_rate','currency','SEK','','','ecb','SEK/EUR'),(4,'physical_flow','border','SE3','SE4','other','svk','MW'),(5,'day_ahead_price','zone','FR','','','unknown','EUR/MWh');
+        WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<302)
+        INSERT INTO observations(series_id,start_s,end_s,value,estimated,written_s,grid_interval_unverified)
+        SELECT s.id,i*90,i*90+60,CASE i WHEN 0 THEN 100.125 WHEN 302 THEN -5.25 ELSE 0.0 END,
+           CASE WHEN i%7=0 THEN 1 ELSE 0 END,CASE WHEN i=0 THEN 1000 ELSE 500 END,
+           CASE WHEN i%9=0 THEN 1 ELSE 0 END FROM n,series s WHERE s.id IN(3,4,5);").execute(store.reader_pool()).await.unwrap();
+        for sort in [
+            "start", "area", "source", "variant", "value", "unit", "status", "written", "latest",
+        ] {
+            for desc in [false, true] {
+                let expected: Request=serde_json::from_value(json!({"ids":[1,2,3,4,5,9876],"from":0,"to":30000,"sort":sort,"desc":desc,"export":true})).unwrap();
+                let expected = observations(&store, &expected).await.unwrap()["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| !r[3].is_null())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut req: HistoryRequest =
+                    serde_json::from_value(json!({"ids":[1,2,3,4,5,9876],"sort":sort,"desc":desc}))
+                        .unwrap();
+                let mut actual = Vec::new();
+                loop {
+                    req.validate_cursor().unwrap();
+                    let page =
+                        serde_json::to_value(history_page(&store, &req).await.unwrap()).unwrap();
+                    let observed = page["rows"].as_array().unwrap();
+                    assert!(observed.len() <= 100);
+                    assert!(observed.iter().all(|r| r[0] != 5 && r[3].is_number()));
+                    actual.extend(observed.iter().cloned());
+                    assert!(
+                        actual.len() <= expected.len(),
+                        "{sort} {desc}: duplicate rows"
+                    );
+                    if page["next"].is_null() {
+                        break;
+                    }
+                    assert!(!observed.is_empty());
+                    req.after = serde_json::from_value(page["next"].clone()).unwrap();
+                }
+                assert_eq!(actual, expected, "{sort} {desc}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn coverage_ignores_row_filters_and_clips_overlap() {
         let store = fixture().await;

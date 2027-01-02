@@ -31,7 +31,17 @@ const date = (value: string | null) =>
 const time = (value: string | null) => (value && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : '');
 const number = (value: string | null) =>
   value !== null && value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : undefined;
-const sorts: ExplorerSortKey[] = ['start', 'area', 'source', 'variant', 'value', 'status', 'written'];
+const sorts: ExplorerSortKey[] = [
+  'start',
+  'area',
+  'source',
+  'variant',
+  'value',
+  'unit',
+  'status',
+  'written',
+  'latest',
+];
 const qualities = ['Recorded', 'Estimated', 'Unverified legacy', 'Missing'];
 function values(params: URLSearchParams, name: string): string[] | null {
   if (!params.has(name)) return null;
@@ -61,6 +71,9 @@ export function readExplorerRoute(url: URL): ExplorerFilters {
   // day must not unexpectedly broaden a shared link to all dates.
   f.invalidDay = !!p.get('date') && !f.day;
   f.desc = p.get('order') !== 'asc';
+  const sort = p.get('sort') as ExplorerSortKey;
+  f.sort = sorts.includes(sort) ? sort : 'start';
+  if (f.sort === 'latest' && f.measure !== 'exchange_rate') f.sort = 'start';
   if (!f.day && !f.invalidDay) return f;
   f.start = time(p.get('dataFrom'));
   f.end = time(p.get('dataUntil'));
@@ -72,8 +85,6 @@ export function readExplorerRoute(url: URL): ExplorerFilters {
   f.high = number(p.get('max'));
   const status = p.get('status') || '';
   f.quality = qualities.includes(status) ? status : '';
-  const sort = p.get('sort') as ExplorerSortKey;
-  f.sort = sorts.includes(sort) ? sort : 'start';
   return f;
 }
 function writeValues(params: URLSearchParams, name: string, selected: string[] | null) {
@@ -100,8 +111,8 @@ export function writeExplorerRoute(url: URL, filters: ExplorerFilters | null) {
     if (filters.low !== undefined && Number.isFinite(filters.low)) p.set('min', String(filters.low));
     if (filters.high !== undefined && Number.isFinite(filters.high)) p.set('max', String(filters.high));
     if (filters.quality) p.set('status', filters.quality);
-    if (filters.sort !== 'start') p.set('sort', filters.sort);
   }
+  if (filters.sort !== 'start') p.set('sort', filters.sort);
   if (!filters.desc) p.set('order', 'asc');
 }
 // Free text is intentionally local to this tab, not a link that can expose a

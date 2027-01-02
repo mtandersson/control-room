@@ -269,7 +269,7 @@ issues; running these smokes does not close those issues.
 
   For #406, rehearse from the exact published `v0.9.0` (schema 4) and latest
   previous compatible release (for example `v0.10.0`, schema 5) to the exact
-  candidate (schema 6 after #439). Pull each **platform manifest digest**
+  candidate (schema 6 after #439, schema 7 after #452). Pull each **platform manifest digest**
   independently, verify its published CI/revision, and make both Git revisions
   available locally. The reusable rehearsal verifies the pulled image labels,
   known schema lengths and unchanged previously shipped migrations. It expects
@@ -298,7 +298,9 @@ issues; running these smokes does not close those issues.
   backup (or stopped pre-upgrade snapshot for same-schema rehearsal), two
   byte-stable read-only restarts, qualified vs legacy/denied raw values and
   source credit, and rollback into a separate volume while preserving the
-  upgraded one until verification. For schema 6 it also confirms the new
+  upgraded one until verification. Schema 7 verifies all three explorer sort
+  indexes; the previous schema 6 image must restore its retained snapshot.
+  For schema 6 or later it also confirms the new
   cooldown table is initially empty, seeds each invented state (known finite
   deadline, known maximum deadline, unresolved reservation with the same
   maximum second but different uncertainty) in a separate disposable stopped

@@ -64,5 +64,5 @@ test('all-first measures include every unit, area, source and variant; latest da
 
 test('clearing a date retains series filters and resets incompatible day-only filters',()=>{
   const cleared=clearExplorerDay(saved);
-  assert.deepEqual(cleared,{...saved,day:'',start:'',end:'',quality:'',search:'',low:undefined,high:undefined,sort:'start',desc:true});
+  assert.deepEqual(cleared,{...saved,day:'',start:'',end:'',quality:'',search:'',low:undefined,high:undefined});
 });

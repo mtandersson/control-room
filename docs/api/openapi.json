@@ -378,10 +378,10 @@
       "post": {
         "tags": [],
         "summary": "Browse all stored observation dates",
-        "description": "At most 100 raw stored intervals. There are no synthetic gap rows, full\ncounts, coverage or all-history CSV exports. Sort by start date only. No\nsource is contacted and no data is changed.",
+        "description": "At most 100 raw stored intervals. There are no synthetic gap rows, full\ncounts, coverage or all-history CSV exports. Sort any column; every row\nhas a stored value and write time, including estimated and legacy rows.\nNo source is contacted and no data is changed.",
         "operationId": "getStoredHistory",
         "requestBody": {
-          "description": "The chosen series and chronological cursor.",
+          "description": "The chosen series, sort and pagination cursor.",
           "content": {
             "application/json": {
               "schema": {
@@ -3765,7 +3765,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Cursor",
-                "description": "`next` from the last history page, with the same IDs and direction.\nIts key must equal the interval start. Null or omitted begins browsing."
+                "description": "`next` from the last history page, with the same IDs and sort/direction.\nNull or omitted begins browsing."
               },
               {
                 "type": "null"
@@ -3774,7 +3774,7 @@
           },
           "desc": {
             "type": "boolean",
-            "description": "Latest first when true; oldest first otherwise. Ties use series ID."
+            "description": "Largest or latest first. Nulls last; ties by series ID and interval start."
           },
           "ids": {
             "type": "array",
@@ -3785,6 +3785,10 @@
             "description": "1 to 4096 series, using catalogue IDs. Unavailable IDs are ignored.",
             "maxItems": 4096,
             "minItems": 1
+          },
+          "sort": {
+            "$ref": "#/components/schemas/StoredSort",
+            "description": "Sort column. Omitted retains the original chronological order."
           }
         },
         "additionalProperties": false
@@ -3956,15 +3960,17 @@
       },
       "StoredSort": {
         "type": "string",
-        "description": "What the rows are ordered by. Ties are in series and time order.\n\n- `start`: when the value begins to apply.\n- `area`: the area, or both zones of a border.\n- `source`: the provider.\n- `variant`: type of production or measure of capacity.\n- `value`: the value.\n- `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.\n- `written`: when the value was stored.",
+        "description": "What the rows are ordered by. Ties are in series and time order.\n\n- `start`: when the value begins to apply.\n- `area`: the area, or both zones of a border.\n- `source`: the provider.\n- `variant`: type of production or measure of capacity.\n- `value`: raw numeric value in the unit of its series.\n- `unit`: the unit of the series.\n- `latest`: the latest recorded exchange-rate interval start, if any.\n- `status`: `Estimated`, `Unverified legacy`, `Missing` or `Recorded`.\n- `written`: when the value was stored.",
         "enum": [
           "start",
           "area",
           "source",
           "variant",
           "value",
+          "unit",
           "status",
-          "written"
+          "written",
+          "latest"
         ]
       },
       "StoredSummary": {

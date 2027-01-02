@@ -1088,14 +1088,17 @@ The Data explorer starts with all series for the chosen measure and all stored
 intervals in chronological order, newest first. Unit, area (or currency),
 source and variant are optional narrowing filters; table values retain native
 units. An optional UTC date selects the existing bounded 24-hour view, with
-coverage, missing intervals, value filters, other sort columns and CSV export.
+coverage, missing intervals, value/status/search filters and CSV export. All
+columns sort globally in either all-dates or dated views, with the same
+series/time tie order and nulls last. Mixed units sort raw numbers only.
 Clearing that date restores all history without fabricating missing rows or
 calculating unbounded coverage. The history endpoint returns at most 100
-actual raw intervals using a composite chronological cursor and primary-key
-seeks, including original estimates and legacy flags. For a common native unit
+actual raw intervals using composite sort-key/series/time cursors and indexed
+per-series seeks, including original estimates and legacy flags. Clearing the
+date keeps the sort and direction, and resets date-only observation filters. For a common native unit
 and at most eight selected series the all-dates chart plots the first 500
 loaded raw intervals in the current table order, with an explicit observed
-UTC span and counts; paging extends it up to that cap without more chart
+UTC span and counts; paging supplies more intervals up to that cap without more chart
 requests. Legacy intervals and uncovered time break lines, and the graph is
 not a coverage summary. Latest recorded exchange
 rate dates are optional navigation links. Structured filters are encoded in

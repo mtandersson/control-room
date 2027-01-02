@@ -108,8 +108,6 @@ export function clearExplorerDay(filters: ExplorerFilters): ExplorerFilters {
     search: '',
     low: undefined,
     high: undefined,
-    sort: 'start',
-    desc: filters.sort === 'start' ? filters.desc : true,
   };
 }
 

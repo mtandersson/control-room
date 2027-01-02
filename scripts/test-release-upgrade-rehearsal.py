@@ -77,10 +77,16 @@ class Safety(unittest.TestCase):
 
 class CooldownFixture(unittest.TestCase):
     def test_separate_cooldown_copy_preserves_history_and_never_overwrites(self):
+        self.check_version(6)
+
+    def test_schema_seven_keeps_cooldown_and_requires_explorer_indexes(self):
+        self.check_version(7)
+
+    def check_version(self, version):
         # Exercise the actual shipped migrations, not a duplicated table DDL.
         paths = sorted((rehearsal.ROOT/"src/migrations").glob("*.sql"))
-        scripts = [p.read_text() for p in paths[:6]]
-        self.assertEqual(len(scripts), 6)
+        scripts = [p.read_text() for p in paths[:version]]
+        self.assertEqual(len(scripts), version)
         with tempfile.TemporaryDirectory() as work:
             source = Path(work)/"source.sqlite"
             rehearsal.fixture(source, scripts[:4])
@@ -89,10 +95,10 @@ class CooldownFixture(unittest.TestCase):
                 for migration in scripts[4:]:
                     db.executescript(migration)
                 with db:
-                    db.execute("PRAGMA user_version=6")
+                    db.execute(f"PRAGMA user_version={version}")
                     db.executemany("INSERT INTO schema_migrations VALUES(?,?,?)",
-                                   [(v, rehearsal.START, "fixture") for v in (5,6)])
-            self.assertEqual(rehearsal.inspect(source, 6), expected)
+                                   [(v, rehearsal.START, "fixture") for v in range(5,version+1)])
+            self.assertEqual(rehearsal.inspect(source, version), expected)
             self.assertEqual(rehearsal.cooldown_rows(source), [])
             before = rehearsal.digest(source)
             for state, row in rehearsal.COOLDOWN_STATES:
@@ -100,7 +106,7 @@ class CooldownFixture(unittest.TestCase):
                     seeded = Path(work)/f"seeded-{state}.sqlite"
                     rehearsal.cooldown_fixture(source, seeded, row)
                     self.assertEqual(rehearsal.digest(source), before)
-                    self.assertEqual(rehearsal.inspect(seeded, 6), expected)
+                    self.assertEqual(rehearsal.inspect(seeded, version), expected)
                     self.assertEqual(rehearsal.cooldown_rows(seeded), [row])
                     seeded_before = rehearsal.digest(seeded)
                     with self.assertRaisesRegex(RuntimeError, "new stopped synthetic copy"):

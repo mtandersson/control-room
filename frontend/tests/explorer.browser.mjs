@@ -29,6 +29,10 @@ const at=(d,time='06:00')=>Date.parse(d+'T'+time+'Z')/1000;
 const rate=(id,area,unit,date,source='ecb')=>({...row(id,'exchange_rate',area,source,'',unit),area_kind:'currency',latest_start_s:at(date,'00:00')});
 original.push(row(10,'physical_flow','AT','a','','MW','CH'),rate(8,'SEK','SEK/EUR',newDay),rate(9,'GBP','EUR/GBP',newDay),rate(11,'UAH','EUR/UAH',day,'nbu'));
 let catalog=original;
+const keyFor=(q,r)=>{const s=catalog.find(s=>s.id===r[0]);switch(q.sort??'start'){
+ case 'start':return r[1];case 'area':return s.to_area?s.area+' → '+s.to_area:s.area;case 'source':return s.source;case 'variant':return s.variant;case 'value':return r[3];case 'unit':return s.unit;case 'status':return r[4]?'Estimated':'Recorded';case 'written':return r[5];case 'latest':return s.latest_start_s??null; }};
+const compare=(a,b,desc)=>a===b?0:a===null?1:b===null?-1:(a<b?-1:1)*(desc?-1:1);
+const sortHistory=(q,rows)=>rows.sort((a,b)=>compare(keyFor(q,a),keyFor(q,b),q.desc)||a[0]-b[0]||a[1]-b[1]);
 const valueFor=q=>q.from===at(oldDay)?777:q.from===at(newDay)?888:q.from===at(day)?42:17;
 const answer=(requestId,value)=>call('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(value)).toString('base64')});
 ws.addEventListener('message',event=>{
@@ -52,12 +56,13 @@ ws.addEventListener('message',event=>{
       if(kind==='history'){
         if(manyHistory && q.ids.every(id=>[8,9,11,12].includes(id))){
           const all=q.ids.flatMap(id=>Array.from({length:601},(_,i)=>{const latest=catalog.find(s=>s.id===id).latest_start_s;const start=latest-(i+Math.floor(i/5)*2)*86400;return [id,start,start+86400,(id===8?11.33:id===9?1.19:0.007)-i*0.0001,i%10===1?1:0,start];}));
-          all.sort((a,b)=>(q.desc?b[1]-a[1]:a[1]-b[1])||a[0]-b[0]);
+          sortHistory(q,all);
           const offset=q.after?all.findIndex(r=>r[0]===q.after.series_id&&r[1]===q.after.start_s)+1:0, rows=all.slice(offset,offset+100), last=rows.at(-1);
-          await answer(requestId,{rows,legacy_rows:[],next:offset+100<all.length?{key:last[1],series_id:last[0],start_s:last[1]}:null});return;
+          await answer(requestId,{rows,legacy_rows:[],next:offset+100<all.length?{key:keyFor(q,last),series_id:last[0],start_s:last[1]}:null});return;
         }
         const rates=q.ids.every(id=>[8,9,11,12].includes(id));
-        const rows=rates?q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const start=series.latest_start_s;return [id,start,start+86400,id===8?11.33:id===9?1.19:0.007,0,start];}).sort((a,b)=>(q.desc?b[1]-a[1]:a[1]-b[1])||a[0]-b[0]):[[q.ids[0],at(day),at(day)+900,17,0,at(day)]];
+        const rows=rates?q.ids.map(id=>{const series=catalog.find(s=>s.id===id);const start=series.latest_start_s;return [id,start,start+86400,id===8?11.33:id===9?1.19:0.007,0,start];}):[[q.ids[0],at(day),at(day)+900,17,0,at(day)]];
+        sortHistory(q,rows);
         await answer(requestId,{rows,legacy_rows:[],next:null});return;
       }
       if(q.ids.every(id=>[8,9,11,12].includes(id))){
@@ -149,6 +154,19 @@ try{
   assert.match(await text('.explorer tbody tr:nth-child(2)'),/SEK.*11\.33.*SEK\/EUR.*Recorded/);
   assert.match(await text('.explorer tbody tr:last-child'),/GBP.*1\.19.*EUR\/GBP.*Recorded/);
   assert.equal(new URLSearchParams(await evaluate('location.search')).get('measure'),'exchange_rate');
+  // Every displayed header is a real server-side sort across all dates. The
+  // mixed-unit value column is explicitly raw, not a converted comparison.
+  const sortHeader=label=>`[...document.querySelectorAll('.explorer th button')].find(e=>e.textContent.trim().startsWith(${JSON.stringify(label)}))`;
+  async function sortBy(label,sort,desc){
+    const count=histories.length;await click(sortHeader(label));await waitFor(()=>histories.length>count,'all-history sort request');
+    await until(`${sortHeader(label)}.parentElement.getAttribute('aria-sort')===${JSON.stringify(desc?'descending':'ascending')}`);
+    assert.equal(histories.at(-1).sort??'start',sort);assert.equal(histories.at(-1).desc,desc);assert.equal(histories.at(-1).after,null);
+    const params=new URLSearchParams(await evaluate('location.search'));assert.equal(params.get('sort')??'start',sort);assert.equal(params.get('order')??'desc',desc?'desc':'asc');
+  }
+  for(const [label,sort] of [['Area','area'],['Source','source'],['Variant','variant'],['Value (raw)','value'],['Unit','unit'],['Status','status'],['Written','written'],['Latest recorded date','latest']]){await sortBy(label,sort,false);await sortBy(label,sort,true);}
+  await sortBy('Value (raw)','value',false);await until(`document.querySelector('.explorer tbody td:nth-child(5)')?.textContent.trim()==='0.007'`);
+  await call('Page.reload',{ignoreCache:true});await until(`document.querySelector('.explorer tbody td:nth-child(5)')?.textContent.trim()==='0.007'`);assert.equal(histories.at(-1).sort,'value');assert.equal(histories.at(-1).desc,false);
+  await sortBy('Interval','start',false);await sortBy('Interval','start',true);
   // Tall desktop fills the remaining viewport, even with no comparable
   // chart; a single currency restores a genuine chart from the loaded page.
   const tableGeometry=()=>evaluate(`(()=>{const s=document.querySelector('.explorer .scroll'),r=s.getBoundingClientRect(),m=document.querySelector('main').getBoundingClientRect(),h=s.querySelector('th');return{top:r.top+scrollY,height:r.height,bottom:m.bottom+scrollY,viewport:innerHeight,max:parseFloat(getComputedStyle(s).maxHeight),tableScroll:s.scrollHeight,sticky:getComputedStyle(h).position,headTop:h.getBoundingClientRect().top-r.top,docWidth:document.documentElement.scrollWidth,client:document.documentElement.clientWidth};})()`);
@@ -169,6 +187,17 @@ try{
   await evaluate(`document.querySelector('.explorer .scroll').scrollTop=999999`);
   await until(`document.querySelectorAll('.explorer tbody tr').length===200 && document.querySelector('.history-preview')?.textContent.includes('200 plotted intervals')`);
   assert.notEqual(await text('.history-preview .section-header span'),caption,'older page extends the actual preview range');
+  // Sort a long series by value then request a second page. The mock returns
+  // the globally sorted page, with its typed numeric key; the UI must append
+  // in server order and not reuse the previous chronological cursor.
+  await sortBy('Value','value',false);await until(`document.querySelectorAll('.explorer tbody tr').length===100`);
+  await evaluate(`document.querySelector('.explorer .scroll').scrollTop=999999`);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===200`);
+  const sorted=await evaluate(`[...document.querySelectorAll('.explorer tbody td:nth-child(5)')].map(e=>Number(e.textContent))`);
+  assert.ok(sorted.every((v,i)=>!i||v>=sorted[i-1]));assert.equal(histories.at(-1).sort,'value');assert.equal(histories.at(-1).after.key,sorted[99]);
+  await sortBy('Interval','start',false);await sortBy('Interval','start',true);
+  await until(`document.querySelectorAll('.explorer tbody tr').length===100`);
+  await evaluate(`document.querySelector('.explorer .scroll').scrollTop=999999`);await until(`document.querySelectorAll('.explorer tbody tr').length===200`);
   const scrolled=await tableGeometry();assert.ok(Math.abs(scrolled.headTop)<3,'sticky header stays in scroll viewport');
   assert.equal(charts.length,0,'preview only consumes raw loaded history pages, no chart API');
   await call('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
@@ -278,13 +307,13 @@ try{
   await waitFor(()=>held.some(r=>r.kind==='chart')&&held.some(r=>r.kind==='page'),'held day before clear');
   await click(btn('All dates'));
   await rowReady(17);
-  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,after:null});
+  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,sort:'value',after:null});
   let clearedParams=new URLSearchParams(await evaluate('location.search'));
-  assert.equal(clearedParams.get('measure'),'generation');assert.equal(clearedParams.get('unit'),'MW');assert.equal(clearedParams.get('dataArea'),'SE4');assert.equal(clearedParams.get('source'),'b');assert.equal(clearedParams.get('variant'),'solar');
-  for(const key of ['date','dataFrom','dataUntil','status','min','max','sort'])assert.equal(clearedParams.has(key),false);
+  assert.equal(clearedParams.get('measure'),'generation');assert.equal(clearedParams.get('unit'),'MW');assert.equal(clearedParams.get('dataArea'),'SE4');assert.equal(clearedParams.get('source'),'b');assert.equal(clearedParams.get('variant'),'solar');assert.equal(clearedParams.get('sort'),'value');
+  for(const key of ['date','dataFrom','dataUntil','status','min','max'])assert.equal(clearedParams.has(key),false);
   hold=()=>false;await releaseHeld();await delay(200);assert.equal(await valueText(),'17');
   await call('Page.reload',{ignoreCache:true});await rowReady(17);
-  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,after:null});
+  assert.deepEqual(histories.at(-1),{ids:[6],desc:true,sort:'value',after:null});
   await call('Page.navigate',{url:savedLink});await until(`document.querySelector('${dateSelector}')?.value===${JSON.stringify(day)}`);
   await set('.explorer input[type=search]','sample');await assertSaved();
   // The selected source disappears while another view is open. Do not broaden
@@ -327,6 +356,12 @@ try{
   assert.equal(await evaluate(`document.querySelector('${dateSelector}').value`),'');
   assert.equal(await evaluate('document.querySelector(".filter-notice")===null'),true);
   assert.match(await text('.active-filters'),/Physical flows · MW/);
+  // A native touch can sort a horizontally scrolled all-date column.
+  const touch=await evaluate(`(()=>{const b=${sortHeader('Value')};b.scrollIntoView({block:'center',inline:'center'});const r=b.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+  assert.ok(touch.hit&&touch.x>=0&&touch.x<320&&touch.y>=0&&touch.y<568,JSON.stringify(touch));
+  await call('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:touch.x,y:touch.y,id:1}]});await call('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await until(`${sortHeader('Value')}.parentElement.getAttribute('aria-sort')==='ascending'`);await rowReady(17);assert.equal(histories.at(-1).sort,'value');assert.equal(histories.at(-1).desc,false);
+  await click(btn('Reset filters'));await rowReady(17);assert.deepEqual(histories.at(-1),reset);
   // Return using the actual mobile Views disclosure and ensure Reset persists.
   await click('document.querySelector(".nav-toggle")');await nav('Coverage');
   await until('document.querySelector(".coverage-view")!==null');
@@ -348,5 +383,5 @@ try{
   assert.deepEqual(histories.at(-1),{ids:[8],desc:true,after:null});
   invalidParams=new URLSearchParams(await evaluate('location.search'));assert.equal(invalidParams.has('date'),false);assert.equal(invalidParams.get('unit'),'SEK/EUR');assert.equal(invalidParams.get('source'),'ecb');
   assert.deepEqual(foreign,[]);assert.deepEqual(errors,[]);
-  console.log('NOTE Explorer draws loaded all-date history, extends on paging, fills tall desktop and supports narrow outer scroll without extra chart calls; clears and reloads all history, restores structured URL and tab-local search on Reload/Back/Views, rejects stale selections/responses/exports and has reachable 320px Reset.');
+  console.log('NOTE Explorer globally sorts all visible columns in all-date history, native mobile touch, typed keyset paging and persisted sort; draws loaded all-date history, extends on paging, fills tall desktop and supports narrow outer scroll without extra chart calls; clears and reloads all history, restores structured URL and tab-local search on Reload/Back/Views, rejects stale selections/responses/exports and has reachable 320px Reset.');
 }finally{ws.close();}
