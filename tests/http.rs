@@ -42,6 +42,42 @@ async fn health_and_static_assets() {
 }
 
 #[tokio::test]
+async fn favicon_is_a_versioned_embedded_svg() {
+    use axum::http::header;
+
+    let (_, page) = get("/").await;
+    let page = String::from_utf8(page).unwrap();
+    let link = page
+        .split("<link")
+        .find(|tag| tag.starts_with(" rel=\"icon\""))
+        .expect("the index declares a favicon");
+    assert!(link.contains("type=\"image/svg+xml\""));
+    let path = link
+        .split('"')
+        .find(|value| value.starts_with("/assets/favicon-") && value.ends_with(".svg"))
+        .expect("the favicon must have a content-hashed path");
+    let response = control_room::http::secured(control_room::http::router())
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/svg+xml");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        response.headers()["cross-origin-resource-policy"],
+        "same-origin"
+    );
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        include_bytes!("../frontend/src/dashboard/assets/favicon.svg")
+    );
+}
+
+#[tokio::test]
 async fn every_zone_on_the_map_has_a_name_and_a_place() {
     use std::collections::BTreeSet;
     let geometry: Value = serde_json::from_str(include_str!(

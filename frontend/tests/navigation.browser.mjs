@@ -117,6 +117,20 @@ try{
   await call('Page.enable');await call('Runtime.enable');await call('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]});
   await screen(1440,900,false);await call('Emulation.setTouchEmulationEnabled',{enabled:false});await media('dark');await open('/?zone=SE4');
   await until(`document.querySelector('.zone-panel')!==null`);
+  // Decode the actual embedded favicon from the HTML link in both themes.
+  for (const mode of ['dark','light']) {
+    await media(mode);
+    assert.deepEqual(await evaluate(`(async()=>{
+      const link=document.querySelector('link[rel="icon"]');
+      const url=new URL(link.href),image=new Image();
+      image.src=url.href;await image.decode();
+      const response=await fetch(url.href);
+      return {local:url.origin===location.origin,kind:link.type,sizes:link.sizes.value,
+        path:/^\\/assets\\/favicon-.+\\.svg$/.test(url.pathname),status:response.status,
+        mime:response.headers.get('content-type'),width:image.naturalWidth,height:image.naturalHeight};
+    })()`),{local:true,kind:'image/svg+xml',sizes:'any',path:true,status:200,mime:'image/svg+xml',width:32,height:32});
+  }
+  await media('dark');
   const desktop=await capture('desktop');
   assert.equal(desktop.toggle,null);assert.deepEqual(desktop.buttons.map(b=>b.label),names);assert.ok(desktop.buttons.every(b=>b.box?.h>=36));
   assert.equal(await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(nav)})).position`),'static');
