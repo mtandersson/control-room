@@ -1,6 +1,7 @@
 //! The deterministic OpenAPI contract generated from the HTTP handlers.
 use super::{
-    changes, coverage, europe, explorer, history, mix, power, price_chart, sweden, trend, usual,
+    changes, coverage, europe, explorer, history, link_normal, mix, power, price_chart, sweden,
+    trend, usual,
 };
 
 // Schema generation is a developer/test facility, not a network route. It needs
@@ -52,6 +53,7 @@ fn specification() -> OpenApi {
         trend::openapi(),
         explorer::openapi(),
         history::openapi(),
+        link_normal::openapi(),
         price_chart::openapi(),
         coverage::openapi(),
     ] {

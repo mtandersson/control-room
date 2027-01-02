@@ -1023,6 +1023,27 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   stays fixed when flow reverses. Read `link.observed_peak.a_to_b.mw` or
   `link.observed_peak.b_to_a.mw` when available. Add `?at=2026-01-01T12:00:00Z`
   for a historical snapshot. Unknown IDs return 404.
+- `GET /api/v1/live/links/ES-FR/normal?source=rebase-entsoe&at=2026-01-01T12:00:00Z`
+  returns a stored-only normal band for each of the 24 completed hours before
+  that UTC boundary. With `partial=true`, include the reference for the
+  partially visible next hour (maximum 25 reference segments), still using
+  only earlier completed comparable samples and clipping the band to the
+  shown chart window. Signed MW follows the link's canonical a → b direction.
+  As with production, each day's complete local hour has equal weight,
+  regardless of 5-, 15- or 60-minute input resolution; the civil market
+  clock of side a is stated (Europe/Madrid for ES-FR). The normal median and
+  5th/95th percentiles use other dates within ±15 days of the hour's civil
+  date and its three previous annual anniversaries, only intervals completed
+  by the selected end. Ambiguous or clock-change hours, estimates, unverified
+  legacy intervals, overlapping or incomplete readings are excluded. At
+  least 30 comparable days from two seasons are needed for each hour.
+  The source must be the one exact authorized stored source identified by
+  `flow_series.source`; there is no band for mixed/unknown source history.
+  This calculation fetches nothing upstream and needs only bounded indexed
+  stored reads. Availability grows as the normal background collection retains
+  more comparable history; it does not promise a complete band for every link.
+  The actual chart preserves its native resolution and gaps, and the band is
+  a historical distribution, not a physical limit or a forecast.
 - `GET /api/v1/live/europe` has the map. `GET /api/v1/live/se` has what only
   Sweden has: consumption, settled and monthly figures, the SouthWest Link, how
   its sources are doing, and the prices of all four zones from the start of

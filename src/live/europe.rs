@@ -229,6 +229,10 @@ fn scoped_view(
             flow_series.push(FlowSeries {
                 a: &border.a,
                 b: &border.b,
+                source: chosen.entry.and_then(|e| match e.sources.as_slice() {
+                    [source] => Some(*source),
+                    _ => None,
+                }),
                 points,
             });
         }
@@ -475,6 +479,11 @@ struct FlowSeries {
     a: &'static str,
     /// The zone that positive flow enters.
     b: &'static str,
+    /// Exact registry source if the stored series has a single publisher/route.
+    /// Omitted for mixed or unknown origins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schema(value_type = String))]
+    source: Option<&'static str>,
     /// Average power in MW, oldest first, for the 30 hours up to the shown
     /// time, or 60 in zones that report late. Empty when there are none.
     points: Vec<Interval>,

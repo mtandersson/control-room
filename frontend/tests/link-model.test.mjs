@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { flowHistory, findLink, linkFrame, linkId, linkMeasures, seriesZoneForLink } from '../src/dashboard/link-model.ts';
+import { flowHistory, flowHistorySource, findLink, linkFrame, linkId, linkMeasures, seriesZoneForLink, linkNormalBands } from '../src/dashboard/link-model.ts';
 import { stepPoints, withGaps } from '../src/dashboard/model.ts';
 
 const hour = 3_600_000, now = Date.UTC(2026, 0, 1, 12);
@@ -79,4 +79,32 @@ test('zero flow has no sending direction; missing values are never invented', ()
   assert.equal(missing.share,null);
   assert.equal(missing.directional,null);
   assert.equal(linkMeasures(null).value,null);
+});
+
+test('normal flow bands require exact link, source, completed frame and qualified hourly ranges', () => {
+  const b = border(20);
+  const known = {...snapshot(b,'FI'),flow_series:[{...link,source:'fingrid',points:[point(-1,0,20)]}]};
+  assert.equal(flowHistorySource(known,link),'fingrid');
+  assert.equal(flowHistorySource(snapshot(b,'FI'),link),null);
+  assert.equal(flowHistorySource({...known,series_zone:'SE4'},link),null);
+  const hourRecord = (n,range,days=32,seasons=2) => ({start:iso(now+n*hour),end:iso(now+(n+1)*hour),range,days,seasons});
+  const answer = {...link,source_id:'fingrid',at:iso(now),partial:false,hours:[
+    hourRecord(-5,{low:-100,normal:-20,high:35}),
+    hourRecord(-4,null),
+    hourRecord(-3,{low:0,normal:0,high:0}),
+    hourRecord(-2,{low:1,normal:2,high:3},29),
+    hourRecord(-1,{low:1,normal:2,high:3},32,1),
+    hourRecord(0,{low:1,normal:2,high:3}),
+    hourRecord(-25,{low:1,normal:2,high:3}),
+  ]};
+  assert.deepEqual(linkNormalBands(answer,link,'fingrid',now), [
+    {start:iso(now-5*hour),end:iso(now-4*hour),low:-100,normal:-20,high:35},
+    {start:iso(now-3*hour),end:iso(now-2*hour),low:0,normal:0,high:0},
+  ]);
+  assert.deepEqual(linkNormalBands({...answer,partial:true},link,'fingrid',now,true).at(-1),
+    {start:iso(now),end:iso(now+hour),low:1,normal:2,high:3});
+  assert.deepEqual(linkNormalBands({...answer,partial:true},link,'fingrid',now),[]);
+  assert.deepEqual(linkNormalBands(answer,link,'svk',now),[]);
+  assert.deepEqual(linkNormalBands(answer,link,'fingrid',now-hour),[]);
+  assert.deepEqual(linkNormalBands(answer,{a:'FI',b:'SE3'},'fingrid',now),[]);
 });

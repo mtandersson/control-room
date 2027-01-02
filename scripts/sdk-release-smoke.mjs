@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { withOfflineReleaseFixture } from './release-fixture.mjs';
 import { client } from '../frontend/src/api/generated/client.gen.ts';
-import { getBasemap, getDataCoverage, getEurope, getProduction, getStoredHistory, getStoredPage, getStoredSeries, getStoredSummary, getZones } from '../frontend/src/api/generated/sdk.gen.ts';
+import { getBasemap, getDataCoverage, getEurope, getLinkNormal, getProduction, getStoredHistory, getStoredPage, getStoredSeries, getStoredSummary, getZones } from '../frontend/src/api/generated/sdk.gen.ts';
 import { ApiFailure, requireData } from '../frontend/src/api/client.ts';
 
 const signal=()=>AbortSignal.timeout(10000);
@@ -37,6 +37,9 @@ await withOfflineReleaseFixture(process.argv[2],db=>{
   const historical=await read(getEurope({query:{zone:'SE4',at,stored_only:true},signal:signal()}));
   assert.equal(Date.parse(historical.at),Date.parse(at));
   assert.equal(historical.zones.find(z=>z.id==='SE4').price,null,'do not substitute live zero for a missing historical interval');
+  const normal=await read(getLinkNormal({path:{id:'AT-CH'},query:{source:'entsoe',at:'2024-01-02T00:00:00Z',partial:true},signal:signal()}));
+  assert.equal(normal.source_id,'entsoe');assert.equal(normal.partial,true);assert.equal(normal.hours.length,25);
+  assert.ok(normal.hours.every(h=>h.range===null),'sparse stored observations do not make a historical normal');
   const coverage=await read(getDataCoverage({signal:signal()}));assert.equal(coverage.collection.offline,true);
   const list=await read(getStoredSeries({signal:signal()}));
   assert.ok(list.some(s=>s.id===1&&s.area==='AT'&&s.to_area==='CH'&&s.source==='entsoe'));

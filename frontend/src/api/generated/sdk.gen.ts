@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, ServerSentEventsResult, TDataShape } from './client/index.ts';
-import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetLinkData, GetLinkErrors, GetLinkResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredHistoryData, GetStoredHistoryErrors, GetStoredHistoryResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
+import type { GetBasemapData, GetBasemapResponses, GetDataCoverageData, GetDataCoverageErrors, GetDataCoverageResponses, GetEuropeData, GetEuropeErrors, GetEuropeResponses, GetFrequencyData, GetFrequencyErrors, GetFrequencyResponses, GetLinkData, GetLinkErrors, GetLinkNormalData, GetLinkNormalErrors, GetLinkNormalResponses, GetLinkResponses, GetMixData, GetMixErrors, GetMixResponses, GetPriceChartData, GetPriceChartErrors, GetPriceChartResponses, GetProductionData, GetProductionErrors, GetProductionResponses, GetStoredHistoryData, GetStoredHistoryErrors, GetStoredHistoryResponses, GetStoredPageData, GetStoredPageErrors, GetStoredPageResponses, GetStoredSeriesData, GetStoredSeriesErrors, GetStoredSeriesResponses, GetStoredSummaryData, GetStoredSummaryErrors, GetStoredSummaryResponses, GetSwedenData, GetSwedenErrors, GetSwedenResponses, GetTrendData, GetTrendErrors, GetTrendResponses, GetUsualData, GetUsualErrors, GetUsualResponses, GetZoneHistoryData, GetZoneHistoryErrors, GetZoneHistoryResponses, GetZonesData, GetZonesResponses, SubscribeChangesData, SubscribeChangesErrors, SubscribeChangesResponse, SubscribeChangesResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -127,6 +127,15 @@ export const getFrequency = <ThrowOnError extends boolean = false>(options?: Opt
  * Reads cached and stored data without scheduling provider requests.
  */
 export const getLink = <ThrowOnError extends boolean = false>(options: Options<GetLinkData, ThrowOnError>): RequestResult<GetLinkResponses, GetLinkErrors, ThrowOnError> => (options.client ?? client).get<GetLinkResponses, GetLinkErrors, ThrowOnError>({ url: '/api/v1/live/links/{id}', ...options });
+
+/**
+ * Get a link's stored seasonal normal flow
+ *
+ * 24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using
+ * complete measured hours of the same civil hour around other days and
+ * seasons, only before the selected boundary. No provider requests.
+ */
+export const getLinkNormal = <ThrowOnError extends boolean = false>(options: Options<GetLinkNormalData, ThrowOnError>): RequestResult<GetLinkNormalResponses, GetLinkNormalErrors, ThrowOnError> => (options.client ?? client).get<GetLinkNormalResponses, GetLinkNormalErrors, ThrowOnError>({ url: '/api/v1/live/links/{id}/normal', ...options });
 
 /**
  * Get production per month

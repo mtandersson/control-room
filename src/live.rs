@@ -21,6 +21,7 @@ mod grid;
 mod health;
 mod historical_usual;
 mod history;
+mod link_normal;
 mod mix;
 mod national;
 mod net;
@@ -270,6 +271,7 @@ pub async fn router_with_health(
                 },
             ))
             .merge(price_chart::router(store.clone()))
+            .merge(link_normal::router(store.clone()))
             .merge(history::router(store))
             .merge(sweden::router(collector.clone()))
             .merge(changes::router(collector, closing))

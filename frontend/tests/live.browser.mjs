@@ -48,7 +48,7 @@ const europe = zone => ({
   zones: Object.entries(mapPrices).map(([id, value]) => place(id, value)),
   borders: [{ ...flow('SE_1', 'SE_2', 2000, 4000), price_spread: 308.50176 }, { ...flow('SE_2', 'SE3', 5000, 6250), price_spread: 123.400764 }, { ...flow('SE3', 'SE4', 3800, 4000), price_spread: 15 }, { ...flow('FI', 'SE3', -120, 1200), price_spread: -10.234 },
     { ...flow('DE_LU', 'DK_1', -1500, 2500, 'core', null), price_spread: 0 }],
-  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20.789) }] : ['SE3','SE4'].includes(zone) ? [{ a: 'SE3', b: 'SE4', points: linkHistory(hourNow) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
+  series_zone: zone, series: points(mapPrices[zone] ?? 1), flow_series: zone === 'DE_LU' ? [{ a: 'DE_LU', b: 'DK_1', points: measured(20.789) }] : ['SE3','SE4'].includes(zone) ? [{ a: 'SE3', b: 'SE4', source:'svk', points: linkHistory(hourNow) }] : [], sources: [credit('svk', 'Invented grid operator'), credit('entsoe', 'Invented exchange')],
   rates: [{ currency: 'GBP', per_euro: 0.8, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') },
     { currency: 'SEK', per_euro: 11.25, date: '2026-01-14', status: 'ok', source: credit('ecb', 'Invented bank') }],
 });
@@ -95,12 +95,20 @@ const day = (ago, mean, partial) => ({ date: calendarDay(ago), mean, min: mean -
 const trend = zone => ({ mode: 'private-live-trend', zone,
   price: { status: 'ok', days: [day(4, -2, true), day(3, 0, false), day(2, 40, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] },
   load: { status: 'ok', days: [{ ...day(3, 7000, false), missing: 'an invented region' }, day(2, 9000, false)], note: null, sources: [credit('entsoe', 'Invented exchange')] } });
+const normalFlow = query => {
+  const at = Date.parse(query.get('at'));
+  const partial=query.get('partial')==='true';
+  return {a:'SE3',b:'SE4',at:iso(at),partial,source_id:query.get('source'),source:credit('svk','Invented normal flow'),timezone:'Europe/Stockholm',
+    hours:Array.from({length:24+Number(partial)},(_,i)=>({start:iso(at+(i-24)*HOUR),end:iso(at+(i-23)*HOUR),
+      range:i===20?null:{low:-800+i*10,normal:0+i*10,high:800+i*20},days:i===20?10:32,seasons:i===20?1:2}))};
+};
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
   '/api/v1/live/se': () => ({ body: sweden }),
   // Without a connection, the page goes by the times in the answers.
   '/api/v1/live/changes': () => ({ status: 503 }),
   '/api/v1/live/europe': query => ({ body: europe(query.get('zone')) }),
+  '/api/v1/live/links/SE3-SE4/normal': query => ({body:normalFlow(query)}),
   '/api/v1/live/production': query => ({ body: production(query.get('zone')) }),
   '/api/v1/live/usual': query => ({ body: usual(query.get('zone')) }),
   '/api/v1/live/frequency': () => ({ body: freshFrequency() }),
@@ -236,6 +244,10 @@ try {
   assert.match(await text('.link-panel .reading'), /\+3,800\s*MW\s*SE3 → SE4/);
   assert.match(await text('.link-panel .market'), /\+15 €\/MWh.*\+57,000 €\/h/);
   const panelRect = selector => evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height,getComputedStyle(e).backgroundColor]})()`);
+  await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
+  assert.match(await text('.link-panel .normal-caption'), /Normal 5–95%.*median dashed.*Europe\/Stockholm/);
+  assert.match(await text('.link-panel'), /Normal flow source: Invented normal flow/);
+  await until(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3')`);
   const linkDesktop = await panelRect('.link-panel');
   await click('.link-panel summary', 'Flow values as a table');
   assert.match(await text('.link-panel table'), /-250.*0.*No value.*2,000/s);
@@ -255,16 +267,22 @@ try {
       : read === 1 ? { ...flow('SE3','SE4',0,4000), flow:null, capacity_at_flow:null, flow_status:'unavailable', price_spread:null }
         : { ...flow('SE3','SE4',0,4000), flow:{mw:0,at,source:'svk'}, capacity_at_flow:{...maximum(4000),at}, price_spread:null };
     return {body:{ ...body,at,borders:body.borders.map(b=>b.a==='SE3'&&b.b==='SE4'?{...updated,capacity_now:{...maximum(4000),at}}:b),
-      flow_series: [{a:'SE3',b:'SE4',points:linkHistory(Date.parse(at))}] }};
+      flow_series: [{a:'SE3',b:'SE4',...(read===0&&{source:'svk'}),points:linkHistory(Date.parse(at))}] }};
   }};
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('SE4 → SE3')`);
   assert.match(await text('.link-panel .reading'), /-500\s*MW.*SE4 → SE3/);
   assert.match(await text('.link-panel'), /Last source refresh failed\./);
+  await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
+  assert.ok(requests.some(r=>r.startsWith('/api/v1/live/links/SE3-SE4/normal?') && new URL(r,app).searchParams.get('at')===iso(Math.floor(firstPastAt/HOUR)*HOUR)));
+
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('Physical flow unavailable for this time')`);
   assert.match(await text('.link-panel .market'), /Unavailable.*Unavailable/);
   assert.equal(await text('.link-panel h2'),'SE3 ↔ SE4');
+  await until(`document.querySelector('.link-panel .normal-caption')?.textContent.includes('no single comparable source')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3')`),false);
+
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('No net physical flow')`);
   assert.match(await text('.link-panel .reading'), /0\s*MW\s*No net physical flow/);
