@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.11.0](https://github.com/mtandersson/control-room/compare/v0.10.0...v0.11.0) (2027-01-02)
+
+
+### New features
+
+* compact scale choices and continuous map gradients ([4a2c8af](https://github.com/mtandersson/control-room/commit/4a2c8af3f4bf03578ae5350455994e8c84141bf7))
+* **data:** collect ECB SEK per euro reference rates ([be3eed6](https://github.com/mtandersson/control-room/commit/be3eed6cdbf83b18b690331489079197d6efa07b))
+* show preliminary normals from recent comparable days ([03ac672](https://github.com/mtandersson/control-room/commit/03ac67249059fb6d22650f8fae9b0e8e973cf5df)), refs [#457](https://github.com/mtandersson/control-room/issues/457)
+* show seasonal normal flow ranges in link history ([2d47e9e](https://github.com/mtandersson/control-room/commit/2d47e9ec06ece2af67875a3f7e74b2aac93f175a)), refs [#455](https://github.com/mtandersson/control-room/issues/455)
+* **ui:** add searchable map zone picker ([ee459b9](https://github.com/mtandersson/control-room/commit/ee459b926dc110b4c7705bcf663ab13114467f79))
+* **ui:** indicate pending normal production data ([fb83ff0](https://github.com/mtandersson/control-room/commit/fb83ff08f7d5e8899636244371834ab7efa09928))
+
+
+### Bug fixes
+
+* **ci:** install the Ubuntu 26.04 WebKit driver ([c3190fa](https://github.com/mtandersson/control-room/commit/c3190fa91fdd97393bf896c6055b435fd5324c7a))
+* **data:** restore global sorting of stored observation history ([0707f9f](https://github.com/mtandersson/control-room/commit/0707f9fc173d5157bfabf467d87c960fdffb3770))
+* **deps:** update dependency maplibre-gl to v6.23.0 ([7c17364](https://github.com/mtandersson/control-room/commit/7c17364661e54d0bd960dd1e0eb9e7ea6efa5d3c))
+* **explorer:** retain session filters across dashboard views ([0d438c9](https://github.com/mtandersson/control-room/commit/0d438c937abf432a776ed8dc095376ab80de9d6a))
+* persist direct Energinet rate-limit cooldowns ([ffb77a5](https://github.com/mtandersson/control-room/commit/ffb77a551ae62c3d32d2ed6bc27984c856e3c4f7))
+* **ui:** add Control Room favicon ([8cffaaa](https://github.com/mtandersson/control-room/commit/8cffaaa4b115a23a52f229bd749e2e986b1d0a22))
+* **ui:** browse all stored dates and persist explorer filters in links ([09cc01d](https://github.com/mtandersson/control-room/commit/09cc01d23eeb921b08159b4335c01ccdc7f67b26))
+* **ui:** plot loaded explorer history and fit remaining table viewport ([d3900e7](https://github.com/mtandersson/control-room/commit/d3900e7f86755092328750aded0797b5b994d63f))
+* **ui:** show all stored series before narrowing explorer filters ([d770f2f](https://github.com/mtandersson/control-room/commit/d770f2fe742f48298d74aa4626a775fac4bca44f))
+* **ui:** show hourly flow value in whole euros ([a7d660c](https://github.com/mtandersson/control-room/commit/a7d660c902bb52048f8b53fd45d1ecaa7eb33ae5))
+
+
+### Performance
+
+* prune expired in-memory observation windows ([a43e4f1](https://github.com/mtandersson/control-room/commit/a43e4f1e0d02d96c4042179fb560244d544e2274))
+
 ## [0.10.0](https://github.com/mtandersson/control-room/compare/v0.9.0...v0.10.0) (2027-01-01)
 
 
