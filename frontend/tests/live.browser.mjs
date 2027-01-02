@@ -60,8 +60,8 @@ const partialMap = zone => { const all = europe(zone); return { ...all, next_cha
   borders: all.borders.map(b => ({ ...b, capacity_now: null, capacity_at_flow: null })) }; };
 const production = zone => ({ next_change_ms: 900_000, zone, generation_name: 'Invented source', generation_note: null, sources: [], generation_status: 'ok', consumption_status: 'ok', ...(zone === 'DE_LU' ? { consumption: [{ type: 'load', points: measured(90) }, { type: 'battery', points: measured(10) }], generation: [{ type: 'solar', points: measured(108.71009) }] } : { consumption: [], generation: [{ type: 'wind_offshore', partial: { from: iso(quarter), missing: ['TenneT'] }, points: [{ start: iso(quarter), value: 512 }] }, { type: 'nuclear', points: [{ start: iso(quarter), value: 6400 }] }, { type: 'solar', points: [{ start: iso(quarter), value: 90 }] }] }) });
 const usual = zone => ({ mode: 'private-live-usual', next_change_ms: 900_000, zone, reading: false, source: null, types: [
-  { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100 }] },
-  { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000 }] }] });
+  { type: 'nuclear', silent_since: null, hours: [{ start: iso(hourNow), low: 6600, normal: 6900, high: 7100, days:35, confidence:'established' }] },
+  { type: 'wind_onshore', silent_since: iso(quarter - 90 * HOUR), hours: [{ start: iso(hourNow), low: 100, normal: 800, high: 2000, days:8, confidence:'preliminary' }] }] });
 const frequency = { next_change_ms: 60_000, areas: ['NSA', 'CESA'].map(id => ({ id, status: 'ok', latest: { at: iso(Date.now()), hz: 50.02 }, samples: [{ at: iso(Date.now()), hz: 50.02 }] })) };
 // Ordinary synthetic refreshes represent a fresh answer, independently of
 // total suite runtime. Explicit stale/unavailable cases set their own status.
@@ -100,7 +100,7 @@ const normalFlow = query => {
   const partial=query.get('partial')==='true';
   return {a:'SE3',b:'SE4',at:iso(at),partial,source_id:query.get('source'),source:credit('svk','Invented normal flow'),timezone:'Europe/Stockholm',
     hours:Array.from({length:24+Number(partial)},(_,i)=>({start:iso(at+(i-24)*HOUR),end:iso(at+(i-23)*HOUR),
-      range:i===20?null:{low:-800+i*10,normal:0+i*10,high:800+i*20},days:i===20?10:32,seasons:i===20?1:2}))};
+      range:i===20?null:{low:-800+i*10,normal:0+i*10,high:800+i*20,days:i<2?8:32,confidence:i<2?'preliminary':'established'},days:i===20?6:i<2?8:32,seasons:i===20||i<2?1:2}))};
 };
 // Tests replace an entry to delay, fail or change that answer.
 const normal = {
@@ -245,9 +245,9 @@ try {
   assert.match(await text('.link-panel .market'), /\+15 €\/MWh.*\+57,000 €\/h/);
   const panelRect = selector => evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height,getComputedStyle(e).backgroundColor]})()`);
   await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
-  assert.match(await text('.link-panel .normal-caption'), /Normal 5–95%.*median dashed.*Europe\/Stockholm/);
+  assert.match(await text('.link-panel .normal-caption'), /Normal 5th–95th percentile.*median dashed.*8–32 comparable days.*2 preliminary hours.*Europe\/Stockholm/);
   assert.match(await text('.link-panel'), /Normal flow source: Invented normal flow/);
-  await until(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3')`);
+  await until(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3') && [...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='1,3')`);
   const linkDesktop = await panelRect('.link-panel');
   await click('.link-panel summary', 'Flow values as a table');
   assert.match(await text('.link-panel table'), /-250.*0.*No value.*2,000/s);
@@ -371,6 +371,8 @@ try {
   // actual production heading; values still use their original actual MW.
   await until(`/Nuclear.*below normal, 6,400/s.test(document.querySelector('.zone-panel').textContent)`);
   assert.ok(await evaluate(`Array.from(document.querySelectorAll('.zone-panel .production-bars li')).some(li=>li.textContent.includes('Nuclear')&&li.querySelector('.track b')&&li.title.includes('Normal for the hour: 6,900 MW'))`));
+  assert.match(await text('.zone-panel .key'),/Preliminary normal.*8 comparable days/);
+  assert.ok(await evaluate(`document.querySelector('.zone-panel .production-bars .track b.preliminary')!==null`));
   assert.equal(await evaluate(`document.querySelector('${normalIndicator}').classList.contains('waiting')`),false);
   assert.deepEqual((await panelRect(normalHeading)).slice(0,4),mobileHeader.slice(0,4));
   await screen(1440,900); await until(`innerWidth===1440`);

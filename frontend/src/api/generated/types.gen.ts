@@ -820,7 +820,7 @@ export type HistoricalUsualSeason = {
      */
     comparable_days: number;
     /**
-     * Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).
+     * Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).
      */
     eligible_days: number;
     /**
@@ -838,12 +838,12 @@ export type HistoricalUsualSeason = {
  */
 export type HistoricalUsualType = {
     /**
-     * Days actually used across all included seasons (one full hour each).
+     * Comparable measured days, even if too few for a normal range.
      */
     days: number;
     range: UsualRange | null;
     /**
-     * Coverage of the three prior seasons and the selected season, including unused ones.
+     * Coverage of the three prior seasons and the recent window, including unused ones.
      */
     seasons: Array<HistoricalUsualSeason>;
     source: Credit | null;
@@ -1311,6 +1311,12 @@ export type MonthlyUse = {
      */
     months: Array<string>;
 };
+
+/**
+ * Confidence in the normal range from the number of comparable complete
+ * days. This describes the comparison, not the measurement's quality.
+ */
+export type NormalConfidence = 'preliminary' | 'established';
 
 /**
  * A stored value, as six items: the series' `id`, start and end in Unix seconds, the value in the unit of the series, 1 if it is estimated and otherwise 0, and when it was stored in Unix seconds. The last three are null for a time without a value; zero is a value.
@@ -1918,7 +1924,7 @@ export type Usual = {
 
 /**
  * What is usual for one hour: average power in MW, from the same hour in the
- * selected season (excluding the target day) and up to three prior seasons. Nine
+ * preceding 45 local days and up to three prior annual windows. Nine
  * days in ten were between `low` and `high`.
  */
 export type UsualHour = UsualRange & {
@@ -1929,9 +1935,17 @@ export type UsualHour = UsualRange & {
 };
 
 /**
- * What a type usually produces at this time of day and year.
+ * Distribution of comparable hourly power (production or signed physical flow).
  */
 export type UsualRange = {
+    /**
+     * Preliminary (7–29 days) or established (30+), independent of source quality.
+     */
+    confidence?: NormalConfidence;
+    /**
+     * Complete comparable days used. Older clients may ignore this metadata.
+     */
+    days?: number;
     /**
      * MW. One day in twenty was higher.
      */

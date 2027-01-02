@@ -2684,7 +2684,7 @@
           },
           "eligible_days": {
             "type": "integer",
-            "description": "Unambiguous local day-hours available to compare, at most 31 (30 in the selected season).",
+            "description": "Unambiguous local day-hours available to compare, at most 31 (45 in the recent window).",
             "minimum": 0
           },
           "used": {
@@ -2712,7 +2712,7 @@
         "properties": {
           "days": {
             "type": "integer",
-            "description": "Days actually used across all included seasons (one full hour each).",
+            "description": "Comparable measured days, even if too few for a normal range.",
             "minimum": 0
           },
           "range": {
@@ -2731,7 +2731,7 @@
             "items": {
               "$ref": "#/components/schemas/HistoricalUsualSeason"
             },
-            "description": "Coverage of the three prior seasons and the selected season, including unused ones."
+            "description": "Coverage of the three prior seasons and the recent window, including unused ones."
           },
           "source": {
             "oneOf": [
@@ -3503,6 +3503,14 @@
             "description": "Months as `YYYYMmm`, such as `2025M11`, oldest first."
           }
         }
+      },
+      "NormalConfidence": {
+        "type": "string",
+        "description": "Confidence in the normal range from the number of comparable complete\ndays. This describes the comparison, not the measurement's quality.",
+        "enum": [
+          "preliminary",
+          "established"
+        ]
       },
       "Observation": {
         "type": "array",
@@ -4477,17 +4485,26 @@
             }
           }
         ],
-        "description": "What is usual for one hour: average power in MW, from the same hour in the\nselected season (excluding the target day) and up to three prior seasons. Nine\ndays in ten were between `low` and `high`."
+        "description": "What is usual for one hour: average power in MW, from the same hour in the\npreceding 45 local days and up to three prior annual windows. Nine\ndays in ten were between `low` and `high`."
       },
       "UsualRange": {
         "type": "object",
-        "description": "What a type usually produces at this time of day and year.",
+        "description": "Distribution of comparable hourly power (production or signed physical flow).",
         "required": [
           "low",
           "normal",
           "high"
         ],
         "properties": {
+          "confidence": {
+            "$ref": "#/components/schemas/NormalConfidence",
+            "description": "Preliminary (7–29 days) or established (30+), independent of source quality."
+          },
+          "days": {
+            "type": "integer",
+            "description": "Complete comparable days used. Older clients may ignore this metadata.",
+            "minimum": 0
+          },
           "high": {
             "type": "number",
             "format": "double",

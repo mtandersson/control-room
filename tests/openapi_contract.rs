@@ -1103,7 +1103,7 @@ async fn historical_usual_http_includes_stored_backfills() {
     let solar = types.iter().find(|r| r["type"] == "solar").unwrap();
     assert_eq!(
         solar["range"],
-        serde_json::json!({"low":0.0,"normal":20.0,"high":1000.0})
+        serde_json::json!({"low":0.0,"normal":20.0,"high":1000.0,"days":45,"confidence":"established"})
     );
     assert_eq!(solar["days"], 45);
     assert_eq!(solar["seasons"][2]["comparable_days"], 15);

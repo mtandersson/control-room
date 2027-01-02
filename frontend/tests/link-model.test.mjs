@@ -90,7 +90,7 @@ test('normal flow bands require exact link, source, completed frame and qualifie
   const hourRecord = (n,range,days=32,seasons=2) => ({start:iso(now+n*hour),end:iso(now+(n+1)*hour),range,days,seasons});
   const answer = {...link,source_id:'fingrid',at:iso(now),partial:false,hours:[
     hourRecord(-5,{low:-100,normal:-20,high:35}),
-    hourRecord(-4,null),
+    hourRecord(-4,{low:0,normal:0,high:0},6,1),
     hourRecord(-3,{low:0,normal:0,high:0}),
     hourRecord(-2,{low:1,normal:2,high:3},29),
     hourRecord(-1,{low:1,normal:2,high:3},32,1),
@@ -98,11 +98,13 @@ test('normal flow bands require exact link, source, completed frame and qualifie
     hourRecord(-25,{low:1,normal:2,high:3}),
   ]};
   assert.deepEqual(linkNormalBands(answer,link,'fingrid',now), [
-    {start:iso(now-5*hour),end:iso(now-4*hour),low:-100,normal:-20,high:35},
-    {start:iso(now-3*hour),end:iso(now-2*hour),low:0,normal:0,high:0},
+    {start:iso(now-5*hour),end:iso(now-4*hour),low:-100,normal:-20,high:35,days:32,confidence:'established'},
+    {start:iso(now-3*hour),end:iso(now-2*hour),low:0,normal:0,high:0,days:32,confidence:'established'},
+    {start:iso(now-2*hour),end:iso(now-hour),low:1,normal:2,high:3,days:29,confidence:'preliminary'},
+    {start:iso(now-hour),end:iso(now),low:1,normal:2,high:3,days:32,confidence:'established'},
   ]);
   assert.deepEqual(linkNormalBands({...answer,partial:true},link,'fingrid',now,true).at(-1),
-    {start:iso(now),end:iso(now+hour),low:1,normal:2,high:3});
+    {start:iso(now),end:iso(now+hour),low:1,normal:2,high:3,days:32,confidence:'established'});
   assert.deepEqual(linkNormalBands({...answer,partial:true},link,'fingrid',now),[]);
   assert.deepEqual(linkNormalBands(answer,link,'svk',now),[]);
   assert.deepEqual(linkNormalBands(answer,link,'fingrid',now-hour),[]);

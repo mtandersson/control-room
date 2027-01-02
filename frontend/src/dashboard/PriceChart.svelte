@@ -159,6 +159,7 @@
                         r.low,
                         r.normal,
                         r.high,
+                        r.confidence === 'preliminary' ? 1 : 0,
                       ]),
                       encode: { x: [0, 1], y: [2, 3, 4], tooltip: [] },
                       renderItem: ((_, api) => {
@@ -167,6 +168,7 @@
                           low = api.value(2),
                           median = api.value(3),
                           high = api.value(4);
+                        const preliminary = api.value(5) === 1;
                         if (
                           !finite(start) ||
                           !finite(end) ||
@@ -193,12 +195,17 @@
                                 width: Math.max(0, x1 - x0),
                                 height: Math.max(0, yLow - yHigh),
                               },
-                              style: { fill: color, opacity: 0.14 },
+                              style: { fill: color, opacity: preliminary ? 0.08 : 0.14 },
                             },
                             {
                               type: 'line',
                               shape: { x1: x0, y1: yMedian, x2: x1, y2: yMedian },
-                              style: { stroke: color, opacity: 0.55, lineWidth: 1, lineDash: [3, 3] },
+                              style: {
+                                stroke: color,
+                                opacity: preliminary ? 0.4 : 0.55,
+                                lineWidth: 1,
+                                lineDash: preliminary ? [1, 3] : [3, 3],
+                              },
                             },
                           ],
                         };

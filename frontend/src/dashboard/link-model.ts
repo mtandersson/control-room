@@ -1,4 +1,6 @@
 import type { EuropeBorder, EuropeSnapshot, FlowSeries, LinkNormal } from '../api/generated/types.gen';
+import { confidenceOf } from './normal-range.ts';
+import type { NormalConfidence } from '../api/generated/types.gen';
 import type { Reading } from './model';
 import { iso } from './model.ts';
 import { ENTSOE, flowValue, isTradeLimit, maximumAlongFlow, shareOfMaximum } from './europe-model.ts';
@@ -37,7 +39,15 @@ export function flowHistorySource(frame: EuropeSnapshot | null, link: LinkIdenti
   return seriesFor(frame, link)?.source ?? null;
 }
 
-export type NormalBand = { start: string; end: string; low: number; normal: number; high: number };
+export type NormalBand = {
+  start: string;
+  end: string;
+  low: number;
+  normal: number;
+  high: number;
+  days: number;
+  confidence: NormalConfidence;
+};
 
 /** A late response for a different border, source or hour must not be shown. */
 export function linkNormalBands(
@@ -62,8 +72,7 @@ export function linkNormalBands(
       end = Date.parse(hour.end);
     if (
       !range ||
-      hour.days < 30 ||
-      hour.seasons < 2 ||
+      !confidenceOf(range, hour.days) ||
       !Number.isFinite(start) ||
       end - start !== 3_600_000 ||
       end > at + (partial ? 3_600_000 : 0) ||
@@ -73,7 +82,17 @@ export function linkNormalBands(
       range.normal > range.high
     )
       return [];
-    return [{ start: hour.start, end: hour.end, ...range }];
+    return [
+      {
+        start: hour.start,
+        end: hour.end,
+        low: range.low,
+        normal: range.normal,
+        high: range.high,
+        days: hour.days,
+        confidence: confidenceOf(range, hour.days)!,
+      },
+    ];
   });
 }
 

@@ -122,6 +122,8 @@ test('historical mix preserves measured zero, missing and flagged rows, and uses
   assert.equal(by.nuclear.level,'below');
   assert.equal(by.nuclear.usual.normal,200);
   assert.equal(by.nuclear.normalContext,'30 days from 2 seasons');
+  const row=f.usual.types.find(r=>r.type==='nuclear');row.days=7;row.range={...row.range,days:7,confidence:'preliminary'};
+  const provisional=historicalMix(f).rows.find(r=>r.type==='nuclear');assert.equal(provisional.usual.confidence,'preliminary');assert.equal(provisional.level,null);
   assert.equal(by.hydro.estimated,true);
   for(const name of ['hydro','wind','gas','biomass'])assert.equal(by[name].usual,null,name);
   assert.equal(by.wind.mw,null);

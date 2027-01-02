@@ -289,7 +289,7 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
   // Same-source normal from 45 complete prior day-hours across three
   // seasons; no substitution for estimated selected wind despite retained data.
   const normal=await history(normalAt),solar=normal.usual.types.find(r=>r.type==='solar'),wind=normal.usual.types.find(r=>r.type==='wind_onshore');
-  assert.deepEqual(solar.range,{low:0,normal:20,high:1000});assert.equal(solar.days,45);
+  assert.deepEqual(solar.range,{low:0,normal:20,high:1000,days:45,confidence:'established'});assert.equal(solar.days,45);
   assert.deepEqual(solar.seasons.filter(s=>s.used).map(s=>s.comparable_days),[15,15,15]);
   assert.equal(wind.range,null);assert.match(wind.unavailable,/estimated|provisional/i);
   const normalMix=historicalMix(normal);assert.deepEqual(normalMix.rows.find(r=>r.type==='solar').usual,solar.range);

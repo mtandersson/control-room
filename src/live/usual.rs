@@ -3,6 +3,7 @@
 //! Grid API in the background once somebody asks about a zone, and kept.
 use super::catalog::{grid_entity, zone_id};
 use super::grid::{self, Pace};
+use super::historical_usual::{self, RECENT_NORMAL_DAYS, SIDE_DAYS, YEARS};
 use super::net::{Fetch, Local, allowed_in, midnight, uncached};
 use super::origins::{GENERATION, entsoe_lacks};
 use super::power::{generation_hours, listing};
@@ -12,7 +13,7 @@ use crate::rights::private_live::PRIVATE_LIVE_POWER_SCOPE;
 use crate::store::{Answer, Area, Fetched, Key, Measure, Series, Store, Value};
 use axum::{Router, extract::State, response::Response, routing::get};
 use chrono::{DateTime, Duration, Months, NaiveDate, Timelike, Utc};
-use chrono_tz::Europe::Stockholm;
+use chrono_tz::{Europe::Stockholm, Tz};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -21,15 +22,13 @@ use std::{
 };
 
 const SOURCE: &str = "rebase-entsoe";
-/// How many years back to look, and how far to each side of today's date.
-const YEARS: u32 = 3;
-const SIDE_DAYS: i64 = 15;
 /// Read beyond that, so that a zone is not read again every day.
 const MARGIN_DAYS: i64 = 14;
-/// Fewer days than this, or a single year, do not tell what is usual.
-pub(super) fn sufficient_history(days: usize, seasons: usize) -> bool {
-    days >= 30 && seasons >= 2
-}
+/// The stored read covers the longest 60h production display (plus one
+/// reference hour) without changing the existing provider fetch cadence.
+const DISPLAY_PADDING_DAYS: i64 = 4;
+const PRELIMINARY_DAYS: usize = 7;
+const ESTABLISHED_DAYS: usize = 30;
 /// Nine days in ten are between these shares of the days.
 const LOW: f64 = 0.05;
 const HIGH: f64 = 0.95;
@@ -43,7 +42,19 @@ const AT_ONCE: usize = 4;
 const READING_WAIT: Duration = Duration::seconds(5);
 const WAIT: Duration = Duration::minutes(15);
 
-/// What a type usually produces at this time of day and year.
+/// Confidence in the normal range from the number of comparable complete
+/// days. This describes the comparison, not the measurement's quality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(test, derive(utoipa::ToSchema))]
+pub(super) enum NormalConfidence {
+    /// 7–29 comparable days.
+    Preliminary,
+    /// 30 or more comparable days.
+    Established,
+}
+
+/// Distribution of comparable hourly power (production or signed physical flow).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
 #[cfg_attr(test, schema(as = UsualRange))]
@@ -54,24 +65,26 @@ pub(super) struct Usual {
     pub(super) normal: f64,
     /// MW. One day in twenty was higher.
     pub(super) high: f64,
+    /// Complete comparable days used. Older clients may ignore this metadata.
+    #[cfg_attr(test, schema(required = false))]
+    pub(super) days: usize,
+    /// Preliminary (7–29 days) or established (30+), independent of source quality.
+    #[cfg_attr(test, schema(required = false))]
+    pub(super) confidence: NormalConfidence,
 }
-/// Per type, for each hour of the Swedish day.
-#[derive(Default)]
-struct Samples {
-    days: Vec<f64>,
-    seasons: usize,
+/// One strict complete native-hour mean, kept by UTC start so a displayed
+/// hour uses its own exact local calendar, even across a midnight or DST.
+#[derive(Clone, Copy)]
+struct HourSample {
+    start: DateTime<Utc>,
+    mw: f64,
 }
-type Hours = [Samples; 24];
-type Kinds = BTreeMap<String, Hours>;
+type Kinds = BTreeMap<String, Vec<HourSample>>;
 type Range = (DateTime<Utc>, DateTime<Utc>);
 
 fn local_date(at: DateTime<Utc>) -> NaiveDate {
     at.with_timezone(&Stockholm).date_naive()
 }
-fn local_hour(at: DateTime<Utc>) -> usize {
-    at.with_timezone(&Stockholm).hour() as usize
-}
-
 /// The value that so large a share of the sorted ones is below.
 pub(super) fn quantile(sorted: &[f64], share: f64) -> f64 {
     let place = share * (sorted.len() - 1) as f64;
@@ -80,60 +93,90 @@ pub(super) fn quantile(sorted: &[f64], share: f64) -> f64 {
     sorted[below] + (sorted[above] - sorted[below]) * part
 }
 
-/// `years` holds one type's values around the same date in each year.
-fn usual(years: &[Vec<Value>]) -> Hours {
-    // Each day's mean of the hour, so that quarters do not count as more days.
-    let mut hours: [Vec<f64>; 24] = Default::default();
-    let mut counted = [0; 24];
-    for values in years {
-        let mut days: BTreeMap<(usize, NaiveDate), (f64, f64)> = BTreeMap::new();
-        for v in values {
-            let day = (local_hour(v.start), local_date(v.start));
-            let sum = days.entry(day).or_default();
-            let seconds = (v.end - v.start).num_seconds() as f64;
-            sum.0 += v.value * seconds;
-            sum.1 += seconds;
-        }
-        let found: BTreeSet<usize> = days.keys().map(|(hour, _)| *hour).collect();
-        found.into_iter().for_each(|hour| counted[hour] += 1);
-        for ((hour, _), (sum, seconds)) in days {
-            hours[hour].push(sum / seconds);
-        }
+/// Shared quantiles of complete measured day-hours. Each day counts once;
+/// do not imply a long statistical history from a week's worth of days.
+pub(super) fn normal_range(mut days: Vec<f64>) -> Option<Usual> {
+    days.retain(|v| v.is_finite());
+    let count = days.len();
+    if count < PRELIMINARY_DAYS {
+        return None;
     }
-    std::array::from_fn(|hour| Samples {
-        days: std::mem::take(&mut hours[hour]),
-        seasons: counted[hour],
+    days.sort_by(f64::total_cmp);
+    Some(Usual {
+        low: quantile(&days, LOW),
+        normal: quantile(&days, 0.5),
+        high: quantile(&days, HIGH),
+        days: count,
+        confidence: if count >= ESTABLISHED_DAYS {
+            NormalConfidence::Established
+        } else {
+            NormalConfidence::Preliminary
+        },
     })
 }
 
-impl Samples {
-    // Cache only prior seasons. Recent observations and the excluded day
-    // depend on the displayed hour, which can straddle local midnight.
-    fn range(&self, recent: &[Value], target: DateTime<Utc>, now: DateTime<Utc>) -> Option<Usual> {
-        let mut days = self.days.clone();
-        for start in super::historical_usual::adjacent_hours(Stockholm, target, now) {
-            // Stored points are sorted. Include the predecessor for overlaps.
-            let left = recent
-                .partition_point(|v| v.start < start)
-                .saturating_sub(1);
-            let right = recent.partition_point(|v| v.start < start + Duration::hours(1));
-            if let Some(mean) = super::history::hourly(&recent[left..right], start, now)
-                && !mean.estimated
-            {
-                days.push(mean.mw);
-            }
-        }
-        let seasons = self.seasons + usize::from(days.len() > self.days.len());
-        if !sufficient_history(days.len(), seasons) {
-            return None;
-        }
-        days.sort_by(f64::total_cmp);
-        Some(Usual {
-            low: quantile(&days, LOW),
-            normal: quantile(&days, 0.5),
-            high: quantile(&days, HIGH),
+fn complete_mean(values: &[Value], start: DateTime<Utc>, cutoff: DateTime<Utc>) -> Option<f64> {
+    let left = values
+        .partition_point(|v| v.start < start)
+        .saturating_sub(1);
+    let right = values.partition_point(|v| v.start < start + Duration::hours(1));
+    super::history::hourly(&values[left..right], start, cutoff)
+        .filter(|m| !m.estimated && m.mw.is_finite())
+        .map(|m| m.mw)
+}
+
+/// Compute strict measured means once for retained prior windows. A source
+/// can change cadence, but no partial day-hour (or DST duplicate) counts.
+fn prior_samples(tz: Tz, values: &[Value]) -> Vec<HourSample> {
+    let starts: BTreeSet<_> = values
+        .iter()
+        .flat_map(|v| {
+            let hour = |ts: DateTime<Utc>| {
+                DateTime::from_timestamp(ts.timestamp().div_euclid(3600) * 3600, 0)
+            };
+            [hour(v.start), hour(v.end - Duration::seconds(1))]
+                .into_iter()
+                .flatten()
         })
-    }
+        .collect();
+    starts
+        .into_iter()
+        .filter_map(|start| {
+            let local = start.with_timezone(&tz);
+            if historical_usual::civil_hour(tz, local.date_naive(), local.hour()) != Some(start) {
+                return None;
+            }
+            // These cached anniversary samples are years before the displayed
+            // hour. A native interval (at most one hour long) may overlap
+            // and finish after the comparison hour, just as in historical
+            // replay; its end is still strictly before the displayed cutoff.
+            complete_mean(values, start, start + Duration::hours(2))
+                .map(|mw| HourSample { start, mw })
+        })
+        .collect()
+}
+
+fn comparison(
+    prior: &[HourSample],
+    recent: &[Value],
+    calendar: &historical_usual::Calendar,
+    cutoff: DateTime<Utc>,
+) -> Option<Usual> {
+    let days = calendar
+        .windows
+        .iter()
+        .filter_map(|w| {
+            if w.season + 1 == calendar.years.len() {
+                complete_mean(recent, w.start, cutoff)
+            } else {
+                prior
+                    .binary_search_by_key(&w.start, |s| s.start)
+                    .ok()
+                    .map(|idx| prior[idx].mw)
+            }
+        })
+        .collect();
+    normal_range(days)
 }
 
 /// When a type that reported steadily stopped, if it has no value since `shown`.
@@ -310,7 +353,7 @@ impl Service {
             .store
             .read(Measure::Generation, &area, from, to)
             .await?;
-        found.retain(|series| series.source == SOURCE);
+        found.retain(|series| series.source == SOURCE && series.unit == "MW");
         Ok(found)
     }
 
@@ -331,14 +374,29 @@ impl Service {
         if let Some((_, kinds)) = known.filter(|(day, _)| *day == today) {
             return Ok(kinds);
         }
-        let mut years: BTreeMap<String, Vec<Vec<Value>>> = BTreeMap::new();
-        for (_, range) in (1..=YEARS).filter_map(|n| around(today, n, SIDE_DAYS)) {
-            for series in self.stored(zone, range).await? {
-                years.entry(series.variant).or_default().push(series.values);
+        let mut years: BTreeMap<String, Vec<HourSample>> = BTreeMap::new();
+        if let Some(tz) = historical_usual::timezone(zone) {
+            for (_, range) in (1..=YEARS).filter_map(|n| around(today, n, SIDE_DAYS)) {
+                // Stored-only padding for hours earlier than today's local
+                // date and for zones whose midnight differs from Stockholm.
+                // Keep the existing provider windows/jobs/receipts unchanged.
+                let range = (
+                    range.0 - Duration::days(DISPLAY_PADDING_DAYS),
+                    range.1 + Duration::days(DISPLAY_PADDING_DAYS),
+                );
+                for series in self.stored(zone, range).await? {
+                    years
+                        .entry(series.variant)
+                        .or_default()
+                        .extend(prior_samples(tz, &series.values));
+                }
             }
         }
-        let kinds = years.into_iter().map(|(kind, all)| (kind, usual(&all)));
-        let kinds: Arc<Kinds> = Arc::new(kinds.collect());
+        for samples in years.values_mut() {
+            samples.sort_by_key(|s| s.start);
+            samples.dedup_by_key(|s| s.start);
+        }
+        let kinds = Arc::new(years);
         // While more is on its way it is worked out again each time.
         if !reading {
             let mut known = self.known.lock().expect("never held across a panic");
@@ -381,15 +439,20 @@ impl Service {
                 service.read(&entity, &zone, missing).await;
             });
         }
-        let today = local_date(now);
+        let tz = historical_usual::timezone(&zone).unwrap_or(Stockholm);
+        let today = now.with_timezone(&tz).date_naive();
         let kinds = self.kinds(&zone, today, reading).await?;
-        let from = midnight(today - Duration::days(RECENT_DAYS));
+        // Silence detection retains its existing last-month meaning.
+        let from = midnight(local_date(now) - Duration::days(RECENT_DAYS));
+        let comparison_from =
+            midnight(today - Duration::days(RECENT_NORMAL_DAYS + DISPLAY_PADDING_DAYS));
         let length = generation_hours(&zone);
         let shown = now - Duration::hours(length);
         let mut silences: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
-        let recent = self.stored(&zone, (from, now)).await?;
+        let recent = self.stored(&zone, (comparison_from, now)).await?;
         for series in &recent {
-            let Some(end) = silent(&series.values, from, shown) else {
+            let first = series.values.partition_point(|v| v.start < from);
+            let Some(end) = silent(&series.values[first..], from, shown) else {
                 continue;
             };
             // Values that we have failed to read do not make the source silent.
@@ -404,26 +467,39 @@ impl Service {
             // One ahead too, to tell what is usual late in the present hour.
             (-1..=length).rev().map(move |n| hour - Duration::hours(n))
         });
-        let hours: Vec<_> = hours.collect();
-        let names = kinds.keys().chain(silences.keys());
+        let hours: Vec<_> = hours
+            .filter_map(|start| {
+                let cutoff = (start + Duration::hours(1)).min(now);
+                historical_usual::calendar(tz, start + Duration::hours(1), cutoff)
+                    .map(|calendar| (start, cutoff, calendar))
+            })
+            .collect();
+        let names = kinds
+            .keys()
+            .chain(silences.keys())
+            .chain(recent.iter().map(|s| &s.variant));
         // What is usual there is as low as the figures.
         let names: BTreeSet<&String> = names.filter(|k| !entsoe_lacks(&zone, k)).collect();
         body.types = names
             .into_iter()
             .map(|kind| Type {
                 kind: kind.clone(),
-                hours: kinds.get(kind).map_or(Vec::new(), |usual| {
+                hours: {
+                    let prior = kinds.get(kind).map_or(&[][..], Vec::as_slice);
                     let points = recent
                         .iter()
                         .find(|s| &s.variant == kind)
                         .map_or(&[][..], |s| s.values.as_slice());
-                    let at = |&start: &DateTime<Utc>| {
-                        usual[local_hour(start)]
-                            .range(points, start, now)
-                            .map(|usual| Hour { start, usual })
-                    };
-                    hours.iter().filter_map(at).collect()
-                }),
+                    hours
+                        .iter()
+                        .filter_map(|(start, cutoff, calendar)| {
+                            comparison(prior, points, calendar, *cutoff).map(|usual| Hour {
+                                start: *start,
+                                usual,
+                            })
+                        })
+                        .collect()
+                },
                 silent_since: silences.get(kind).copied(),
             })
             .filter(|t| !t.hours.is_empty() || t.silent_since.is_some())
@@ -451,7 +527,7 @@ impl Drop for Done<'_> {
 }
 
 /// What is usual for one hour: average power in MW, from the same hour in the
-/// selected season (excluding the target day) and up to three prior seasons. Nine
+/// preceding 45 local days and up to three prior annual windows. Nine
 /// days in ten were between `low` and `high`.
 #[derive(Serialize)]
 #[cfg_attr(test, derive(utoipa::ToSchema))]
@@ -574,20 +650,77 @@ mod tests {
     }
 
     #[test]
-    fn partial_current_season_counts_only_other_completed_days() {
-        let prior = usual(&[noons(2025, 28, 0.0)]);
-        let recent = noons(2026, 3, 100.0);
-        let first = recent[0].start;
-        let last = recent[8].start;
-        let sample = &prior[12];
-        assert_eq!(
-            sample.range(&recent, first, last + Duration::minutes(59)),
-            None
-        );
-        let now = last + Duration::hours(1);
-        assert_eq!(sample.range(&recent, first, now).unwrap().normal, 14.5);
-        assert_eq!(sample.range(&recent, last, now).unwrap().normal, 14.5);
-        assert_eq!(sample.range(&recent[..7], last, now), None);
+    fn thresholds_and_same_hour_recent_only_no_future_or_incomplete_days() {
+        for days in [6, 7, 29, 30] {
+            let start =
+                midnight(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()) + Duration::hours(12);
+            let target = start + Duration::days(35);
+            let mut recent: Vec<_> = (1..=days)
+                .flat_map(|d| quarters(target - Duration::days(d as i64), 0.))
+                .collect();
+            // The target, future days and incomplete, estimated or unverified
+            // observations must never improve the confidence or quantiles.
+            recent.extend(quarters(target, 9999.));
+            recent.extend(quarters(target + Duration::days(1), 9999.));
+            let bad = target - Duration::days(41);
+            recent.push(Value::new(bad, bad + Duration::minutes(15), 9999.));
+            let mut estimate = Value::new(
+                bad - Duration::days(1),
+                bad - Duration::days(1) + Duration::hours(1),
+                9999.,
+            );
+            estimate.estimated = true;
+            recent.push(estimate);
+            let mut legacy = Value::new(
+                bad - Duration::days(2),
+                bad - Duration::days(2) + Duration::hours(1),
+                9999.,
+            );
+            legacy.legacy_unverified = true;
+            recent.push(legacy);
+            recent.sort_by_key(|v| v.start);
+            let calendar =
+                historical_usual::calendar(Stockholm, target + Duration::hours(1), target).unwrap();
+            let got = comparison(&[], &recent, &calendar, target);
+            assert_eq!(got, normal_range(vec![0.; days]));
+            if let Some(range) = got {
+                assert_eq!(range.days, days);
+                assert_eq!(
+                    range.confidence,
+                    if days < 30 {
+                        NormalConfidence::Preliminary
+                    } else {
+                        NormalConfidence::Established
+                    }
+                );
+            } else {
+                assert_eq!(days, 6);
+            }
+        }
+    }
+
+    #[test]
+    fn prior_samples_reject_partial_estimated_legacy_and_dst() {
+        let start = midnight(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()) + Duration::hours(12);
+        let mut points = quarters(start, 20.);
+        let bad = start + Duration::days(1);
+        points.push(Value::new(bad, bad + Duration::minutes(15), 9999.));
+        let bad = bad + Duration::days(1);
+        let mut v = Value::new(bad, bad + Duration::hours(1), 9999.);
+        v.estimated = true;
+        points.push(v);
+        let bad = bad + Duration::days(1);
+        let mut v = Value::new(bad, bad + Duration::hours(1), 9999.);
+        v.legacy_unverified = true;
+        points.push(v);
+        // Both repeated autumn times for Stockholm local 02:00.
+        let autumn: DateTime<Utc> = "2025-10-26T00:00:00Z".parse().unwrap();
+        points.extend(quarters(autumn, 9999.));
+        points.extend(quarters(autumn + Duration::hours(1), 9999.));
+        points.sort_by_key(|v| v.start);
+        let got = prior_samples(Stockholm, &points);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].start, got[0].mw), (start, 20.));
     }
 
     #[tokio::test]
@@ -614,20 +747,138 @@ mod tests {
     }
 
     #[test]
-    fn what_is_usual_counts_days_and_takes_more_than_one_year() {
-        let at = noons(2026, 1, 0.0)[0].start;
-        let hours = usual(&[noons(2024, 20, 0.0), noons(2025, 21, 20.0)]);
-        // The days are 0 to 40.
+    fn one_prior_season_is_enough_for_established_normal() {
+        let target = midnight(NaiveDate::from_ymd_opt(2026, 1, 16).unwrap()) + Duration::hours(12);
+        let prior = prior_samples(Stockholm, &noons(2025, 31, 0.));
+        let cal =
+            historical_usual::calendar(Stockholm, target + Duration::hours(1), target).unwrap();
+        assert_eq!(
+            comparison(&prior, &[], &cal, target),
+            Some(Usual {
+                low: 1.5,
+                normal: 15.,
+                high: 28.5,
+                days: 31,
+                confidence: NormalConfidence::Established
+            })
+        );
         let expected = Usual {
-            low: 2.0,
-            normal: 20.0,
-            high: 38.0,
+            low: 2.,
+            normal: 20.,
+            high: 38.,
+            days: 41,
+            confidence: NormalConfidence::Established,
         };
-        assert_eq!(hours[12].range(&[], at, at), Some(expected));
-        assert_eq!(hours[11].range(&[], at, at), None);
-        assert_eq!(usual(&[noons(2025, 31, 0.0)])[12].range(&[], at, at), None);
-        let few = [noons(2024, 14, 0.0), noons(2025, 15, 0.0)];
-        assert_eq!(usual(&few)[12].range(&[], at, at), None);
+        assert_eq!(
+            normal_range((0..41).map(f64::from).collect()),
+            Some(expected)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_answer_includes_recent_only_types_independent_of_fetch_receipts() {
+        let store = Store::in_memory().await.unwrap();
+        let now = Utc::now();
+        let zone = "FR";
+        let target = DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0).unwrap();
+        let points: Vec<_> = (1..=8)
+            .flat_map(|d| quarters(target - Duration::days(d), 42.))
+            .collect();
+        let key = Key {
+            measure: Measure::Generation,
+            area: Area::Zone(zone.into()),
+            variant: "nuclear".into(),
+            source: SOURCE,
+            unit: "MW",
+        };
+        store
+            .save(Answer::new("other-job", vec![(key, points)]), now)
+            .await;
+        // Pending/failed usual receipts cannot hide already stored production.
+        let service = Arc::new(Service::new(
+            super::super::net::no_fetch(),
+            Arc::new(Pace::new(false)),
+            store.clone(),
+        ));
+        let body = service
+            .clone()
+            .answer(zone.into(), grid_entity(zone).unwrap())
+            .await
+            .unwrap();
+        let nuclear = body.types.iter().find(|t| t.kind == "nuclear").unwrap();
+        let hour = nuclear.hours.iter().find(|h| h.start == target).unwrap();
+        assert_eq!(
+            (hour.usual.days, hour.usual.confidence, hour.usual.normal),
+            (8, NormalConfidence::Preliminary, 42.)
+        );
+    }
+
+    #[tokio::test]
+    async fn anniversary_intervals_crossing_hour_match_historical_replay() {
+        let store = Store::in_memory().await.unwrap();
+        let now = Utc::now();
+        let completed =
+            DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0).unwrap();
+        let zone = "FR";
+        let tz = historical_usual::timezone(zone).unwrap();
+        let (at, calendar) = (0..5)
+            .find_map(|h| {
+                let at = completed - Duration::hours(h);
+                historical_usual::calendar(tz, at, at).map(|calendar| (at, calendar))
+            })
+            .unwrap();
+        let target = at - Duration::hours(1);
+        let kind = "hydro_water_reservoir";
+        let key = Key {
+            measure: Measure::Generation,
+            area: Area::Zone(zone.into()),
+            variant: kind.into(),
+            source: SOURCE,
+            unit: "MW",
+        };
+        let mut points = Vec::new();
+        // Seven prior-year ordinary civil hours, each covered by three
+        // contiguous 30-minute intervals starting at :45, :15 and :45.
+        // Clipped duration weights are 15, 30 and 15 minutes.
+        for w in calendar.windows.iter().filter(|w| w.season == 0).take(7) {
+            for (offset, mw) in [(-15, -100.), (15, -50.), (45, -100.)] {
+                let start = w.start + Duration::minutes(offset);
+                points.push(Value::new(start, start + Duration::minutes(30), mw));
+            }
+        }
+        // A selected-hour actual reading (not a comparable day); never
+        // let its value leak into the normal distribution.
+        points.extend(quarters(target, 9999.));
+        store
+            .save(Answer::new("other-job", vec![(key, points)]), now)
+            .await;
+        let service = Arc::new(Service::new(
+            super::super::net::no_fetch(),
+            Arc::new(Pace::new(false)),
+            store.clone(),
+        ));
+        let live = service
+            .answer(zone.into(), grid_entity(zone).unwrap())
+            .await
+            .unwrap();
+        let normal = live.types.iter().find(|t| t.kind == kind).unwrap();
+        let hour = normal.hours.iter().find(|h| h.start == target).unwrap();
+        assert_eq!(hour.usual, normal_range(vec![-75.; 7]).unwrap());
+        let reading = super::super::history::HistoryReading {
+            kind: kind.into(),
+            mw: Some(9999.),
+            source: credit(),
+            estimated: false,
+            missing: Vec::new(),
+        };
+        let historical = historical_usual::baseline(&store, zone, at, &[reading])
+            .await
+            .unwrap();
+        let historical = serde_json::to_value(historical).unwrap();
+        assert_eq!(
+            historical["types"][0]["range"],
+            serde_json::to_value(hour.usual).unwrap()
+        );
     }
 
     #[test]
