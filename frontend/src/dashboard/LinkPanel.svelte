@@ -55,11 +55,15 @@
   let normalAt = $derived(Math.floor(end / hour) * hour);
   let normalPartial = $derived(end > normalAt);
   let normalSource = $derived(flowHistorySource(frame, link));
+  let normalHistorical = $derived(when !== null);
+  // A retrospective comparison can gain newly completed later-day samples.
+  // Refresh at the next completed wall hour; reopening also reads fresh data.
+  let normalAsOf = $derived(normalHistorical ? Math.floor(now / hour) * hour : normalAt);
   // Stable across live ticks within the same hour. Closing/changing the
   // drawer or changing the shown hour/source invalidates an outstanding read.
   let normalKey = $derived(
     history?.length && normalSource
-      ? JSON.stringify([linkId(link), normalSource, normalAt, normalPartial])
+      ? JSON.stringify([linkId(link), normalSource, normalAt, normalPartial, normalHistorical, normalAsOf])
       : '',
   );
   let normalState = $state<{ key: string; answer: LinkNormal | null; loading: boolean; error: boolean }>({
@@ -74,12 +78,20 @@
       normalState = { key, answer: null, loading: false, error: false };
       return;
     }
-    const [id, source, at, partial] = JSON.parse(key) as [string, string, number, boolean];
+    const [id, source, at, partial, historical] = JSON.parse(key) as [
+      string,
+      string,
+      number,
+      boolean,
+      boolean,
+      number,
+    ];
     const controller = new AbortController();
     normalState = { key, answer: null, loading: true, error: false };
     dashboardData(
       controller.signal,
-      (signal) => getLinkNormal({ path: { id }, query: { source, at: iso(at), partial }, signal }),
+      (signal) =>
+        getLinkNormal({ path: { id }, query: { source, at: iso(at), partial, historical }, signal }),
       15,
     )
       .then((answer) => {
@@ -96,7 +108,7 @@
   let preliminaryHours = $derived(normalBands.filter((b) => b.confidence === 'preliminary').length);
   let normalCaption = $derived(
     normalBands.length
-      ? `${preliminaryHours === normalBands.length ? 'Preliminary normal' : 'Normal'} 5th–95th percentile · median dashed · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${comparableDays(normalBands.map((b) => b.days))}${preliminaryHours > 0 && preliminaryHours < normalBands.length ? ` · ${preliminaryHours} preliminary hours` : ''} · ${normal?.timezone ?? ''}`
+      ? `${preliminaryHours === normalBands.length ? 'Preliminary normal' : 'Normal'} 5th–95th percentile · median dashed · ${normalBands.length}/${normal?.hours.length ?? 24} hours · ${comparableDays(normalBands.map((b) => b.days))}${preliminaryHours > 0 && preliminaryHours < normalBands.length ? ` · ${preliminaryHours} preliminary hours` : ''} · ${normal?.timezone ?? ''}${normalHistorical ? ' · centered on selected date' : ''}`
       : !normalSource
         ? 'Normal unavailable: no single comparable source.'
         : normalState.key !== normalKey || normalState.loading

@@ -82,7 +82,7 @@ supply a missing sample. The rolling collector retains the latest actual
 sample per measured minute. A new database may have no frequency history yet.
 
 Historical Normal uses comparable stored production at the same local hour on
-nearby completed days and around previous yearly anniversaries. The live
+nearby completed days on both sides of the selected date and around previous yearly anniversaries. The live
 baseline and statistics for other reporting periods are never substituted.
 
 Selecting a connection opens the same portrait drawer as a zone, with measured
@@ -887,9 +887,11 @@ missing hours. No network request is made by this endpoint.
 The `usual` object compares each selected-hour production type with the same
 source, type, whole-zone scope and **local start hour** in a 31-day window
 (±15 calendar days) around each of the three preceding yearly anniversaries.
-The recent window adds up to 45 days preceding the selected local date. The
-selected day and all later days never contribute. Weekends and holidays
-are pooled with other days.
+The historical recent window adds up to 22 days on either side of the
+selected local date (44 other days, roughly the same width as the trailing
+live window). The selected day never contributes. Only intervals ending by
+the actual current completed UTC hour qualify; future dates cannot contribute.
+Weekends and holidays are pooled with other days.
 The zone's civil/market clock is explicit. February 29 anniversaries clamp to
 February 28 when necessary. Repeated, nonexistent and clock-jumping hours are
 excluded; each candidate represents one complete elapsed hour. The actual
@@ -1035,14 +1037,19 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   returns a stored-only normal band for each of the 24 completed hours before
   that UTC boundary. With `partial=true`, include the reference for the
   partially visible next hour (maximum 25 reference segments), still using
-  only earlier completed comparable samples and clipping the band to the
+  only completed comparable samples and clipping the band to the
   shown chart window. Signed MW follows the link's canonical a → b direction.
   As with production, each day's complete local hour has equal weight,
   regardless of 5-, 15- or 60-minute input resolution; the civil market
   clock of side a is stated (Europe/Madrid for ES-FR). The normal median and
-  5th/95th percentiles use up to 45 preceding local days and dates within ±15 days of the hour's
-  three previous annual anniversaries, only intervals completed by the
-  selected end. Never use the selected day or later days. Ambiguous or clock-change hours, estimates, unverified
+  5th/95th percentiles use dates within ±15 days of the hour's three previous
+  annual anniversaries plus a nearby date window. Live (historical=false)
+  uses up to 45 preceding local days, with intervals completed by the
+  displayed boundary. Historical (historical=true) centers the window on
+  the selected local date (up to 22 days on either side), limited to intervals
+  completed by the actual current completed UTC hour. Omit the mode to infer
+  historical when at is earlier than the current completed UTC hour. The actual
+  chart and its selected time window are unchanged. The selected date never contributes. Ambiguous or clock-change hours, estimates, unverified
   legacy intervals, overlapping or incomplete readings are excluded. At least 7 comparable days are needed for each hour, with 7–29 labelled
   preliminary and 30+ established; no minimum annual seasons.
   The source must be the one exact authorized stored source identified by

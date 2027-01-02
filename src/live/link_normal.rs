@@ -31,12 +31,16 @@ const SECONDS: i64 = 3600;
 #[cfg_attr(test, derive(utoipa::IntoParams))]
 #[cfg_attr(test, into_params(parameter_in = Query))]
 struct Selection {
-    /// Completed UTC hour boundary, exclusive end of the comparison window.
+    /// Completed UTC hour boundary, exclusive end of the displayed completed hours.
     at: DateTime<Utc>,
     /// Exact retained physical-flow registry source of the displayed series.
     source: String,
     /// Also compute a reference for the partially displayed next hour.
     partial: Option<bool>,
+    /// Center the recent comparison around the selected local date, using
+    /// available completed measurements through the current completed UTC hour.
+    /// Omit to infer historical mode when at precedes the current UTC hour.
+    historical: Option<bool>,
 }
 
 /// Expected signed MW for one complete ordinary civil hour of the link.
@@ -67,7 +71,7 @@ struct LinkNormal {
     a: String,
     /// Canonical destination of positive flow.
     b: String,
-    /// Exclusive completed UTC boundary used for all comparison samples.
+    /// Exclusive UTC boundary of the displayed completed hours, not the sample cutoff.
     at: DateTime<Utc>,
     /// Whether a reference for the partially displayed next hour is included.
     partial: bool,
@@ -144,26 +148,64 @@ async fn samples(
     Ok(result)
 }
 
+#[derive(Clone, Copy)]
+struct Frame {
+    at: DateTime<Utc>,
+    partial: bool,
+    /// None keeps trailing live comparison; Some is the current completed
+    /// boundary for a retrospective centered comparison.
+    historical_cutoff: Option<DateTime<Utc>>,
+}
+
+impl Frame {
+    fn new(
+        at: DateTime<Utc>,
+        partial: bool,
+        historical: Option<bool>,
+        completed: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            at,
+            partial,
+            historical_cutoff: historical.unwrap_or(at < completed).then_some(completed),
+        }
+    }
+}
+
 async fn normal(
     store: &Store,
     a: &str,
     b: &str,
-    at: DateTime<Utc>,
+    frame: Frame,
     source_id: &str,
     source: Credit,
-    partial: bool,
 ) -> Result<LinkNormal, sqlx::Error> {
+    let Frame {
+        at,
+        partial,
+        historical_cutoff,
+    } = frame;
+    let cutoff = historical_cutoff.unwrap_or(at);
     let tz = historical_usual::timezone(a);
     let starts: Vec<_> = (0..HOURS + i64::from(partial))
         .map(|h| at - Duration::hours(HOURS - h))
         .collect();
-    // At is the historical frame boundary, not the current wall clock: never
-    // use observations from later days to tell what was normal at this time.
+    // Only the comparison dates change; the displayed 24/25 hour window
+    // stays at the selected instant. Live comparisons remain trailing.
     let calendars: Vec<_> = starts
         .iter()
-        .map(|&s| tz.and_then(|tz| historical_usual::calendar(tz, s + Duration::hours(1), at)))
+        .map(|&s| {
+            tz.and_then(|tz| {
+                let end = s + Duration::hours(1);
+                if historical_cutoff.is_some() {
+                    historical_usual::centered_calendar(tz, end, cutoff)
+                } else {
+                    historical_usual::calendar(tz, end, cutoff)
+                }
+            })
+        })
         .collect();
-    let values = samples(store, a, b, source_id, at, &calendars).await?;
+    let values = samples(store, a, b, source_id, cutoff, &calendars).await?;
     let hours = starts
         .into_iter()
         .zip(calendars)
@@ -174,7 +216,7 @@ async fn normal(
                 for w in calendar.windows {
                     if let Some(mean) = values
                         .get(&w.start.timestamp())
-                        .and_then(|points| hourly(points, w.start, at))
+                        .and_then(|points| hourly(points, w.start, cutoff))
                         .filter(|m| !m.estimated && m.mw.is_finite())
                     {
                         days.push(mean.mw);
@@ -209,7 +251,9 @@ async fn normal(
 ///
 /// 24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using
 /// complete measured hours of the same civil hour around other days and
-/// seasons, only before the selected boundary. No provider requests.
+/// seasons. Historical comparisons use nearby dates on both sides of the
+/// selected local day up to the current completed hour; live comparisons
+/// use only preceding dates. No provider requests.
 #[cfg_attr(test, utoipa::path(
     get,path="/api/v1/live/links/{id}/normal",operation_id="getLinkNormal",
     params(("id"=String,Path,description="Canonical link ID from the Europe map."),Selection),
@@ -236,10 +280,11 @@ async fn frame(
         .find(|b| format!("{}-{}", b.a, b.b) == id)
         .ok_or(ApiError::NOT_FOUND)?;
     let at = query.at;
+    let completed = historical_usual::completed_hour(Utc::now());
     if at.timestamp() % SECONDS != 0
         || at.timestamp_subsec_nanos() != 0
         || at.timestamp() < SECONDS * HOURS
-        || at.timestamp() > Utc::now().timestamp().div_euclid(SECONDS) * SECONDS
+        || at > completed
     {
         return Err(ApiError::invalid(
             "The time must be a completed UTC hour boundary.",
@@ -255,10 +300,14 @@ async fn frame(
             &store,
             &border.a,
             &border.b,
-            at,
+            Frame::new(
+                at,
+                query.partial.unwrap_or(false),
+                query.historical,
+                completed,
+            ),
             &query.source,
             source,
-            query.partial.unwrap_or(false),
         )
         .await?,
     ))
@@ -381,10 +430,13 @@ mod tests {
             &store,
             "ES",
             "FR",
-            at,
+            Frame {
+                at,
+                partial: false,
+                historical_cutoff: None,
+            },
             "rebase-entsoe",
             allowed("rebase-entsoe", "physical-flow").unwrap(),
-            false,
         )
         .await
         .unwrap();
@@ -451,7 +503,7 @@ mod tests {
             ),
         ] {
             let request = Request::get(format!(
-                "/api/v1/live/links/{link}/normal?source={source}&at={time}"
+                "/api/v1/live/links/{link}/normal?source={source}&at={time}&historical=false"
             ))
             .header("host", "localhost")
             .body(Body::empty())
@@ -516,9 +568,20 @@ mod tests {
             .await;
         }
         let source = allowed("rebase-entsoe", "physical-flow").unwrap();
-        let answer = normal(&store, "ES", "FR", at, "rebase-entsoe", source, false)
-            .await
-            .unwrap();
+        let answer = normal(
+            &store,
+            "ES",
+            "FR",
+            Frame {
+                at,
+                partial: false,
+                historical_cutoff: None,
+            },
+            "rebase-entsoe",
+            source,
+        )
+        .await
+        .unwrap();
         let selected = answer.hours.last().unwrap();
         assert_eq!((selected.days, selected.seasons), (30, 2));
         assert_eq!(
@@ -531,9 +594,20 @@ mod tests {
                 confidence: super::super::usual::NormalConfidence::Established
             })
         );
-        let partial = normal(&store, "ES", "FR", target, "rebase-entsoe", source, true)
-            .await
-            .unwrap();
+        let partial = normal(
+            &store,
+            "ES",
+            "FR",
+            Frame {
+                at: target,
+                partial: true,
+                historical_cutoff: None,
+            },
+            "rebase-entsoe",
+            source,
+        )
+        .await
+        .unwrap();
         assert_eq!(partial.hours.len(), 25);
         assert!(partial.partial);
         let reference = partial.hours.last().unwrap();
@@ -544,10 +618,13 @@ mod tests {
             &store,
             "ES",
             "FR",
-            at - Duration::days(7),
+            Frame {
+                at: at - Duration::days(7),
+                partial: false,
+                historical_cutoff: None,
+            },
             "rebase-entsoe",
             source,
-            false,
         )
         .await
         .unwrap();
@@ -598,9 +675,20 @@ mod tests {
             )
             .await;
         }
-        let answer = normal(&store, "ES", "FR", at, "rebase-entsoe", source, false)
-            .await
-            .unwrap();
+        let answer = normal(
+            &store,
+            "ES",
+            "FR",
+            Frame {
+                at,
+                partial: false,
+                historical_cutoff: None,
+            },
+            "rebase-entsoe",
+            source,
+        )
+        .await
+        .unwrap();
         for (h, days) in [6, 7, 29, 30].into_iter().enumerate() {
             let hour = &answer.hours[20 + h];
             assert_eq!((hour.days, hour.seasons), (days, 1));
@@ -617,6 +705,156 @@ mod tests {
                 ))
             );
         }
+    }
+
+    #[test]
+    fn current_and_historical_modes_are_independent_of_partial_hour() {
+        let now = instant("2027-01-02T11:24:37Z");
+        let completed = historical_usual::completed_hour(now);
+        assert_eq!(completed, instant("2027-01-02T11:00:00Z"));
+        for partial in [false, true] {
+            for (at, explicit, expected) in [
+                (completed, None, None),
+                (completed, Some(false), None),
+                (completed, Some(true), Some(completed)),
+                (completed - Duration::hours(1), None, Some(completed)),
+                (completed - Duration::hours(1), Some(false), None),
+            ] {
+                let frame = Frame::new(at, partial, explicit, completed);
+                assert_eq!(frame.historical_cutoff, expected);
+                assert_eq!(frame.at, at);
+                assert_eq!(frame.partial, partial);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn centered_link_includes_later_days_without_shifting_the_chart() {
+        let store = Store::in_memory().await.unwrap();
+        sqlx::raw_sql("INSERT INTO series VALUES(1,'physical_flow','border','ES','FR','','rebase-entsoe','MW'),(2,'physical_flow','border','ES','FR','','entsoe','MW')")
+            .execute(store.reader_pool()).await.unwrap();
+        let at = instant("2026-12-30T04:00:00Z");
+        let target = at - Duration::hours(1);
+        let cutoff = at + Duration::days(2);
+        let source = allowed("rebase-entsoe", "physical-flow").unwrap();
+        for d in -6..0 {
+            row(
+                &store,
+                1,
+                target + Duration::days(d),
+                60,
+                -10.,
+                false,
+                false,
+            )
+            .await;
+        }
+        // Target, out of scope, estimates, alternate source and not-yet-completed
+        // day-hours do not count.
+        row(&store, 1, target, 60, 99999., false, false).await;
+        row(
+            &store,
+            1,
+            target + Duration::days(3),
+            60,
+            99999.,
+            false,
+            false,
+        )
+        .await;
+        row(
+            &store,
+            1,
+            target - Duration::days(23),
+            60,
+            99999.,
+            false,
+            false,
+        )
+        .await;
+        row(
+            &store,
+            1,
+            target + Duration::days(23),
+            60,
+            99999.,
+            false,
+            false,
+        )
+        .await;
+        row(
+            &store,
+            1,
+            target - Duration::days(7),
+            60,
+            99999.,
+            true,
+            false,
+        )
+        .await;
+        row(
+            &store,
+            2,
+            target + Duration::days(1),
+            60,
+            99999.,
+            false,
+            false,
+        )
+        .await;
+        let frame = Frame {
+            at,
+            partial: false,
+            historical_cutoff: Some(cutoff),
+        };
+        let query = |frame| normal(&store, "ES", "FR", frame, "rebase-entsoe", source);
+        let first = query(frame).await.unwrap();
+        assert_eq!(first.hours.len(), 24);
+        assert_eq!(first.hours[0].start, at - Duration::hours(24));
+        assert_eq!(first.hours.last().unwrap().end, at);
+        assert_eq!(first.hours.last().unwrap().days, 6);
+        assert!(first.hours.last().unwrap().range.is_none());
+
+        row(&store, 1, target + Duration::days(1), 60, 90., false, false).await;
+        let later = query(frame).await.unwrap();
+        let last = later.hours.last().unwrap();
+        assert_eq!(last.days, 7);
+        assert_eq!(last.range.unwrap().normal, -10.);
+        assert!((last.range.unwrap().high - 60.).abs() < 1e-8);
+        // Same displayed partial hour uses the identical normal, not a shifted
+        // or resampled chart.
+        let partial = query(Frame {
+            at: target,
+            partial: true,
+            ..frame
+        })
+        .await
+        .unwrap();
+        assert_eq!(partial.hours.len(), 25);
+        assert_eq!(partial.hours.last().unwrap().range, last.range);
+        assert_eq!(partial.hours.last().unwrap().end, at);
+        // Live remains trailing (including its 45-day range), with no days
+        // subsequent to that live hour used in the comparison.
+        let live = query(Frame {
+            historical_cutoff: None,
+            ..frame
+        })
+        .await
+        .unwrap();
+        assert_eq!(live.hours.last().unwrap().days, 7);
+        assert_eq!(
+            live.hours.last().unwrap().range,
+            normal_range(vec![-10.; 6].into_iter().chain([99999.]).collect())
+        );
+        // Actual current-hour frame supports explicitly selecting historical
+        // mode as well; future cutoff never pulls a not-yet-completed day.
+        let current = query(Frame {
+            historical_cutoff: Some(at),
+            ..frame
+        })
+        .await
+        .unwrap();
+        assert_eq!(current.hours.last().unwrap().days, 6);
     }
 
     #[tokio::test]
@@ -644,10 +882,13 @@ mod tests {
                 &store,
                 "ES",
                 "FR",
-                at,
+                Frame {
+                    at,
+                    partial: false,
+                    historical_cutoff: Some(at + Duration::days(20)),
+                },
                 "entsoe",
                 allowed("entsoe", "physical-flow").unwrap(),
-                false,
             )
             .await
             .unwrap();

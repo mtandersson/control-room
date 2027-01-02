@@ -133,7 +133,9 @@ export const getLink = <ThrowOnError extends boolean = false>(options: Options<G
  *
  * 24 completed hours (plus an optional partial displayed hour) of same-source signed physical-flow quantiles, using
  * complete measured hours of the same civil hour around other days and
- * seasons, only before the selected boundary. No provider requests.
+ * seasons. Historical comparisons use nearby dates on both sides of the
+ * selected local day up to the current completed hour; live comparisons
+ * use only preceding dates. No provider requests.
  */
 export const getLinkNormal = <ThrowOnError extends boolean = false>(options: Options<GetLinkNormalData, ThrowOnError>): RequestResult<GetLinkNormalResponses, GetLinkNormalErrors, ThrowOnError> => (options.client ?? client).get<GetLinkNormalResponses, GetLinkNormalErrors, ThrowOnError>({ url: '/api/v1/live/links/{id}/normal', ...options });
 

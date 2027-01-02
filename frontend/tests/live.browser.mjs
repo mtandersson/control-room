@@ -247,6 +247,7 @@ try {
   await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
   assert.match(await text('.link-panel .normal-caption'), /Normal 5th–95th percentile.*median dashed.*8–32 comparable days.*2 preliminary hours.*Europe\/Stockholm/);
   assert.match(await text('.link-panel'), /Normal flow source: Invented normal flow/);
+  assert.ok(requests.some(r=>r.startsWith('/api/v1/live/links/SE3-SE4/normal?') && new URL(r,app).searchParams.get('historical')==='false'));
   await until(`[...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='3,3') && [...document.querySelectorAll('.link-panel .history svg path')].some(p=>p.getAttribute('stroke-dasharray')==='1,3')`);
   const linkDesktop = await panelRect('.link-panel');
   await click('.link-panel summary', 'Flow values as a table');
@@ -274,7 +275,8 @@ try {
   assert.match(await text('.link-panel .reading'), /-500\s*MW.*SE4 → SE3/);
   assert.match(await text('.link-panel'), /Last source refresh failed\./);
   await until(`['23/24 hours','24/25 hours'].some(s=>document.querySelector('.link-panel .normal-caption')?.textContent.includes(s))`);
-  assert.ok(requests.some(r=>r.startsWith('/api/v1/live/links/SE3-SE4/normal?') && new URL(r,app).searchParams.get('at')===iso(Math.floor(firstPastAt/HOUR)*HOUR)));
+  assert.ok(requests.some(r=>r.startsWith('/api/v1/live/links/SE3-SE4/normal?') && new URL(r,app).searchParams.get('at')===iso(Math.floor(firstPastAt/HOUR)*HOUR) && new URL(r,app).searchParams.get('historical')==='true'));
+  assert.match(await text('.link-panel .normal-caption'), /centered on selected date/);
 
   await evaluate(`document.querySelector('[aria-label="One hour earlier"]').click()`);
   await until(`document.querySelector('.link-panel .reading')?.textContent.includes('Physical flow unavailable for this time')`);
@@ -996,6 +998,7 @@ try {
   await until(`document.querySelector('.power-slot')?.textContent.includes('17/24 comparable hours') && !document.querySelector('.power-slot .retained')`);
   assert.match(await text(powerSlot+' .production-head'),/0 MW, incomplete/);
   assert.match(await text(powerSlot+' .production-bars'),/Solar.*0.*Normal for the hour: 0 MW.*44 days from 3 seasons.*Wind.*—.*No stored wind interval/s);
+  assert.match(await text(powerSlot),/22 days on either side of the selected date/);
   assert.ok(await evaluate("document.querySelector('.power-slot .production-bars li:first-child .track b')?.style.left==='0%'"));
   assert.equal(await evaluate("document.querySelector('.power-slot .production-bars li:last-child .track i')===null"),true);
   assert.equal(requests.filter(r=>r.startsWith('/api/v1/live/usual?')).length,usualBeforeHistory,'no live baseline reads while inspecting history');
