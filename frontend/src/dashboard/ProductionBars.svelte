@@ -5,7 +5,7 @@
   import NedCredit from './NedCredit.svelte';
   import type { MixRow } from './live-power';
   import { historicalMix } from './history-model';
-  import { comparableDays, preliminary } from './normal-range';
+  import { comparableDays, preliminary, typicalRange } from './normal-range';
   import type { NormalStatus } from './live-data.svelte';
   let {
     production,
@@ -57,17 +57,40 @@
             ? 'No comparable normal production data yet (needs 7 complete days).'
             : '',
   );
-  // The normal level of a type that produces little now must fit too.
-  let largest = $derived(
-    Math.max(1, ...(mix?.rows ?? []).map((r) => r.mw ?? 0), ...ranges.map((u) => u.normal)),
-  );
-  const place = (mw: number) => `${(Math.max(0, mw) / largest) * 100}%`;
+  // Use one signed scale for the actual bar, outer whisker, typical band
+  // and median. In particular, negative production must not be shown at zero.
+  let extent = $derived([
+    ...(mix?.rows ?? []).map((r) => r.mw ?? 0),
+    ...ranges.flatMap((u) => [u.low, u.normal, u.high]),
+  ]);
+  let smallest = $derived(Math.min(0, ...extent));
+  let largest = $derived(Math.max(1, ...extent));
+  const place = (mw: number) => `${((mw - smallest) / (largest - smallest)) * 100}%`;
+  const width = (a: number, b: number) => `${((b - a) / (largest - smallest)) * 100}%`;
+  let innerRanges = $derived(ranges.filter((r) => typicalRange(r) !== null));
   const whole = (mw: number) => formatValue(Math.round(mw));
   const explain = (u: MixRow['usual']) =>
     u
-      ? `${preliminary(u) ? 'Preliminary normal' : 'Normal'} for the hour: ${whole(u.normal)} MW, usually ${whole(u.low)} to ${whole(u.high)}${u.days === undefined ? '' : ` · ${u.days} comparable days`}`
+      ? `${preliminary(u) ? 'Preliminary normal' : 'Normal'} for the hour: ${whole(u.normal)} MW median${typicalRange(u) ? ` · Middle 50%: ${whole(u.q25!)} to ${whole(u.q75!)} MW` : ' · Middle 50% unavailable'} · Outer 5th–95th: ${whole(u.low)} to ${whole(u.high)} MW${u.days === undefined ? '' : ` · ${u.days} comparable days`}`
       : undefined;
 </script>
+
+{#snippet normalMarks(range: NonNullable<MixRow['usual']>)}
+  {const inner = $derived(typicalRange(range))}
+  <span
+    class={['outer-band', preliminary(range) && 'preliminary']}
+    aria-hidden="true"
+    style:left={place(range.low)}
+    style:width={width(range.low, range.high)}
+  ></span>
+  {#if inner}<span
+      class={['typical-band', preliminary(range) && 'preliminary']}
+      aria-hidden="true"
+      style:left={place(inner.q25)}
+      style:width={width(inner.q25, inner.q75)}
+    ></span>{/if}
+  <b class={preliminary(range) ? 'preliminary' : ''} style:left={place(range.normal)}></b>
+{/snippet}
 
 <div class="head production-head">
   <h3>
@@ -112,11 +135,9 @@
         <span class="track">
           {#if row.mw !== null}<i
               class={[row.level, row.missing.length && 'partial']}
-              style:width={place(row.mw)}
-            ></i>{/if}{#if row.usual}<b
-              class={preliminary(row.usual) ? 'preliminary' : ''}
-              style:left={place(row.usual.normal)}
-            ></b>{/if}
+              style:left={place(Math.min(0, row.mw))}
+              style:width={width(Math.min(0, row.mw), Math.max(0, row.mw))}
+            ></i>{/if}{#if row.usual}{@render normalMarks(row.usual)}{/if}
         </span>
         <strong class={row.level}>
           {#if row.level}<span aria-hidden="true">{row.level === 'above' ? '▲' : '▼'}</span><span
@@ -152,35 +173,38 @@
       <li title={explain(row.usual)}>
         <span class="name">{row.name}</span>
         <span class="track">
-          {#if row.usual}<b
-              class={preliminary(row.usual) ? 'preliminary' : ''}
-              style:left={place(row.usual.normal)}
-            ></b>{/if}
+          {#if row.usual}{@render normalMarks(row.usual)}{/if}
         </span><strong>—</strong>
         <small class="silent">Not reported since {formatInstant(row.since)}</small>
+        {#if row.usual}<span class="sr-only">{explain(row.usual)}</span>{/if}
       </li>
     {/each}
   </ul>
   {#if ranges.length}
     <p class="key">
+      {#if innerRanges.length}<span><span class="typical-key"></span> Middle 50% (25th–75th)</span>{/if}
+      <span><span class="outer-key"></span> Outer 5th–95th</span>
       {#if establishedRanges.length}<span>
-          <b></b> Normal for the hour{comparableDays(establishedRanges.map((r) => r.days))
+          <b></b> Median for the hour{comparableDays(establishedRanges.map((r) => r.days))
             ? ` · ${comparableDays(establishedRanges.map((r) => r.days))}`
             : ''}
-        </span><span class="above">▲ above</span><span class="below">▼ below normal</span>{/if}
+        </span><span class="above">▲ above outer range</span><span class="below">
+          ▼ below outer range
+        </span>{/if}
       {#if provisionalRanges.length}<span>
-          <b class="preliminary"></b> Preliminary normal · {comparableDays(
+          <b class="preliminary"></b> Preliminary normal median · {comparableDays(
             provisionalRanges.map((r) => r.days),
           )}
         </span>{/if}
     </p>
     <p>
-      The median and 5th–95th percentiles use the same local hour
+      Normal uses the same local hour
       {historical
         ? 'on up to 22 days on either side of the selected date, using completed measurements only'
         : 'on the preceding 45 days'}
       and around the same date in the previous three years. 7–29 comparable days are preliminary; above/below markers
-      require at least 30.
+      require at least 30 and values outside the outer percentile range.{#if innerRanges.length < ranges.length}
+        Middle 50% is unavailable for {innerRanges.length ? 'some' : 'these'} ranges.{/if}
     </p>
   {:else if historical?.frame?.usual.unavailable}<p>{historical.frame.usual.unavailable}</p>
   {:else if !historical && notice}<p class="normal-notice">{notice}</p>{/if}
@@ -295,6 +319,7 @@
     background: var(--track);
   }
   i {
+    position: absolute;
     display: block;
     height: 8px;
     border-radius: 4px;
@@ -309,6 +334,48 @@
   }
   i.below {
     background: var(--below);
+  }
+  /* Keep the actual bar visible; the narrow inner strip is stronger than the
+     thin outer whisker, with a median tick crossing both. */
+  .outer-band,
+  .typical-band {
+    position: absolute;
+    box-sizing: border-box;
+    top: -3px;
+    pointer-events: none;
+  }
+  .outer-band {
+    height: 3px;
+    border: 1px solid var(--normal);
+    border-bottom: 0;
+    opacity: 0.35;
+  }
+  .typical-band {
+    top: -3px;
+    height: 3px;
+    background: var(--normal);
+    opacity: 0.8;
+    min-width: 1px;
+  }
+  .typical-band.preliminary {
+    opacity: 0.45;
+  }
+  .outer-band.preliminary {
+    opacity: 0.25;
+  }
+  .typical-key,
+  .outer-key {
+    display: inline-block;
+    width: 12px;
+    height: 3px;
+    vertical-align: 2px;
+    margin-right: 4px;
+    background: var(--normal);
+    opacity: 0.8;
+  }
+  .outer-key {
+    height: 1px;
+    opacity: 0.35;
   }
   /* The normal level, set off from the bar on both sides. */
   .track b {

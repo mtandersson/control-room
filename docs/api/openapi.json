@@ -2728,7 +2728,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UsualRange",
-                "description": "Median and 5th/95th percentiles in MW; null without sufficient comparable history."
+                "description": "Median, quartiles and 5th/95th percentiles in MW; null without sufficient comparable history."
               },
               {
                 "type": "null"
@@ -3052,7 +3052,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UsualRange",
-                "description": "5th, 50th and 95th percentiles of other comparable complete hours.\nNull for inadequate history or an ambiguous/skipped civil hour."
+                "description": "5th, 25th, 50th, 75th and 95th percentiles of other comparable complete hours.\nNull for inadequate history or an ambiguous/skipped civil hour."
               },
               {
                 "type": "null"
@@ -4528,6 +4528,16 @@
             "type": "number",
             "format": "double",
             "description": "MW. The median: half of the days were lower."
+          },
+          "q25": {
+            "type": "number",
+            "format": "double",
+            "description": "MW. 25th percentile, the lower edge of the central half of comparable days."
+          },
+          "q75": {
+            "type": "number",
+            "format": "double",
+            "description": "MW. 75th percentile, the upper edge of the central half of comparable days."
           }
         }
       },

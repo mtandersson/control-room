@@ -108,7 +108,7 @@ test('historical mix preserves measured zero, missing and flagged rows, and uses
     read('wind',null,['Missing wind interval']),read('gas',60,['small plants']),
     {...read('biomass',40),source:alternate},
   ]}));
-  const baseline=(type,n)=>({type,range:{low:n-10,normal:n,high:n+10},source,days:30,seasons:[{used:true},{used:true}],unavailable:null});
+  const baseline=(type,n)=>({type,range:{low:n-10,q25:n-5,normal:n,q75:n+5,high:n+10},source,days:30,seasons:[{used:true},{used:true}],unavailable:null});
   f.usual={timezone:'Europe/Stockholm',local_start:'2026-01-01 11:00 +01:00',unavailable:null,
     types:[baseline('solar',0),baseline('nuclear',200),baseline('hydro',60),baseline('wind',20),baseline('gas',100),baseline('biomass',20)]};
   const m=historicalMix(f), by=Object.fromEntries(m.rows.map(r=>[r.type,r]));
@@ -118,10 +118,14 @@ test('historical mix preserves measured zero, missing and flagged rows, and uses
   assert.equal(m.rows.at(-1).type,'wind');
   assert.equal(by.solar.mw,0);
   assert.equal(by.solar.usual.normal,0);
+  assert.deepEqual([by.solar.usual.q25,by.solar.usual.q75],[-5,5]);
   assert.equal(by.solar.level,null);
   assert.equal(by.nuclear.level,'below');
   assert.equal(by.nuclear.usual.normal,200);
   assert.equal(by.nuclear.normalContext,'30 days from 2 seasons');
+  f.hours.at(-1).generation.find(r=>r.type==='nuclear').mw=192;
+  assert.equal(historicalMix(f).rows.find(r=>r.type==='nuclear').level,null,'outside inner band is not an alarm');
+  f.hours.at(-1).generation.find(r=>r.type==='nuclear').mw=120;
   const row=f.usual.types.find(r=>r.type==='nuclear');row.days=7;row.range={...row.range,days:7,confidence:'preliminary'};
   const provisional=historicalMix(f).rows.find(r=>r.type==='nuclear');assert.equal(provisional.usual.confidence,'preliminary');assert.equal(provisional.level,null);
   assert.equal(by.hydro.estimated,true);

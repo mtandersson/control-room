@@ -1,5 +1,5 @@
 import type { EuropeBorder, EuropeSnapshot, FlowSeries, LinkNormal } from '../api/generated/types.gen';
-import { confidenceOf } from './normal-range.ts';
+import { confidenceOf, typicalRange } from './normal-range.ts';
 import type { NormalConfidence } from '../api/generated/types.gen';
 import type { Reading } from './model';
 import { iso } from './model.ts';
@@ -43,7 +43,9 @@ export type NormalBand = {
   start: string;
   end: string;
   low: number;
+  q25?: number;
   normal: number;
+  q75?: number;
   high: number;
   days: number;
   confidence: NormalConfidence;
@@ -89,6 +91,7 @@ export function linkNormalBands(
         low: range.low,
         normal: range.normal,
         high: range.high,
+        ...typicalRange(range),
         days: hour.days,
         confidence: confidenceOf(range, hour.days)!,
       },

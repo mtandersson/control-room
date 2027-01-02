@@ -82,3 +82,18 @@ test('preliminary range shows median and honest count without below/above alarm 
   assert.equal(row.level,null);
   assert.equal(blamed([{name:'Nuclear',since:'x',usual:hour(7,100)}],20),null);
 });
+
+test('typical quartiles interpolate with the median without changing outer alarm thresholds', () => {
+  const hour=(n,days=30) => ({start:iso(T0+n*HOUR),low:n*100-50,q25:n*100-10,normal:n*100,q75:n*100+10,high:n*100+50,days,confidence:days<30?'preliminary':'established'});
+  const data = (hours,mw=60, shifted=T0+HOUR*3/4) => latestMix(production(made('solar',mw,shifted)),usual({type:'solar',silent_since:null,hours})).rows[0];
+  const a=hour(0),b=hour(1);
+  const x=data([a,b]);
+  assert.deepEqual([x.usual.low,x.usual.q25,x.usual.normal,x.usual.q75,x.usual.high],[-12.5,27.5,37.5,47.5,87.5]);
+  assert.equal(x.level,null,'outside the middle half, still inside the outer range');
+  assert.equal(data([a,b],100).level,'above');
+  assert.equal(data([a,hour(1,7)],100).level,null,'preliminary is never an alarm');
+  const {q25,q75,...old}=b;
+  assert.equal(data([a,old]).usual.q25,undefined);
+  assert.equal(data([a,old],60,T0+HOUR*3/8).usual.q25,-10,'zero weight legacy neighbour does not hide exact quartiles');
+  assert.equal(data([a,{...b,q25:500}]).usual.q25,undefined);
+});

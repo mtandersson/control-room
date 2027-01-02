@@ -688,8 +688,8 @@ adjusted for.
   number of annual seasons is required. `days` and `confidence` are carried
   with every available range; preliminary describes the sample size, not the
   quality label of the underlying measurements. The page marks above/below
-  only for established normal, if outside the percentile range and differing
-  from normal by at least 1% of the zone's production.
+  only for established normal, if outside the outer 5th–95th percentile range and differing
+  from normal by at least 1% of the zone's production. The central 25th–75th percentile range is the stronger typical strip, with a median tick and a thin outer whisker. Outside that middle half alone is not unusual.
 - The recent comparison reads already retained production, independent of
   normal-specific fetch receipts. The existing background recent and annual
   collection cadence is unchanged.
@@ -900,7 +900,7 @@ consumption, modeled NED generation and partial operator sums are not
 substituted; reported zero and negative generation retain their sign.
 Measurements from a source explicitly described as preliminary (such as
 Energinet) are allowed with that source credit, but any interval flagged as
-estimated or provisional is excluded. The median and 5th/95th percentiles are preliminary at 7–29 comparable days
+estimated or provisional is excluded. The median, 25th/75th and 5th/95th percentiles are preliminary at 7–29 comparable days
 and established at 30 or more, just like live Normal. No minimum number of
 seasons is required. All qualifying days contribute; counts and confidence
 are explicit even when only recent records are available.
@@ -1042,14 +1042,14 @@ Versions up to 0.3 kept a cache in `data/private-live.sqlite`, set with
   As with production, each day's complete local hour has equal weight,
   regardless of 5-, 15- or 60-minute input resolution; the civil market
   clock of side a is stated (Europe/Madrid for ES-FR). The normal median and
-  5th/95th percentiles use dates within ±15 days of the hour's three previous
+  25th/75th and 5th/95th percentiles use dates within ±15 days of the hour's three previous
   annual anniversaries plus a nearby date window. Live (historical=false)
   uses up to 45 preceding local days, with intervals completed by the
   displayed boundary. Historical (historical=true) centers the window on
   the selected local date (up to 22 days on either side), limited to intervals
   completed by the actual current completed UTC hour. Omit the mode to infer
   historical when at is earlier than the current completed UTC hour. The actual
-  chart and its selected time window are unchanged. The selected date never contributes. Ambiguous or clock-change hours, estimates, unverified
+  chart and its selected time window are unchanged. The stronger inner band covers the central 50% of comparable days; the original outer band is faint and the median dashed. For API compatibility, `low` and `high` still mean p5 and p95. New responses add `q25` and `q75`; old responses without quartiles never receive an invented inner band. The selected date never contributes. Ambiguous or clock-change hours, estimates, unverified
   legacy intervals, overlapping or incomplete readings are excluded. At least 7 comparable days are needed for each hour, with 7–29 labelled
   preliminary and 30+ established; no minimum annual seasons.
   The source must be the one exact authorized stored source identified by

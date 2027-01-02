@@ -61,8 +61,14 @@ pub(super) enum NormalConfidence {
 pub(super) struct Usual {
     /// MW. One day in twenty was lower.
     pub(super) low: f64,
+    /// MW. 25th percentile, the lower edge of the central half of comparable days.
+    #[cfg_attr(test, schema(required = false))]
+    pub(super) q25: f64,
     /// MW. The median: half of the days were lower.
     pub(super) normal: f64,
+    /// MW. 75th percentile, the upper edge of the central half of comparable days.
+    #[cfg_attr(test, schema(required = false))]
+    pub(super) q75: f64,
     /// MW. One day in twenty was higher.
     pub(super) high: f64,
     /// Complete comparable days used. Older clients may ignore this metadata.
@@ -104,7 +110,9 @@ pub(super) fn normal_range(mut days: Vec<f64>) -> Option<Usual> {
     days.sort_by(f64::total_cmp);
     Some(Usual {
         low: quantile(&days, LOW),
+        q25: quantile(&days, 0.25),
         normal: quantile(&days, 0.5),
+        q75: quantile(&days, 0.75),
         high: quantile(&days, HIGH),
         days: count,
         confidence: if count >= ESTABLISHED_DAYS {
@@ -747,6 +755,21 @@ mod tests {
     }
 
     #[test]
+    fn quartiles_use_the_same_complete_sample_and_confidence_as_outer_percentiles() {
+        assert!(normal_range(vec![1.; 6]).is_none());
+        let r = normal_range(vec![60., 0., -20., 40., 20., -10., 10., f64::NAN]).unwrap();
+        assert_eq!(r.days, 7);
+        assert_eq!(r.confidence, NormalConfidence::Preliminary);
+        assert!((r.low - -17.).abs() < 1e-8);
+        assert_eq!((r.q25, r.normal, r.q75), (-5., 10., 30.));
+        assert!((r.high - 54.).abs() < 1e-8);
+        assert_eq!(normal_range(vec![0.; 30]).unwrap().q75, 0.);
+        let r = normal_range((0..30).map(f64::from).collect()).unwrap();
+        assert_eq!(r.confidence, NormalConfidence::Established);
+        assert_eq!((r.q25, r.normal, r.q75), (7.25, 14.5, 21.75));
+    }
+
+    #[test]
     fn one_prior_season_is_enough_for_established_normal() {
         let target = midnight(NaiveDate::from_ymd_opt(2026, 1, 16).unwrap()) + Duration::hours(12);
         let prior = prior_samples(Stockholm, &noons(2025, 31, 0.));
@@ -756,7 +779,9 @@ mod tests {
             comparison(&prior, &[], &cal, target),
             Some(Usual {
                 low: 1.5,
+                q25: 7.5,
                 normal: 15.,
+                q75: 22.5,
                 high: 28.5,
                 days: 31,
                 confidence: NormalConfidence::Established
@@ -764,7 +789,9 @@ mod tests {
         );
         let expected = Usual {
             low: 2.,
+            q25: 10.,
             normal: 20.,
+            q75: 30.,
             high: 38.,
             days: 41,
             confidence: NormalConfidence::Established,

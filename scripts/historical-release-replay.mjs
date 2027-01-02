@@ -189,7 +189,7 @@ function expectedNormal(before,kind,at,actual){
   values.sort((a,b)=>a-b);
   const quantile=q=>{const x=(values.length-1)*q,i=Math.floor(x);return values[i]+(values[Math.min(i+1,values.length-1)]-values[i])*(x-i);};
   const days=values.length;
-  return {days,counts,range:days<7?null:{low:quantile(.05),normal:quantile(.5),high:quantile(.95),days,confidence:days<30?'preliminary':'established'}};
+  return {days,counts,range:days<7?null:{low:quantile(.05),q25:quantile(.25),normal:quantile(.5),q75:quantile(.75),high:quantile(.95),days,confidence:days<30?'preliminary':'established'}};
 }
 function assertNormal(base,row,expected,context){
   assert.ok(base,context+' baseline row');
@@ -346,7 +346,7 @@ await withOfflineReleaseFixture(process.argv[2],seed,async ({origin,file,fixture
   // Same-source normal from 45 complete prior day-hours across three
   // seasons; no substitution for estimated selected wind despite retained data.
   const normal=await history(normalAt),solar=normal.usual.types.find(r=>r.type==='solar'),wind=normal.usual.types.find(r=>r.type==='wind_onshore');
-  assert.deepEqual(solar.range,{low:0,normal:20,high:1000,days:45,confidence:'established'});assert.equal(solar.days,45);
+  assert.deepEqual(solar.range,{low:0,q25:0,normal:20,q75:1000,high:1000,days:45,confidence:'established'});assert.equal(solar.days,45);
   assert.deepEqual(solar.seasons.filter(s=>s.used).map(s=>s.comparable_days),[15,15,15]);
   assert.equal(wind.range,null);assert.match(wind.unavailable,/estimated|provisional/i);
   const normalMix=historicalMix(normal);assert.deepEqual(normalMix.rows.find(r=>r.type==='solar').usual,solar.range);
